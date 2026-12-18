@@ -10,11 +10,14 @@ import { api, fmt, platform } from "../shared/api/api";
 import type { PlayInfo, PlayQuality } from "../shared/api/types";
 import { tr, useLocale } from "../shared/i18n";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
-import type { EnhanceStrength, Toast } from "../shared/model/store";
+import {
+  ACTION_TOAST_SLOT, showToast as publishAppToast, type EnhanceStrength, type Toast,
+} from "../shared/model/store";
 import { Button } from "../shared/ui/ios/controls";
 import {
   IBack, ICheck, IChevronDown, IChevronUp, IClose, IHeart, IHeartF, IInfo, ILink, IMinus, IPlayF, IStar, IStarF,
 } from "../shared/ui/icons";
+import { ToastHost } from "../shared/ui/ui";
 import {
   BufferingIndicator, createPlaybackClock, PlaybackLock, PlayerControls, VideoSurface, type VideoHandle,
 } from "../features/playback";
@@ -30,7 +33,7 @@ import {
   type ExtPlayerSessionPayload,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
-import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
+import { copyVideoUrl } from "./videoUrl";
 import "./desktopExt.css";
 
 const KeyboardShortcutsModal = lazy(() => import("../features/feed/KeyboardShortcutsModal"));
@@ -159,7 +162,6 @@ export default function ExtPlayerWindow() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [toastMsg, setToastMsg] = useState("");
   const [uiScale, setUiScale] = useState<number>(() =>
     typeof window !== "undefined" ? computeExtUiScale(window.innerWidth, window.innerHeight) : 1,
   );
@@ -168,7 +170,6 @@ export default function ExtPlayerWindow() {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<VideoHandle | null>(null);
   const clock = useMemo(() => createPlaybackClock(), []);
-  const toastTimerRef = useRef(0);
   const dragOriginRef = useRef<{ x: number; y: number; started: boolean } | null>(null);
   const suppressClickUntilRef = useRef(0);
   const wheelStateRef = useRef({ acc: 0, lastAt: 0, lockedUntil: 0, lockDir: 0 });
@@ -206,17 +207,13 @@ export default function ExtPlayerWindow() {
   const handbackSentRef = useRef(false);
   const seekedInitialKeyRef = useRef("");
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(""), 1400);
+  const showToast = useCallback((msg: string, icon: Toast["icon"] = "info", tag: string = ACTION_TOAST_SLOT) => {
+    publishAppToast(msg, icon, tag);
   }, []);
 
-  const toastAdapter = useCallback((msg: string, _icon?: Toast["icon"], _tag?: string) => {
-    showToast(msg);
-  }, [showToast]);
-
-  useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+  const toastAdapter = useCallback((msg: string, icon?: Toast["icon"], tag?: string) => {
+    publishAppToast(msg, icon ?? "info", tag ?? ACTION_TOAST_SLOT);
+  }, []);
 
   // Dynamically scale controls, icons, metadata, and header within clean min/max bounds.
   useEffect(() => {
@@ -760,7 +757,7 @@ export default function ExtPlayerWindow() {
     setLikeCount((c) => Math.max(0, c + (next ? 1 : -1)));
     setLikePending(true);
     if (next) setHeartBurst((n) => n + 1);
-    showToast(next ? tr("feed.addedToLikes") : tr("feed.removedFromLikes"));
+    showToast(next ? tr("feed.addedToLikes") : tr("feed.removedFromLikes"), next ? "heart" : "info");
     void emit("hg:ext-player-interact", {
       action: "like",
       kind: s.kind,
@@ -780,7 +777,7 @@ export default function ExtPlayerWindow() {
     setCollected(next);
     setCollectCount((c) => Math.max(0, c + (next ? 1 : -1)));
     setCollectPending(true);
-    showToast(next ? tr("feed.savedToFavorites") : tr("common.removedFromFavorites"));
+    showToast(next ? tr("feed.savedToFavorites") : tr("common.removedFromFavorites"), next ? "star" : "info");
     void emit("hg:ext-player-interact", {
       action: "collect",
       kind: s.kind,
@@ -873,20 +870,12 @@ export default function ExtPlayerWindow() {
   const handleCopyUrl = useCallback(async () => {
     const s = sessionRef.current;
     if (!s) return;
-    const resolved = resolveCopyableVideoUrl(effectivePlayUrl || s.rawPlayUrl, s.playUrl);
-    if (!resolved) {
-      showToast(tr("ext.videoUrlUnavailable"));
-      return;
-    }
-    const ok = await copyVideoUrl(resolved, undefined, { silent: true });
+    const ok = await copyVideoUrl(effectivePlayUrl || s.rawPlayUrl, s.playUrl);
     if (ok) {
       setCopiedUrl(true);
-      showToast(tr("ext.videoUrlCopied"));
       window.setTimeout(() => setCopiedUrl(false), 1600);
-    } else {
-      showToast(tr("ext.videoUrlCopyFailed"));
     }
-  }, [effectivePlayUrl, showToast]);
+  }, [effectivePlayUrl]);
 
   const handleOpenDownload = useCallback(() => {
     const s = sessionRef.current;
@@ -1519,11 +1508,7 @@ export default function ExtPlayerWindow() {
         </Suspense>
       )}
 
-      {toastMsg && (
-        <div className="ext-popout-toast" role="status" aria-live="polite">
-          {toastMsg}
-        </div>
-      )}
+      <ToastHost bottomOffset={96} />
 
       {controlsLocked && (
         <PlaybackLock
