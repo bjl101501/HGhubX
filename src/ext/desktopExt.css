@@ -363,6 +363,23 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   min-height: calc(28px * var(--s));
 }
 
+.ext-popout-surface .player-volume-slider input::-webkit-slider-runnable-track {
+  height: calc(3px * var(--s));
+}
+
+.ext-popout-surface .player-volume-slider input::-webkit-slider-thumb {
+  width: calc(10px * var(--s));
+  height: calc(10px * var(--s));
+  margin-top: calc(-3.5px * var(--s));
+}
+
+.ext-popout-surface [data-tooltip]:hover::after,
+.ext-popout-surface [data-tooltip]:focus-visible::after {
+  font-size: calc(11px * var(--s));
+  padding: calc(4px * var(--s)) calc(8px * var(--s));
+  border-radius: calc(6px * var(--s));
+}
+
 .ext-popout-surface .player-speed-menu {
   width: min(calc(132px * var(--s)), calc(100vw - 20px));
   padding: calc(6px * var(--s));

@@ -186,18 +186,19 @@ export function DesktopExtHost() {
 
     bind<InteractEventPayload>("hg:ext-player-interact", (req) => {
       if (!req || req.videoId <= 0) return;
-      const emitState = (error?: string) => {
+      const emitState = (opts?: { error?: string; isQuery?: boolean }) => {
         const latest = hostRef.current;
         void emit("hg:ext-player-interact-state", {
           videoId: req.videoId,
           ep: req.ep,
           liked: latest.isLiked(req.videoId, req.ep, req.kind),
           collected: latest.isFav(req.videoId, req.kind),
-          ...(error ? { error } : undefined),
+          ...(opts?.isQuery ? { isQuery: true } : undefined),
+          ...(opts?.error ? { error: opts.error } : undefined),
         }).catch(() => {});
       };
       if (req.action === "query") {
-        emitState();
+        emitState({ isQuery: true });
         return;
       }
       if (req.action === "like") {
@@ -212,7 +213,7 @@ export function DesktopExtHost() {
             }).catch(() => {});
           })
           .catch((err) => {
-            emitState(err instanceof Error ? err.message : String(err || ""));
+            emitState({ error: err instanceof Error ? err.message : String(err || "") });
           });
       } else if (req.action === "collect") {
         const next = Boolean(req.on);
@@ -226,7 +227,7 @@ export function DesktopExtHost() {
             }).catch(() => {});
           })
           .catch((err) => {
-            emitState(err instanceof Error ? err.message : String(err || ""));
+            emitState({ error: err instanceof Error ? err.message : String(err || "") });
           });
       }
     });

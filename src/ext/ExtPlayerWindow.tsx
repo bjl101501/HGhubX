@@ -56,6 +56,7 @@ type InteractSyncPayload = {
   ep: number;
   liked: boolean;
   collected: boolean;
+  isQuery?: boolean;
   error?: string;
 };
 
@@ -170,7 +171,7 @@ export default function ExtPlayerWindow() {
   const clock = useMemo(() => createPlaybackClock(), []);
   const toastTimerRef = useRef(0);
   const dragOriginRef = useRef<{ x: number; y: number; started: boolean } | null>(null);
-  const suppressNextClickRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
   const wheelSwitchAtRef = useRef(0);
 
   const sessionRef = useRef(session);
@@ -336,18 +337,23 @@ export default function ExtPlayerWindow() {
       const p = ev.payload;
       const cur = sessionRef.current;
       if (!alive || !p || !cur || p.videoId !== cur.videoId) return;
+      const isQuery = Boolean(p.isQuery);
       if (p.ep === cur.ep) {
         if (likedRef.current !== Boolean(p.liked)) {
-          const delta = Boolean(p.liked) ? 1 : -1;
-          setLikeCount((c) => Math.max(0, c + delta));
+          if (!isQuery) {
+            const delta = Boolean(p.liked) ? 1 : -1;
+            setLikeCount((c) => Math.max(0, c + delta));
+          }
           likedRef.current = Boolean(p.liked);
           setLiked(Boolean(p.liked));
         }
         setLikePending(false);
       }
       if (collectedRef.current !== Boolean(p.collected)) {
-        const delta = Boolean(p.collected) ? 1 : -1;
-        setCollectCount((c) => Math.max(0, c + delta));
+        if (!isQuery) {
+          const delta = Boolean(p.collected) ? 1 : -1;
+          setCollectCount((c) => Math.max(0, c + delta));
+        }
         collectedRef.current = Boolean(p.collected);
         setCollected(Boolean(p.collected));
       }
@@ -804,7 +810,8 @@ export default function ExtPlayerWindow() {
         void handleTogglePin();
         return;
       }
-      if (e.ctrlKey || e.metaKey || e.altKey || controlsLocked || shortcutsOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || controlsLocked || shortcutsOpen || menuOpen) return;
+      if (target?.closest?.('[role="menu"], [role="dialog"]')) return;
       const key = e.key;
       if (key === "?" && !e.repeat) {
         e.preventDefault();
@@ -875,11 +882,18 @@ export default function ExtPlayerWindow() {
         void handleToggleFullscreen();
       }
     };
+    const onBlur = () => {
+      dragOriginRef.current = null;
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [
     changeRate, changeVolume, controlsLocked, fullscreen, handleFav, handleLike, handleReplay,
-    handleSeek, handleToggleFullscreen, handleTogglePin, shortcutsOpen, showToast, switchEpisode,
+    handleSeek, handleToggleFullscreen, handleTogglePin, menuOpen, shortcutsOpen, showToast, switchEpisode,
     toggleMute, wakeFromUserActivity,
   ]);
 
@@ -902,7 +916,7 @@ export default function ExtPlayerWindow() {
     if (Math.hypot(dx, dy) > 6) {
       origin.started = true;
       dragOriginRef.current = null;
-      suppressNextClickRef.current = true;
+      suppressClickUntilRef.current = Date.now() + 260;
       void getCurrentWindow().startDragging().catch(() => {});
     }
   }, []);
@@ -1027,8 +1041,8 @@ export default function ExtPlayerWindow() {
             measurementKey={streamKey}
             streamKey={streamKey}
             onClick={() => {
-              if (suppressNextClickRef.current) {
-                suppressNextClickRef.current = false;
+              if (Date.now() < suppressClickUntilRef.current) {
+                suppressClickUntilRef.current = 0;
                 return;
               }
               videoRef.current?.toggle();
