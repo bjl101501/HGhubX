@@ -132,19 +132,10 @@ export function DesktopSocialExtButtons({ hasVideo = true }: { hasVideo?: boolea
         aria-label={tr("ext.copyVideoUrl")}
         data-tooltip={copiedUrl ? tr("ext.videoUrlCopied") : tr("ext.copyVideoUrl")}
         onClick={() => {
-          const primary = live?.rawPlayUrl || "";
-          const fallback = live?.playUrl || "";
-          if (!primary && !fallback) {
-            toast(tr("ext.videoUrlUnavailable"), "info", ACTION_TOAST_SLOT);
-            return;
-          }
-          void copyVideoUrl(primary, fallback).then((ok) => {
+          void copyVideoUrl(live?.rawPlayUrl, live?.playUrl).then((ok) => {
             if (ok) {
               setCopiedUrl(true);
-              toast(tr("ext.videoUrlCopied"), "ok", ACTION_TOAST_SLOT);
               window.setTimeout(() => setCopiedUrl(false), 1600);
-            } else {
-              toast(tr("ext.videoUrlCopyFailed"), "info", ACTION_TOAST_SLOT);
             }
           });
         }}
@@ -334,6 +325,7 @@ export function useDesktopFeedExt({
     const autoplay = restore.autoplay;
     let settled = false;
     let disposed = false;
+    let seekIssued = false;
     const timers: number[] = [];
 
     const el = videoRef.current?.el() ?? null;
@@ -344,9 +336,8 @@ export function useDesktopFeedExt({
       for (const id of timers) window.clearTimeout(id);
       if (el) {
         el.removeEventListener("loadedmetadata", onMediaEvent);
-        el.removeEventListener("loadeddata", onMediaEvent);
         el.removeEventListener("canplay", onMediaEvent);
-        el.removeEventListener("playing", onMediaEvent);
+        el.removeEventListener("seeked", onMediaEvent);
       }
     };
 
@@ -357,7 +348,8 @@ export function useDesktopFeedExt({
       if (!handle || !mediaEl) return;
 
       if (mediaEl.readyState >= 1) {
-        if (Math.abs(mediaEl.currentTime - targetTime) > 0.85) {
+        if (!seekIssued && !mediaEl.seeking && Math.abs(mediaEl.currentTime - targetTime) > 1.0) {
+          seekIssued = true;
           handle.seek(targetTime, "ext_mini_restore");
           playbackClock.publish(targetTime);
         }
@@ -367,36 +359,31 @@ export function useDesktopFeedExt({
           handle.pause("ext_mini_restore");
         }
 
-        const timeMatched = Math.abs(mediaEl.currentTime - targetTime) <= 1.25;
+        const timeMatched = !mediaEl.seeking && Math.abs(mediaEl.currentTime - targetTime) <= 1.5;
         const playMatched = autoplay ? !mediaEl.paused : mediaEl.paused;
-        if (mediaEl.readyState >= 2 && timeMatched && playMatched) {
+        if (mediaEl.readyState >= 2 && (seekIssued || timeMatched) && playMatched) {
           settled = true;
           cleanup();
         }
       } else if (autoplay) {
-        // Seed wanted=true early while suspended VideoSurface is re-attaching HLS/media.
         handle.play("ext_mini_restore");
       }
     };
 
     const onMediaEvent = () => {
       if (disposed || settled) return;
-      // Run on the next macrotask so proxyRecovery.restore() finishes and clears first.
-      const id = window.setTimeout(apply, 0);
-      timers.push(id);
+      apply();
     };
 
     if (el) {
       el.addEventListener("loadedmetadata", onMediaEvent);
-      el.addEventListener("loadeddata", onMediaEvent);
       el.addEventListener("canplay", onMediaEvent);
-      el.addEventListener("playing", onMediaEvent);
+      el.addEventListener("seeked", onMediaEvent);
     }
 
     apply();
-    timers.push(window.setTimeout(apply, 140));
-    timers.push(window.setTimeout(apply, 420));
-    timers.push(window.setTimeout(cleanup, 4500));
+    timers.push(window.setTimeout(apply, 180));
+    timers.push(window.setTimeout(cleanup, 3200));
 
     return cleanup;
   }, [enabled, active, curId, curEp, playUrl, restoreSeq, pickEp, playbackClock, videoRef]);
@@ -515,10 +502,11 @@ export function useDesktopFeedExt({
         if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
           addHistory(s.videoId, s.ep, s.timeSec, s.duration);
         }
-        syncMuted(Boolean(s.muted));
+        // Call syncVolume BEFORE syncMuted because store.setVolume(v > 0) clears muted to false.
         if (Number.isFinite(s.volume) && s.volume >= 0 && s.volume <= 1) {
           syncVolume(s.volume);
         }
+        syncMuted(Boolean(s.muted));
       },
     }).then((res) => {
       if (!isForeignDetail || !res) return;

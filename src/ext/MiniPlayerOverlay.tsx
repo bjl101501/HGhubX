@@ -542,7 +542,7 @@ export function MiniPlayerOverlay() {
                   duration={duration}
                   preview={scrubPct}
                   className="h-full rounded-full"
-                  style={{ background: "var(--accent, #ff3b5c)" }}
+                  style={{ background: "var(--p-accent, #ff8577)" }}
                 />
               </div>
             </div>

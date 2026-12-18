@@ -66,9 +66,9 @@ function statusLabel(status: DownloadTaskStatus): string {
 
 function statusTextClass(status: DownloadTaskStatus): string {
   switch (status) {
-    case "completed": return "text-emerald-400 font-medium";
-    case "failed": return "text-red-400 font-medium";
-    case "merging": return "text-amber-300 font-medium";
+    case "completed": return "text-mint font-medium";
+    case "failed": return "text-danger font-medium";
+    case "merging": return "text-amber font-medium";
     default: return "";
   }
 }
@@ -445,13 +445,13 @@ export function DownloadModal() {
                         )}
 
                         {task.mergeFallbackReason && task.status === "completed" && (
-                          <div className="text-[11px] text-amber-300 leading-snug">
+                          <div className="text-[11px] text-amber leading-snug">
                             {tr("ext.downloadMergeFallbackNotice")}
                           </div>
                         )}
 
                         {task.error && (
-                          <div role="alert" className="text-[11px] text-red-400 leading-snug break-all">
+                          <div role="alert" className="text-[11px] text-danger leading-snug break-all">
                             {formatUserError(task.error)}
                           </div>
                         )}

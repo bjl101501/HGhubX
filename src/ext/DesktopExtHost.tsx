@@ -112,10 +112,11 @@ export function DesktopExtHost() {
       if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
         saveHist(state.videoId, state.ep, state.timeSec, state.duration);
       }
-      syncMuted(Boolean(state.muted));
+      // Call syncVolume BEFORE syncMuted because store.setVolume(v > 0) clears muted to false.
       if (Number.isFinite(state.volume) && state.volume >= 0 && state.volume <= 1) {
         syncVolume(state.volume);
       }
+      syncMuted(Boolean(state.muted));
       const originPage = consumePoppedOriginPage();
       clearMiniSessionFromExternal();
       queuePendingRestore({
@@ -171,6 +172,10 @@ export function DesktopExtHost() {
       if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
         hostRef.current.addHistory(state.videoId, state.ep, state.timeSec, state.duration);
       }
+      if (Number.isFinite(state.volume) && state.volume >= 0 && state.volume <= 1) {
+        hostRef.current.setVolume(state.volume);
+      }
+      hostRef.current.setMuted(Boolean(state.muted));
       clearMiniSessionFromExternal();
     });
 

@@ -19,7 +19,7 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--accent, #ff3b5c);
+  background: var(--p-accent, #f06d5f);
   color: #fff;
   font-size: 10px;
   font-weight: 700;
@@ -47,9 +47,7 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: radial-gradient(circle at 50% 42%, rgba(22, 26, 36, 0.78), rgba(8, 10, 14, 0.9));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: radial-gradient(circle at 50% 42%, rgba(20, 24, 34, 0.86), rgba(8, 10, 14, 0.94));
   pointer-events: auto;
 }
 
@@ -303,15 +301,17 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 }
 
 .ext-popout-surface .desktop-control-row {
-  gap: calc(4px * var(--s));
-  min-height: calc(42px * var(--s));
+  flex-wrap: nowrap;
+  gap: calc(3px * var(--s));
+  min-height: calc(40px * var(--s));
 }
 
 .ext-popout-surface .player-control {
-  min-width: calc(34px * var(--s));
-  min-height: calc(34px * var(--s));
-  height: calc(34px * var(--s));
-  padding: 0 calc(7px * var(--s));
+  flex-shrink: 0;
+  min-width: calc(32px * var(--s));
+  min-height: calc(32px * var(--s));
+  height: calc(32px * var(--s));
+  padding: 0 calc(6px * var(--s));
 }
 
 .ext-popout-surface .player-control svg {
@@ -325,26 +325,27 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 }
 
 .ext-popout-surface .player-timecode {
+  flex-shrink: 0;
   font-size: calc(12px * var(--s));
   gap: calc(4px * var(--s));
-  margin-left: calc(5px * var(--s));
+  margin-left: calc(4px * var(--s));
   white-space: nowrap;
 }
 
 .ext-popout-surface .player-speed {
   font-size: calc(12.5px * var(--s));
-  padding: 0 calc(8px * var(--s));
+  padding: 0 calc(7px * var(--s));
 }
 
 .ext-popout-surface .player-quality-btn {
   font-size: calc(12px * var(--s));
-  padding: 0 calc(9px * var(--s));
+  padding: 0 calc(8px * var(--s));
 }
 
 .ext-popout-surface .player-line-btn {
-  gap: calc(5px * var(--s));
+  gap: calc(4px * var(--s));
   font-size: calc(12px * var(--s));
-  padding: 0 calc(9px * var(--s));
+  padding: 0 calc(8px * var(--s));
 }
 
 .ext-popout-surface .player-line-btn svg {
@@ -429,7 +430,7 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 
 .ext-popout-surface .desktop-social {
   right: calc(16px * var(--s));
-  bottom: calc(86px * var(--s));
+  bottom: calc(84px * var(--s));
   gap: calc(13px * var(--s));
 }
 
@@ -474,7 +475,7 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 .ext-popout-surface .desktop-video-meta {
   left: calc(18px * var(--s));
   right: calc(78px * var(--s));
-  bottom: calc(84px * var(--s));
+  bottom: calc(82px * var(--s));
 }
 
 .ext-popout-surface .desktop-video-meta > div:first-child > span:first-child {
@@ -493,8 +494,29 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   font-size: calc(12px * var(--s));
 }
 
-/* Narrow & short window adaptations for ext-player so full control set stays uncrowded */
-@media (max-width: 640px) {
+/* Single-row portrait & narrow window adaptations (mirrors upstream portrait-dock; never wraps controls) */
+@media (max-width: 680px) {
+  .ext-popout-surface .desktop-controls {
+    padding: 0 10px 8px;
+  }
+
+  .ext-popout-surface .desktop-control-row {
+    gap: 2px;
+    min-height: 36px;
+  }
+
+  .ext-popout-surface .player-control {
+    min-width: calc(29px * var(--s));
+    min-height: calc(30px * var(--s));
+    height: calc(30px * var(--s));
+    padding: 0 calc(4px * var(--s));
+  }
+
+  .ext-popout-surface .player-line-btn-label,
+  .ext-popout-surface .player-shortcuts-btn {
+    display: none;
+  }
+
   .ext-popout-surface .player-volume {
     position: relative;
   }
@@ -523,7 +545,9 @@ html[data-desktop-fs="true"] .ext-popout-surface {
     pointer-events: auto;
   }
 
-  .ext-popout-surface .player-speed-menu {
+  .ext-popout-surface .player-speed-menu,
+  .ext-popout-surface .player-quality-menu,
+  .ext-popout-surface .player-line-menu {
     left: auto;
     right: 0;
     transform: none;
@@ -531,44 +555,97 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 }
 
 @media (max-width: 540px) {
-  .ext-popout-surface .player-line-btn-label {
-    display: none;
-  }
-
-  .ext-popout-surface .player-line-btn {
-    padding: 0 calc(6px * var(--s));
-  }
-}
-
-@media (max-width: 470px) {
   .ext-popout-surface .player-replay-btn,
-  .ext-popout-surface .player-lock-btn,
-  .ext-popout-surface .player-shortcuts-btn {
+  .ext-popout-surface .player-lock-btn {
     display: none;
   }
 
-  .ext-popout-surface .desktop-control-row {
-    flex-wrap: wrap;
-    row-gap: 2px;
+  .ext-popout-surface .player-control {
+    min-width: 26px;
+    min-height: 29px;
+    height: 29px;
+    padding: 0 3.5px;
+  }
+
+  .ext-popout-surface .player-control svg {
+    width: 16.5px;
+    height: 16.5px;
+  }
+
+  .ext-popout-surface .player-control.primary-play svg {
+    width: 18px;
+    height: 18px;
   }
 
   .ext-popout-surface .player-timecode {
-    order: -1;
-    flex: 0 0 100%;
-    margin: -2px 0 2px 4px;
-    line-height: 1.2;
+    font-size: 11px;
+    gap: 2px;
+    margin-left: 2px;
   }
 
-  .ext-popout-surface .desktop-social,
+  .ext-popout-surface .player-quality-btn {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
+  .ext-popout-surface .player-speed {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+}
+
+@media (max-width: 440px) {
+  .ext-popout-surface .desktop-controls {
+    padding: 0 6px 8px;
+  }
+
+  .ext-popout-surface .desktop-control-row {
+    gap: 1px;
+  }
+
+  .ext-popout-surface .player-control {
+    min-width: 24px;
+    min-height: 28px;
+    height: 28px;
+    padding: 0 3px;
+  }
+
+  .ext-popout-surface .player-control svg {
+    width: 15.5px;
+    height: 15.5px;
+  }
+
+  .ext-popout-surface .player-timecode {
+    font-size: 0;
+    gap: 0;
+    margin-left: 2px;
+  }
+
+  .ext-popout-surface .player-timecode > span:first-child {
+    font-size: 10.5px;
+  }
+
+  .ext-popout-surface .desktop-social {
+    right: 8px;
+    bottom: 76px;
+    gap: 10px;
+  }
+
+  .ext-popout-surface .desktop-social button {
+    width: 38px;
+  }
+
   .ext-popout-surface .desktop-video-meta {
-    bottom: calc(98px * var(--s));
+    left: 12px;
+    right: 58px;
+    bottom: 76px;
   }
 }
 
 @media (max-height: 440px) {
   .ext-popout-surface .desktop-social {
     gap: calc(7px * var(--s));
-    bottom: calc(74px * var(--s));
+    bottom: calc(72px * var(--s));
   }
 
   .ext-popout-surface .desktop-browse-inline {
@@ -817,9 +894,9 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   border-radius: 10px;
   font-size: 12.5px;
   font-weight: 500;
-  background: var(--s2, rgba(255, 255, 255, 0.06));
-  color: var(--ink, #f5f5f7);
-  border: 1px solid var(--edge, rgba(255, 255, 255, 0.1));
+  background: var(--p-s1);
+  color: var(--p-on);
+  border: 1px solid var(--ios-edge);
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   text-align: center;
@@ -829,21 +906,23 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 }
 
 .ext-dl-ep-chip:hover {
-  border-color: var(--accent, #ff3b5c);
+  background: var(--p-hover);
+  border-color: var(--p-accent);
 }
 
 .ext-dl-ep-chip.is-selected {
-  background: rgba(255, 59, 92, 0.16);
-  border-color: var(--accent, #ff3b5c);
-  color: var(--accent, #ff3b5c);
+  background: var(--p-tint);
+  border-color: var(--p-accent);
+  color: var(--p-accent);
   font-weight: 600;
 }
 
 .ext-dl-card {
   border-radius: 14px;
   padding: 12px 14px;
-  background: var(--s2, rgba(255, 255, 255, 0.05));
-  border: 1px solid var(--edge, rgba(255, 255, 255, 0.09));
+  background: var(--p-s2);
+  color: var(--p-on);
+  border: 1px solid var(--ios-edge);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -853,14 +932,14 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   width: 100%;
   height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--p-s4);
   overflow: hidden;
 }
 
 .ext-dl-progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: var(--p-accent, #3b82f6);
+  background: var(--p-accent);
   transition: width 0.2s ease, background-color 0.2s ease;
 }
 

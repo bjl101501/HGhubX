@@ -3,7 +3,7 @@ import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState,
-  type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent,
+  type CSSProperties, type PointerEvent as ReactPointerEvent,
 } from "react";
 import ResizeHandles from "../app/shell/ResizeHandles";
 import { api, fmt, platform } from "../shared/api/api";
@@ -30,15 +30,13 @@ import {
   type ExtPlayerSessionPayload,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
-import { copyVideoUrl } from "./videoUrl";
+import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
 import "./desktopExt.css";
 
 const KeyboardShortcutsModal = lazy(() => import("../features/feed/KeyboardShortcutsModal"));
 
 const KEY_SEEK_STEP_SECS = 5;
-const VOLUME_WHEEL_STEP = 0.05;
 const VOLUME_KEY_STEP = 0.1;
-const WHEEL_EP_DEBOUNCE_MS = 280;
 
 type PopoutPrefs = {
   ambientGlow: boolean;
@@ -60,12 +58,20 @@ type InteractSyncPayload = {
   error?: string;
 };
 
+type ExtractedStreams = {
+  mainUrl: string;
+  hevcUrl: string;
+  qualities: PlayQuality[];
+  fallbackUrl: string;
+};
+
+/** Bounded proportional UI scale matching standard screen sizes and upstream portrait dock. */
 function computeExtUiScale(vw: number, vh: number): number {
   if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return 1;
   const raw = vw >= vh
     ? Math.min(vw / 920, vh / 520)
-    : Math.min(vw / 500, vh / 640);
-  return Math.round(Math.max(0.68, Math.min(1.42, raw)) * 1000) / 1000;
+    : vw / 500;
+  return Math.round(Math.max(0.76, Math.min(1.28, raw)) * 1000) / 1000;
 }
 
 function readPopoutPrefs(): PopoutPrefs {
@@ -110,12 +116,7 @@ function readPopoutPrefs(): PopoutPrefs {
   }
 }
 
-function extractStreamsFromPlayInfo(info: PlayInfo): {
-  mainUrl: string;
-  hevcUrl: string;
-  qualities: PlayQuality[];
-  fallbackUrl: string;
-} {
+function extractStreamsFromPlayInfo(info: PlayInfo): ExtractedStreams {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
   const mainUrl = str(info.streams?.main) || str(info.video_url);
   const hevcUrl = str(info.streams?.hevc) || str(info.video_url_hevc);
@@ -160,19 +161,22 @@ export default function ExtPlayerWindow() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [epLoading, setEpLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
   const [uiScale, setUiScale] = useState<number>(() =>
     typeof window !== "undefined" ? computeExtUiScale(window.innerWidth, window.innerHeight) : 1,
   );
 
   const playerRootRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<VideoHandle | null>(null);
   const clock = useMemo(() => createPlaybackClock(), []);
   const toastTimerRef = useRef(0);
   const dragOriginRef = useRef<{ x: number; y: number; started: boolean } | null>(null);
   const suppressClickUntilRef = useRef(0);
-  const wheelSwitchAtRef = useRef(0);
+  const wheelStateRef = useRef({ acc: 0, lastAt: 0, lockedUntil: 0, lockDir: 0 });
+  const epReqSeqRef = useRef(0);
+  const playCacheRef = useRef(new Map<string, ExtractedStreams>());
+  const lastNonZeroVolRef = useRef(0.7);
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -193,6 +197,12 @@ export default function ExtPlayerWindow() {
   likedRef.current = liked;
   const collectedRef = useRef(collected);
   collectedRef.current = collected;
+  const controlsLockedRef = useRef(controlsLocked);
+  controlsLockedRef.current = controlsLocked;
+  const menuOpenRef = useRef(menuOpen);
+  menuOpenRef.current = menuOpen;
+  const shortcutsOpenRef = useRef(shortcutsOpen);
+  shortcutsOpenRef.current = shortcutsOpen;
   const lastSyncMsRef = useRef(0);
   const lastHistoryMsRef = useRef(0);
   const handbackSentRef = useRef(false);
@@ -210,7 +220,7 @@ export default function ExtPlayerWindow() {
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
-  // Dynamically scale controls, icons, metadata, and header proportionally to window size.
+  // Dynamically scale controls, icons, metadata, and header within clean min/max bounds.
   useEffect(() => {
     let rafId = 0;
     const update = () => {
@@ -283,7 +293,16 @@ export default function ExtPlayerWindow() {
     if (!next) return;
     handbackSentRef.current = false;
     seekedInitialKeyRef.current = "";
+    epReqSeqRef.current += 1;
     liveTimeRef.current = Math.max(0, next.startTime || 0);
+    if (next.playUrl) {
+      playCacheRef.current.set(`${next.lineEpoch}:${next.videoId}:${next.ep}`, {
+        mainUrl: next.mainUrl || next.playUrl,
+        hevcUrl: next.hevcUrl || "",
+        qualities: next.qualities || [],
+        fallbackUrl: next.playUrl,
+      });
+    }
     setSession(next);
     setErr("");
     setWaiting(false);
@@ -295,6 +314,12 @@ export default function ExtPlayerWindow() {
     mutedRef.current = next.muted;
     setVolume(next.volume);
     volumeRef.current = next.volume;
+    if (next.volume > 0.01) lastNonZeroVolRef.current = next.volume;
+    const mediaEl = videoRef.current?.el();
+    if (mediaEl) {
+      mediaEl.volume = Math.max(0, Math.min(1, next.volume));
+      mediaEl.muted = next.muted;
+    }
     setRate(next.rate > 0 ? next.rate : 1);
     rateRef.current = next.rate > 0 ? next.rate : 1;
     setSwipeEp(next.swipeEp !== false);
@@ -368,6 +393,21 @@ export default function ExtPlayerWindow() {
       })
       .catch(() => {});
 
+    let unlistenStop: (() => void) | null = null;
+    void listen("hg:ext-player-stop", () => {
+      const el = videoRef.current?.el();
+      if (el) {
+        el.muted = true;
+        el.pause();
+      }
+      setPaused(true);
+    })
+      .then((fn) => {
+        if (alive) unlistenStop = fn;
+        else fn();
+      })
+      .catch(() => {});
+
     const win = getCurrentWindow();
     void win.isFullscreen().then((fs) => { if (alive) setFullscreen(Boolean(fs)); }).catch(() => {});
     void win.onResized(() => {
@@ -384,6 +424,7 @@ export default function ExtPlayerWindow() {
       unlistenSession?.();
       unlistenResize?.();
       unlistenInteract?.();
+      unlistenStop?.();
     };
   }, [applyIncomingSession, showToast]);
 
@@ -469,6 +510,7 @@ export default function ExtPlayerWindow() {
   const reloadCurrentAfterLineSwitch = useCallback(async () => {
     const s = sessionRef.current;
     if (!s) return;
+    playCacheRef.current.clear();
     void emit("hg:ext-player-line-switched", {}).catch(() => {});
     if (s.kind !== "video" || s.videoId <= 0) return;
     const elTime = videoRef.current?.el()?.currentTime;
@@ -482,10 +524,12 @@ export default function ExtPlayerWindow() {
       const info = await api.play(s.videoId, s.ep, true);
       const streams = extractStreamsFromPlayInfo(info);
       if (streams.fallbackUrl) {
+        const nextEpoch = s.lineEpoch + 1;
+        playCacheRef.current.set(`${nextEpoch}:${s.videoId}:${s.ep}`, streams);
         seekedInitialKeyRef.current = "";
         setSession((prev) => (prev ? {
           ...prev,
-          lineEpoch: prev.lineEpoch + 1,
+          lineEpoch: nextEpoch,
           rawPlayUrl: streams.fallbackUrl,
           playUrl: streams.fallbackUrl,
           mainUrl: streams.mainUrl,
@@ -509,6 +553,25 @@ export default function ExtPlayerWindow() {
     onSwitched: () => { void reloadCurrentAfterLineSwitch(); },
     toast: toastAdapter,
   });
+
+  // Pre-fetch next episode URL in background after playback starts so wheel switching feels instant.
+  const prefetchNextEpisode = useCallback(() => {
+    const s = sessionRef.current;
+    if (!s || s.kind !== "video" || s.episodes.length <= 1) return;
+    const curIdx = s.episodes.findIndex((e) => e.ep_num === s.ep);
+    const nextItem = curIdx >= 0 ? s.episodes[curIdx + 1] : undefined;
+    if (!nextItem) return;
+    const cacheKey = `${s.lineEpoch}:${s.videoId}:${nextItem.ep_num}`;
+    if (playCacheRef.current.has(cacheKey)) return;
+    void api.play(s.videoId, nextItem.ep_num, false)
+      .then((info) => {
+        const streams = extractStreamsFromPlayInfo(info);
+        if (streams.fallbackUrl) {
+          playCacheRef.current.set(cacheKey, streams);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleTime = useCallback((t: number) => {
     if (!Number.isFinite(t) || t < 0) return;
@@ -553,9 +616,10 @@ export default function ExtPlayerWindow() {
     syncStateToHost(true, { timeSec: clamped });
   }, [clock, syncStateToHost]);
 
-  const switchEpisode = useCallback(async (delta: -1 | 1) => {
+  /** Optimistic, non-blocking episode switch matching upstream Feed responsiveness. */
+  const switchEpisode = useCallback((delta: -1 | 1) => {
     const s = sessionRef.current;
-    if (!s || epLoading || s.episodes.length <= 1) return;
+    if (!s || s.episodes.length <= 1) return;
     const curIdx = s.episodes.findIndex((e) => e.ep_num === s.ep);
     if (curIdx < 0) return;
     const nextEpItem = s.episodes[curIdx + delta];
@@ -565,52 +629,129 @@ export default function ExtPlayerWindow() {
     }
 
     reportHistoryToHost(liveTimeRef.current, durationRef.current, s.ep);
-    setEpLoading(true);
+    const reqSeq = ++epReqSeqRef.current;
+    const nextEp = nextEpItem.ep_num;
+    const nextTitle = formatExtWindowTitle(s.title, nextEp, s.episodes.length);
+    const cacheKey = `${s.lineEpoch}:${s.videoId}:${nextEp}`;
+    const cached = playCacheRef.current.get(cacheKey);
+
+    liveTimeRef.current = 0;
+    durationRef.current = 0;
+    clock.publish(0);
+    setDuration(0);
     setErr("");
-    setWaiting(true);
-    try {
-      const info = await api.play(s.videoId, nextEpItem.ep_num, true);
-      const streams = extractStreamsFromPlayInfo(info);
-      if (streams.fallbackUrl) {
-        const nextTitle = formatExtWindowTitle(s.title, nextEpItem.ep_num, s.episodes.length);
-        liveTimeRef.current = 0;
-        durationRef.current = 0;
-        clock.publish(0);
-        setDuration(0);
-        setPaused(false);
-        pausedRef.current = false;
-        setSession((prev) => (prev ? {
-          ...prev,
-          ep: nextEpItem.ep_num,
-          rawPlayUrl: streams.fallbackUrl,
-          playUrl: streams.fallbackUrl,
-          mainUrl: streams.mainUrl,
-          hevcUrl: streams.hevcUrl || undefined,
-          qualities: streams.qualities.length ? streams.qualities : undefined,
-          startTime: 0,
-          paused: false,
-          duration: 0,
-          windowTitle: nextTitle,
-        } : prev));
-        syncStateToHost(true, {
-          ep: nextEpItem.ep_num,
-          timeSec: 0,
-          duration: 0,
-          paused: false,
-          windowTitle: nextTitle,
-        });
-        void emit("hg:ext-player-interact", {
-          action: "query",
-          kind: s.kind,
-          videoId: s.videoId,
-          ep: nextEpItem.ep_num,
-        }).catch(() => {});
-        showToast(tr("ext.epShort", nextEpItem.ep_num));
+    setPaused(false);
+    pausedRef.current = false;
+    setWaiting(!cached);
+
+    // Update target episode immediately so rapid consecutive wheel notches step smoothly 1 -> 2 -> 3.
+    const immediateNext: ExtPlayerSessionPayload = {
+      ...s,
+      ep: nextEp,
+      ...(cached ? {
+        rawPlayUrl: cached.fallbackUrl,
+        playUrl: cached.fallbackUrl,
+        mainUrl: cached.mainUrl,
+        hevcUrl: cached.hevcUrl || undefined,
+        qualities: cached.qualities.length ? cached.qualities : undefined,
+      } : {
+        rawPlayUrl: "",
+        playUrl: "",
+        mainUrl: "",
+        hevcUrl: undefined,
+        qualities: undefined,
+      }),
+      startTime: 0,
+      paused: false,
+      duration: 0,
+      windowTitle: nextTitle,
+    };
+    sessionRef.current = immediateNext;
+    setSession(immediateNext);
+
+    syncStateToHost(true, {
+      ep: nextEp,
+      timeSec: 0,
+      duration: 0,
+      paused: false,
+      windowTitle: nextTitle,
+    });
+    void emit("hg:ext-player-interact", {
+      action: "query",
+      kind: s.kind,
+      videoId: s.videoId,
+      ep: nextEp,
+    }).catch(() => {});
+    showToast(tr("feed.ep2", nextEp, ` / ${s.episodes.length}`));
+
+    if (cached) return;
+
+    void api.play(s.videoId, nextEp, true)
+      .then((info) => {
+        if (epReqSeqRef.current !== reqSeq) return;
+        const streams = extractStreamsFromPlayInfo(info);
+        if (streams.fallbackUrl) {
+          playCacheRef.current.set(cacheKey, streams);
+          setSession((prev) => (prev && prev.videoId === s.videoId && prev.ep === nextEp ? {
+            ...prev,
+            rawPlayUrl: streams.fallbackUrl,
+            playUrl: streams.fallbackUrl,
+            mainUrl: streams.mainUrl,
+            hevcUrl: streams.hevcUrl || undefined,
+            qualities: streams.qualities.length ? streams.qualities : undefined,
+          } : prev));
+        } else {
+          setWaiting(false);
+          setErr(tr("feed.videoTemporarilyUnavailable"));
+        }
+      })
+      .catch((error) => {
+        if (epReqSeqRef.current !== reqSeq) return;
+        setWaiting(false);
+        setErr(error instanceof Error ? error.message : tr("feed.videoTemporarilyUnavailable"));
+      });
+  }, [clock, reportHistoryToHost, showToast, syncStateToHost]);
+
+  const switchEpisodeRef = useRef(switchEpisode);
+  switchEpisodeRef.current = switchEpisode;
+
+  const hasSession = Boolean(session);
+
+  // Native { passive: false } wheel episode switcher copied directly from upstream useFeedViewport.ts.
+  // Mouse wheel switches episodes when swipeEp is enabled and never hijacks volume.
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el || !hasSession) return undefined;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (controlsLockedRef.current || menuOpenRef.current || shortcutsOpenRef.current) return;
+      const cur = sessionRef.current;
+      if (!cur || !swipeEpRef.current || cur.episodes.length <= 1) return;
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * (el.clientHeight || 600) : e.deltaY;
+      const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaMode === 2 ? e.deltaX * (el.clientWidth || 800) : e.deltaX;
+      if (Math.abs(dy) <= Math.abs(dx)) return;
+      e.preventDefault();
+      const now = Date.now();
+      const ws = wheelStateRef.current;
+      const dir: -1 | 1 = dy > 0 ? 1 : -1;
+      if (now - ws.lastAt > 180 || (ws.lockDir !== 0 && dir !== ws.lockDir)) {
+        ws.acc = 0;
+        ws.lockedUntil = 0;
+        ws.lockDir = 0;
       }
-    } finally {
-      setEpLoading(false);
-    }
-  }, [clock, epLoading, reportHistoryToHost, showToast, syncStateToHost]);
+      ws.lastAt = now;
+      if (now < ws.lockedUntil) return;
+      ws.acc += dy;
+      if (Math.abs(ws.acc) < 36) return;
+      ws.acc = 0;
+      ws.lockedUntil = now + 260;
+      ws.lockDir = dir;
+      switchEpisodeRef.current(dir);
+      wakeFromUserActivity();
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasSession, wakeFromUserActivity]);
 
   const handleLike = useCallback(() => {
     const s = sessionRef.current;
@@ -658,12 +799,15 @@ export default function ExtPlayerWindow() {
     const s = sessionRef.current;
     if (!s || handbackSentRef.current) return;
     handbackSentRef.current = true;
-    const elTime = videoRef.current?.el()?.currentTime;
+    const mediaEl = videoRef.current?.el();
+    const elTime = mediaEl?.currentTime;
     const curTime = elTime !== undefined && Number.isFinite(elTime) && elTime >= 0
       ? elTime
       : liveTimeRef.current;
     const wasPaused = pausedRef.current;
     const curDur = durationRef.current || s.duration || 0;
+    // Silence and pause immediately before handback so zero double audio occurs during window switch.
+    if (mediaEl) mediaEl.muted = true;
     videoRef.current?.pause("ext_handback");
     void invoke("ext_player_handback", {
       state: {
@@ -731,7 +875,12 @@ export default function ExtPlayerWindow() {
   const handleCopyUrl = useCallback(async () => {
     const s = sessionRef.current;
     if (!s) return;
-    const ok = await copyVideoUrl(effectivePlayUrl || s.rawPlayUrl, s.playUrl);
+    const resolved = resolveCopyableVideoUrl(effectivePlayUrl || s.rawPlayUrl, s.playUrl);
+    if (!resolved) {
+      showToast(tr("ext.videoUrlUnavailable"));
+      return;
+    }
+    const ok = await copyVideoUrl(resolved, undefined, { silent: true });
     if (ok) {
       setCopiedUrl(true);
       showToast(tr("ext.videoUrlCopied"));
@@ -761,7 +910,13 @@ export default function ExtPlayerWindow() {
     const next = !mutedRef.current;
     mutedRef.current = next;
     setMuted(next);
-    syncStateToHost(true, { muted: next });
+    let nextVol = volumeRef.current;
+    if (!next && nextVol <= 0.01) {
+      nextVol = lastNonZeroVolRef.current || 0.7;
+      volumeRef.current = nextVol;
+      setVolume(nextVol);
+    }
+    syncStateToHost(true, { muted: next, volume: nextVol });
     showToast(next ? tr("common.mute") : tr("feed.unmute"));
   }, [showToast, syncStateToHost]);
 
@@ -769,6 +924,7 @@ export default function ExtPlayerWindow() {
     const next = Math.max(0, Math.min(1, Math.round(nextRaw * 100) / 100));
     volumeRef.current = next;
     setVolume(next);
+    if (next > 0.01) lastNonZeroVolRef.current = next;
     if (next > 0 && mutedRef.current) {
       mutedRef.current = false;
       setMuted(false);
@@ -835,18 +991,18 @@ export default function ExtPlayerWindow() {
         wakeFromUserActivity();
       } else if (key === "ArrowUp") {
         e.preventDefault();
-        if (!e.shiftKey && (sessionRef.current?.episodes.length ?? 0) > 1 && swipeEpRef.current) {
-          void switchEpisode(-1);
-        } else {
+        if (e.shiftKey) {
           changeVolume(volumeRef.current + VOLUME_KEY_STEP, true);
+        } else if ((sessionRef.current?.episodes.length ?? 0) > 1) {
+          switchEpisodeRef.current(-1);
         }
         wakeFromUserActivity();
       } else if (key === "ArrowDown") {
         e.preventDefault();
-        if (!e.shiftKey && (sessionRef.current?.episodes.length ?? 0) > 1 && swipeEpRef.current) {
-          void switchEpisode(1);
-        } else {
+        if (e.shiftKey) {
           changeVolume(volumeRef.current - VOLUME_KEY_STEP, true);
+        } else if ((sessionRef.current?.episodes.length ?? 0) > 1) {
+          switchEpisodeRef.current(1);
         }
         wakeFromUserActivity();
       } else if (key === "m" || key === "M") {
@@ -893,7 +1049,7 @@ export default function ExtPlayerWindow() {
     };
   }, [
     changeRate, changeVolume, controlsLocked, fullscreen, handleFav, handleLike, handleReplay,
-    handleSeek, handleToggleFullscreen, handleTogglePin, menuOpen, shortcutsOpen, showToast, switchEpisode,
+    handleSeek, handleToggleFullscreen, handleTogglePin, menuOpen, shortcutsOpen, showToast,
     toggleMute, wakeFromUserActivity,
   ]);
 
@@ -924,23 +1080,6 @@ export default function ExtPlayerWindow() {
   const handleStagePointerEnd = useCallback(() => {
     dragOriginRef.current = null;
   }, []);
-
-  const handleStageWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
-    if (controlsLocked || menuOpen || shortcutsOpen) return;
-    if (Math.abs(e.deltaY) < 4) return;
-    const s = sessionRef.current;
-    if (swipeEpRef.current && s && s.episodes.length > 1) {
-      const now = Date.now();
-      if (now - wheelSwitchAtRef.current < WHEEL_EP_DEBOUNCE_MS) return;
-      wheelSwitchAtRef.current = now;
-      void switchEpisode(e.deltaY > 0 ? 1 : -1);
-      wakeFromUserActivity();
-      return;
-    }
-    const delta = e.deltaY < 0 ? VOLUME_WHEEL_STEP : -VOLUME_WHEEL_STEP;
-    changeVolume((mutedRef.current ? 0 : volumeRef.current) + delta, true);
-    wakeFromUserActivity();
-  }, [changeVolume, controlsLocked, menuOpen, shortcutsOpen, switchEpisode, wakeFromUserActivity]);
 
   const pictureEnhancement = useMemo(
     () => ({ enabled: prefs.enhanceMode === "detail", strength: prefs.enhanceStrength }),
@@ -1010,6 +1149,7 @@ export default function ExtPlayerWindow() {
     >
       <div className="absolute inset-0" inert={controlsLocked}>
         <div
+          ref={surfaceRef}
           data-playback-surface=""
           className="absolute inset-0"
           onPointerDown={handleStagePointerDown}
@@ -1017,7 +1157,6 @@ export default function ExtPlayerWindow() {
           onPointerUp={handleStagePointerEnd}
           onPointerCancel={handleStagePointerEnd}
           onDoubleClick={() => { void handleToggleFullscreen(); }}
-          onWheel={handleStageWheel}
         >
           <VideoSurface
             ref={videoRef}
@@ -1065,6 +1204,7 @@ export default function ExtPlayerWindow() {
               setWaiting(false);
               setErr("");
               syncStateToHost(true, { paused: false });
+              prefetchNextEpisode();
             }}
             onPause={() => {
               pausedRef.current = true;
@@ -1088,7 +1228,7 @@ export default function ExtPlayerWindow() {
               }
             }}
             onEnded={() => {
-              if (canNext) void switchEpisode(1);
+              if (canNext) switchEpisode(1);
             }}
           />
         </div>
@@ -1141,16 +1281,16 @@ export default function ExtPlayerWindow() {
           {session.episodes.length > 1 && (
             <div className="desktop-browse-inline">
               <Button
-                onClick={() => void switchEpisode(-1)}
-                disabled={!canPrev || epLoading}
+                onClick={() => switchEpisode(-1)}
+                disabled={!canPrev}
                 aria-label={tr("ext.miniPrevEp")}
                 data-tooltip={tr("ext.miniPrevEp")}
               >
                 <IChevronUp size={19} strokeWidth={1.8} />
               </Button>
               <Button
-                onClick={() => void switchEpisode(1)}
-                disabled={!canNext || epLoading}
+                onClick={() => switchEpisode(1)}
+                disabled={!canNext}
                 aria-label={tr("ext.miniNextEp")}
                 data-tooltip={tr("ext.miniNextEp")}
               >
@@ -1291,7 +1431,7 @@ export default function ExtPlayerWindow() {
           </div>
         )}
 
-        {/* 直接复用原版桌面控制条 PlayerControls（含滚轮切集、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
+        {/* 直接复用原版桌面控制条 PlayerControls（单行不换行，完整支持滚轮切集、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
         <PlayerControls
           paused={paused}
           clock={clock}
@@ -1303,7 +1443,7 @@ export default function ExtPlayerWindow() {
           visible={!chromeIdle}
           seekEnabled={!controlsLocked}
           seekKey={streamKey}
-          nextDisabled={!canNext || epLoading}
+          nextDisabled={!canNext}
           nextTitle={tr("ext.miniNextEp")}
           swipeEp={swipeEp}
           preferHevc={preferHevc}
@@ -1330,7 +1470,7 @@ export default function ExtPlayerWindow() {
           onLock={() => setControlsLocked(true)}
           onFullscreen={() => void handleToggleFullscreen()}
           onReplay={handleReplay}
-          onNext={session.episodes.length > 1 ? () => void switchEpisode(1) : undefined}
+          onNext={session.episodes.length > 1 ? () => switchEpisode(1) : undefined}
           leftExtraControls={(
             <DesktopSeekStepButtons
               clock={clock}

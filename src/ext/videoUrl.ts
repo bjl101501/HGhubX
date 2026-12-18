@@ -1,6 +1,6 @@
 import { tr } from "../shared/i18n";
 import { copyText } from "../shared/lib/clipboard";
-import { showToast } from "../shared/model/store";
+import { ACTION_TOAST_SLOT, showToast } from "../shared/model/store";
 
 export function unwrapProxiedMediaUrl(rawUrl: string | null | undefined): string {
   const trimmed = (rawUrl ?? "").trim();
@@ -41,18 +41,20 @@ export function resolveCopyableVideoUrl(
 export async function copyVideoUrl(
   rawUrl?: string | null,
   fallbackUrl?: string | null,
+  options?: { silent?: boolean },
 ): Promise<boolean> {
+  const silent = Boolean(options?.silent);
   const resolved = resolveCopyableVideoUrl(rawUrl, fallbackUrl);
   if (!resolved) {
-    showToast(tr("ext.videoUrlUnavailable"));
+    if (!silent) showToast(tr("ext.videoUrlUnavailable"), "info", ACTION_TOAST_SLOT);
     return false;
   }
   try {
     await copyText(resolved);
-    showToast(tr("ext.videoUrlCopied"));
+    if (!silent) showToast(tr("ext.videoUrlCopied"), "ok", ACTION_TOAST_SLOT);
     return true;
   } catch {
-    showToast(tr("ext.videoUrlCopyFailed"));
+    if (!silent) showToast(tr("ext.videoUrlCopyFailed"), "info", ACTION_TOAST_SLOT);
     return false;
   }
 }

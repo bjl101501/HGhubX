@@ -530,8 +530,8 @@ mod imp {
                             } else {
                                 (0, 0)
                             };
-                            let min_cw = (260.0 * scale).round() as i32;
-                            let min_ch = (200.0 * scale).round() as i32;
+                            let min_cw = (380.0 * scale).round() as i32;
+                            let min_ch = (220.0 * scale).round() as i32;
                             let rect = &mut *(lparam.0 as *mut RECT);
                             let (nl, nt, nr, nb) = enforce_aspect_bounds(
                                 rect.left,
@@ -593,7 +593,7 @@ mod imp {
                         let logical_size = if GetClientRect(hwnd, &mut cli).is_ok() {
                             let cw = (cli.right - cli.left) as f64 / scale;
                             let ch = (cli.bottom - cli.top) as f64 / scale;
-                            (cw >= 240.0 && ch >= 180.0).then_some((cw, ch))
+                            (cw >= 360.0 && ch >= 200.0).then_some((cw, ch))
                         } else {
                             None
                         };
@@ -750,9 +750,9 @@ mod imp {
         let max_h = (area.height * 0.90).max(400.0);
 
         let (mut w, mut h) = if ratio >= 1.05 {
-            let min_w = 360.0_f64.min(max_w);
+            let min_w = 420.0_f64.min(max_w);
             let default_min_w = 680.0_f64.min(max_w);
-            let base_w = match geometry.landscape_w.filter(|v| v.is_finite() && *v >= 260.0) {
+            let base_w = match geometry.landscape_w.filter(|v| v.is_finite() && *v >= 380.0) {
                 Some(saved) => saved.clamp(min_w, max_w),
                 None => stage_width
                     .filter(|v| v.is_finite() && *v > 200.0)
@@ -767,14 +767,11 @@ mod imp {
             }
             (calc_w, calc_h)
         } else if ratio <= 0.95 {
-            let min_h = 340.0_f64.min(max_h);
-            let default_min_h = 580.0_f64.min(max_h);
-            let base_h = match geometry.portrait_h.filter(|v| v.is_finite() && *v >= 240.0) {
+            let min_h = 560.0_f64.min(max_h);
+            let default_min_h = 680.0_f64.min(max_h);
+            let base_h = match geometry.portrait_h.filter(|v| v.is_finite() && *v >= 480.0) {
                 Some(saved) => saved.clamp(min_h, max_h),
-                None => stage_height
-                    .filter(|v| v.is_finite() && *v > 240.0)
-                    .unwrap_or(area.height * 0.82)
-                    .clamp(default_min_h, max_h),
+                None => (area.height * 0.88).clamp(default_min_h, max_h),
             };
             let mut calc_h = base_h.round();
             let mut calc_w = (calc_h * ratio).round();
@@ -782,7 +779,7 @@ mod imp {
                 calc_w = max_w.round();
                 calc_h = (calc_w / ratio).round();
             }
-            let min_pw = 260.0_f64.min(max_w);
+            let min_pw = 380.0_f64.min(max_w);
             if calc_w < min_pw {
                 calc_w = min_pw.round();
                 calc_h = (calc_w / ratio).round().min(max_h);
@@ -790,9 +787,9 @@ mod imp {
             (calc_w, calc_h)
         } else {
             let cap = max_w.min(max_h);
-            let min_sq = 300.0_f64.min(cap);
-            let default_min_sq = 520.0_f64.min(cap);
-            let base = match geometry.square_w.filter(|v| v.is_finite() && *v >= 240.0) {
+            let min_sq = 380.0_f64.min(cap);
+            let default_min_sq = 540.0_f64.min(cap);
+            let base = match geometry.square_w.filter(|v| v.is_finite() && *v >= 360.0) {
                 Some(saved) => saved.clamp(min_sq, cap),
                 None => stage_height
                     .filter(|v| v.is_finite() && *v > 240.0)
@@ -804,8 +801,8 @@ mod imp {
             (calc_w, calc_h)
         };
 
-        w = w.max(260.0).min(max_w).round();
-        h = h.max(200.0).min(max_h).round();
+        w = w.max(380.0).min(max_w).round();
+        h = h.max(220.0).min(max_h).round();
         (w, h, ratio)
     }
 
@@ -1007,14 +1004,14 @@ mod imp {
                     .unwrap_or(1.0);
                 let lw = (inner.width as f64) / scale;
                 let lh = (inner.height as f64) / scale;
-                if lw < 240.0 || lh < 180.0 {
+                if lw < 360.0 || lh < 200.0 {
                     return;
                 }
                 let cur_ratio = lw / lh;
                 let (final_w, final_h) = if (cur_ratio - ratio).abs() / ratio > 0.025 {
-                    let target_w = lw.max(260.0).round();
-                    let target_h = (target_w / ratio).max(200.0).round();
-                    let final_w = (target_h * ratio).max(260.0).round();
+                    let target_w = lw.max(380.0).round();
+                    let target_h = (target_w / ratio).max(220.0).round();
+                    let final_w = (target_h * ratio).max(380.0).round();
                     {
                         let mut st = lock_runtime();
                         if st.active_gen == my_gen {
@@ -1055,6 +1052,7 @@ mod imp {
             let mut st = lock_runtime();
             st.open_seq = st.open_seq.wrapping_add(1);
             payload.open_seq = st.open_seq;
+            st.suppressed_destroy_gen = 0;
             let lp = st.last_pos;
             let pr = st.last_ratio;
             st.last_ratio = Some(new_ratio);
@@ -1105,7 +1103,7 @@ mod imp {
             WebviewWindowBuilder::new(&app, EXT_PLAYER_LABEL, WebviewUrl::App("index.html".into()))
                 .title(&title)
                 .inner_size(win_w, win_h)
-                .min_inner_size(240.0, 180.0)
+                .min_inner_size(380.0, 220.0)
                 .position(pos_x, pos_y)
                 .visible(true)
                 .decorations(false)
@@ -1251,45 +1249,71 @@ mod imp {
         Ok(())
     }
 
+    fn schedule_deferred_destroy(app: AppHandle, closed_gen: u64) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let _op = WINDOW_OP_LOCK.lock().await;
+            let should_destroy = {
+                let st = lock_runtime();
+                st.active_gen == closed_gen && st.session.is_none()
+            };
+            if !should_destroy {
+                return;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
+                    let _ = win.destroy();
+                }
+            })
+            .await;
+        });
+    }
+
     pub async fn handback(
         app: AppHandle,
         state: ExtPlayerStateSync,
     ) -> Result<ExtPlayerLiveState, String> {
         let _op = WINDOW_OP_LOCK.lock().await;
-        let handback_state = {
+        let (handback_state, closed_gen) = {
             let mut st = lock_runtime();
             let merged = merge_sync_state(&state, st.session.as_ref(), st.live.as_ref());
-            st.suppressed_destroy_gen = st.active_gen;
+            let gen = st.active_gen;
+            st.suppressed_destroy_gen = gen;
             st.session = None;
             st.live = None;
-            merged
+            (merged, gen)
         };
         let _ = app.emit("hg:ext-player-handback", &handback_state);
         let app_for_win = app.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            focus_main(&app_for_win);
             if let Some(win) = app_for_win.get_webview_window(EXT_PLAYER_LABEL) {
-                let _ = win.destroy();
+                let _ = win.hide();
             }
+            focus_main(&app_for_win);
         })
         .await;
+        schedule_deferred_destroy(app, closed_gen);
         Ok(handback_state)
     }
 
     pub async fn close(app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
         let _op = WINDOW_OP_LOCK.lock().await;
-        let live_state = {
+        let (live_state, closed_gen) = {
             let mut st = lock_runtime();
-            st.suppressed_destroy_gen = st.active_gen;
+            let gen = st.active_gen;
+            st.suppressed_destroy_gen = gen;
             st.session = None;
-            st.live.take()
+            (st.live.take(), gen)
         };
+        let _ = app.emit("hg:ext-player-stop", ());
+        let app_for_win = app.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
-                let _ = win.destroy();
+            if let Some(win) = app_for_win.get_webview_window(EXT_PLAYER_LABEL) {
+                let _ = win.hide();
             }
         })
         .await;
+        schedule_deferred_destroy(app, closed_gen);
         Ok(live_state)
     }
 
