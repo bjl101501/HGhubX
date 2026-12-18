@@ -1,0 +1,1908 @@
+use crate::i18n_err;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContainerKind {
+    MpegTs,
+    FragmentedMp4,
+    StandardMp4,
+    Unknown,
+}
+
+#[derive(Debug)]
+pub(super) enum MergeOutcome {
+    SingleFile {
+        path: PathBuf,
+        used_ffmpeg: bool,
+    },
+    FallbackDirectory {
+        dir: PathBuf,
+        reason: String,
+    },
+}
+
+const TS_PACKET_SIZE: usize = 188;
+const MPEG_CLOCK_MOD: u64 = 1u64 << 33;
+
+pub(super) fn detect_ffmpeg() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HGHUBX_FFMPEG_PATH") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() && probe_ffmpeg_binary(&p) {
+            return Some(p);
+        }
+    }
+    let direct = PathBuf::from("ffmpeg");
+    if probe_ffmpeg_binary(&direct) {
+        return Some(direct);
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(Path::new(&local).join("Programs\\ffmpeg\\bin\\ffmpeg.exe"));
+            candidates.push(Path::new(&local).join("Microsoft\\WinGet\\Links\\ffmpeg.exe"));
+        }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            candidates.push(Path::new(&pf).join("ffmpeg\\bin\\ffmpeg.exe"));
+        }
+        candidates.push(PathBuf::from("C:\\ffmpeg\\bin\\ffmpeg.exe"));
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("ffmpeg.exe"));
+                candidates.push(dir.join("bin\\ffmpeg.exe"));
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/ffmpeg"));
+        candidates.push(PathBuf::from("/usr/local/bin/ffmpeg"));
+        candidates.push(PathBuf::from("/usr/bin/ffmpeg"));
+    }
+
+    candidates
+        .into_iter()
+        .find(|cand| cand.is_file() && probe_ffmpeg_binary(cand))
+}
+
+fn configure_silent_command(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+fn probe_ffmpeg_binary(path: &Path) -> bool {
+    let mut cmd = Command::new(path);
+    cmd.arg("-version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    configure_silent_command(&mut cmd);
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+pub(super) fn sniff_container(path: &Path) -> ContainerKind {
+    let Ok(mut f) = File::open(path) else {
+        return ContainerKind::Unknown;
+    };
+    let mut head = vec![0u8; 64 * 1024];
+    let n = f.read(&mut head).unwrap_or(0);
+    if n < 8 {
+        return ContainerKind::Unknown;
+    }
+    head.truncate(n);
+
+    if find_ts_alignment(&head).is_some() {
+        return ContainerKind::MpegTs;
+    }
+
+    if let Ok(len) = f.metadata().map(|m| m.len()) {
+        if is_iso_bmff_header(&head) {
+            if has_top_level_moof(path, len).unwrap_or(false) {
+                return ContainerKind::FragmentedMp4;
+            }
+            return ContainerKind::StandardMp4;
+        }
+    }
+    ContainerKind::Unknown
+}
+
+fn find_ts_alignment(buf: &[u8]) -> Option<usize> {
+    if buf.len() < TS_PACKET_SIZE * 3 {
+        if buf.len() >= TS_PACKET_SIZE && buf[0] == 0x47 {
+            if buf.len() < TS_PACKET_SIZE * 2 || buf[TS_PACKET_SIZE] == 0x47 {
+                return Some(0);
+            }
+        }
+        return None;
+    }
+    let limit = buf.len().saturating_sub(TS_PACKET_SIZE * 2).min(TS_PACKET_SIZE * 8);
+    (0..limit).find(|&off| {
+        buf[off] == 0x47
+            && buf[off + TS_PACKET_SIZE] == 0x47
+            && buf[off + TS_PACKET_SIZE * 2] == 0x47
+    })
+}
+
+fn is_iso_bmff_header(buf: &[u8]) -> bool {
+    buf.len() >= 8
+        && matches!(
+            &buf[4..8],
+            b"ftyp" | b"styp" | b"moov" | b"free" | b"skip" | b"wide" | b"mdat" | b"moof"
+        )
+}
+
+fn read_box_at(file: &mut File, offset: u64, file_len: u64) -> Result<Option<(u64, usize, [u8; 4])>, String> {
+    if offset + 8 > file_len {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("seek: {e}"))?;
+    let mut hdr = [0u8; 8];
+    file.read_exact(&mut hdr).map_err(|e| format!("read: {e}"))?;
+    let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+    let kind = [hdr[4], hdr[5], hdr[6], hdr[7]];
+    let (box_size, hdr_size) = if size32 == 1 {
+        if offset + 16 > file_len {
+            return Ok(None);
+        }
+        let mut ext = [0u8; 8];
+        file.read_exact(&mut ext).map_err(|e| format!("read ext: {e}"))?;
+        (u64::from_be_bytes(ext), 16usize)
+    } else if size32 == 0 {
+        (file_len - offset, 8usize)
+    } else {
+        (size32, 8usize)
+    };
+    if box_size < hdr_size as u64 || offset + box_size > file_len {
+        return Ok(None);
+    }
+    Ok(Some((box_size, hdr_size, kind)))
+}
+
+fn has_top_level_moof(path: &Path, file_len: u64) -> Result<bool, String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut offset = 0u64;
+    while offset < file_len {
+        let Some((len, _hdr, kind)) = read_box_at(&mut f, offset, file_len)? else {
+            break;
+        };
+        if &kind == b"moof" {
+            return Ok(true);
+        }
+        offset += len;
+    }
+    Ok(false)
+}
+
+pub(super) fn remux_single_with_ffmpeg_if_possible(
+    ffmpeg: &Path,
+    video_path: &Path,
+    audio_path: Option<&Path>,
+    output_mp4: &Path,
+) -> Result<(), String> {
+    let container = sniff_container(video_path);
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(video_path);
+    if let Some(audio) = audio_path {
+        cmd.arg("-i").arg(audio);
+    }
+    cmd.arg("-c").arg("copy");
+    if audio_path.is_some() {
+        cmd.arg("-map").arg("0:v:0").arg("-map").arg("1:a:0");
+    }
+    if container == ContainerKind::MpegTs {
+        cmd.arg("-bsf:a").arg("aac_adtstoasc");
+    }
+    cmd.arg("-movflags")
+        .arg("+faststart")
+        .arg(output_mp4)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(&mut cmd);
+
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() && output_mp4.is_file() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(output_mp4);
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        "ffmpeg remux failed".to_string()
+    } else {
+        err
+    })
+}
+
+fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output_mp4: &Path, bsf_adts: bool) -> Result<(), String> {
+    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
+    let list_path = parent.join(format!(
+        ".concat-{}.txt",
+        std::process::id()
+    ));
+    let mut list_content = String::new();
+    for p in inputs {
+        let abs = p.canonicalize().unwrap_or_else(|_| p.clone());
+        let raw = abs.to_string_lossy();
+        let clean = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            raw.into_owned()
+        };
+        let normalized = clean.replace('\\', "/");
+        let escaped = normalized.replace('\'', "'\\''");
+        list_content.push_str(&format!("file '{escaped}'\n"));
+    }
+    fs::write(&list_path, list_content).map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-f")
+        .arg("concat")
+        .arg("-safe")
+        .arg("0")
+        .arg("-i")
+        .arg(&list_path)
+        .arg("-c")
+        .arg("copy");
+    if bsf_adts {
+        cmd.arg("-bsf:a").arg("aac_adtstoasc");
+    }
+    cmd.arg("-movflags")
+        .arg("+faststart")
+        .arg(output_mp4)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(&mut cmd);
+
+    let out = cmd.output();
+    let _ = fs::remove_file(&list_path);
+    let out = out.map_err(|e| e.to_string())?;
+    if out.status.success() && output_mp4.is_file() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(output_mp4);
+    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+}
+
+pub(super) fn merge_episode_files(
+    episode_files: &[PathBuf],
+    output_base_without_ext: &Path,
+    fallback_dir: &Path,
+) -> Result<MergeOutcome, String> {
+    if episode_files.is_empty() {
+        return Err(i18n_err::key("error.extDownloadNoSegments"));
+    }
+    if episode_files.len() == 1 {
+        let src = &episode_files[0];
+        let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
+        let dst = output_base_without_ext.with_extension(ext);
+        if dst != *src {
+            move_or_copy_file(src, &dst)?;
+        }
+        return Ok(MergeOutcome::SingleFile {
+            path: dst,
+            used_ffmpeg: false,
+        });
+    }
+
+    let kinds: Vec<ContainerKind> = episode_files.iter().map(|p| sniff_container(p)).collect();
+    let all_ts = kinds.iter().all(|k| *k == ContainerKind::MpegTs);
+    let all_fmp4 = kinds.iter().all(|k| *k == ContainerKind::FragmentedMp4);
+    let all_std_mp4 = kinds.iter().all(|k| *k == ContainerKind::StandardMp4);
+
+    if let Some(ffmpeg) = detect_ffmpeg() {
+        let target_mp4 = output_base_without_ext.with_extension("mp4");
+        if run_ffmpeg_concat(&ffmpeg, episode_files, &target_mp4, all_ts).is_ok() {
+            return Ok(MergeOutcome::SingleFile {
+                path: target_mp4,
+                used_ffmpeg: true,
+            });
+        }
+    }
+
+    let rust_res = if all_ts {
+        let target_ts = output_base_without_ext.with_extension("ts");
+        merge_mpeg_ts_files(episode_files, &target_ts).map(|()| target_ts)
+    } else if all_fmp4 {
+        let target_mp4 = output_base_without_ext.with_extension("mp4");
+        merge_fmp4_files(episode_files, &target_mp4).map(|()| target_mp4)
+    } else if all_std_mp4 {
+        let target_mp4 = output_base_without_ext.with_extension("mp4");
+        merge_standard_mp4_to_fmp4(episode_files, &target_mp4).map(|()| target_mp4)
+    } else {
+        Err("mixed or unknown container formats".to_string())
+    };
+
+    match rust_res {
+        Ok(merged_path) => Ok(MergeOutcome::SingleFile {
+            path: merged_path,
+            used_ffmpeg: false,
+        }),
+        Err(reason) => {
+            fs::create_dir_all(fallback_dir)
+                .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+            for src in episode_files {
+                if let Some(name) = src.file_name() {
+                    let dst = fallback_dir.join(name);
+                    if dst != *src {
+                        move_or_copy_file(src, &dst)?;
+                    }
+                }
+            }
+            Ok(MergeOutcome::FallbackDirectory {
+                dir: fallback_dir.to_path_buf(),
+                reason,
+            })
+        }
+    }
+}
+
+fn move_or_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    }
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    let _ = fs::remove_file(src);
+    Ok(())
+}
+
+// ============================================================================
+// Pure Rust MPEG-TS Lossless Merger (PCR/PTS/DTS 33-bit rebase + PID CC)
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TsStreamSignature {
+    pmt_pid: u16,
+    pcr_pid: u16,
+    streams: Vec<(u8, u16)>, // (stream_type, elementary_pid) sorted by pid
+}
+
+struct TsFileSpan {
+    align_offset: u64,
+    sig: Option<TsStreamSignature>,
+    min_ts: u64,
+    max_ts: u64,
+    estimated_step: u64,
+}
+
+fn decode_pts_dts(b: &[u8]) -> Option<u64> {
+    if b.len() < 5 {
+        return None;
+    }
+    let marker_ok = (b[0] & 0x01) != 0 && (b[2] & 0x01) != 0 && (b[4] & 0x01) != 0;
+    if !marker_ok {
+        return None;
+    }
+    let p32_30 = ((b[0] >> 1) & 0x07) as u64;
+    let p29_15 = (((b[1] as u64) << 7) | ((b[2] as u64) >> 1)) & 0x7FFF;
+    let p14_0 = (((b[3] as u64) << 7) | ((b[4] as u64) >> 1)) & 0x7FFF;
+    Some((p32_30 << 30) | (p29_15 << 15) | p14_0)
+}
+
+fn encode_pts_dts(b: &mut [u8], val: u64) {
+    let v = val & (MPEG_CLOCK_MOD - 1);
+    let prefix = b[0] & 0xF0;
+    b[0] = prefix | ((((v >> 30) & 0x07) as u8) << 1) | 0x01;
+    b[1] = ((v >> 22) & 0xFF) as u8;
+    b[2] = ((((v >> 15) & 0x7F) as u8) << 1) | 0x01;
+    b[3] = ((v >> 7) & 0xFF) as u8;
+    b[4] = (((v & 0x7F) as u8) << 1) | 0x01;
+}
+
+fn decode_pcr_base(b: &[u8]) -> u64 {
+    ((b[0] as u64) << 25)
+        | ((b[1] as u64) << 17)
+        | ((b[2] as u64) << 9)
+        | ((b[3] as u64) << 1)
+        | (((b[4] as u64) >> 7) & 0x01)
+}
+
+fn encode_pcr_base(b: &mut [u8], base: u64) {
+    let v = base & (MPEG_CLOCK_MOD - 1);
+    b[0] = ((v >> 25) & 0xFF) as u8;
+    b[1] = ((v >> 17) & 0xFF) as u8;
+    b[2] = ((v >> 9) & 0xFF) as u8;
+    b[3] = ((v >> 1) & 0xFF) as u8;
+    b[4] = (((v & 0x01) as u8) << 7) | (b[4] & 0x7F);
+}
+
+fn parse_pat_pmt_pid(pkt: &[u8]) -> Option<u16> {
+    let pusi = (pkt[1] & 0x40) != 0;
+    let afc = (pkt[3] >> 4) & 0x03;
+    if !pusi || (afc & 1) == 0 {
+        return None;
+    }
+    let mut off = 4usize;
+    if (afc & 2) != 0 {
+        off = off.checked_add(1 + *pkt.get(4)? as usize)?;
+    }
+    let pointer = *pkt.get(off)? as usize;
+    off = off.checked_add(1 + pointer)?;
+    if off + 12 > TS_PACKET_SIZE || pkt[off] != 0x00 {
+        return None;
+    }
+    let sec_len = (((pkt[off + 1] & 0x0F) as usize) << 8) | (pkt[off + 2] as usize);
+    let sec_end = (off + 3 + sec_len).saturating_sub(4).min(TS_PACKET_SIZE);
+    let mut cur = off + 8;
+    while cur + 4 <= sec_end {
+        let prog_num = ((pkt[cur] as u16) << 8) | (pkt[cur + 1] as u16);
+        let pid = (((pkt[cur + 2] & 0x1F) as u16) << 8) | (pkt[cur + 3] as u16);
+        if prog_num != 0 {
+            return Some(pid);
+        }
+        cur += 4;
+    }
+    None
+}
+
+fn parse_pmt_signature(pkt: &[u8], pmt_pid: u16) -> Option<TsStreamSignature> {
+    let pusi = (pkt[1] & 0x40) != 0;
+    let afc = (pkt[3] >> 4) & 0x03;
+    if !pusi || (afc & 1) == 0 {
+        return None;
+    }
+    let mut off = 4usize;
+    if (afc & 2) != 0 {
+        off = off.checked_add(1 + *pkt.get(4)? as usize)?;
+    }
+    let pointer = *pkt.get(off)? as usize;
+    off = off.checked_add(1 + pointer)?;
+    if off + 12 > TS_PACKET_SIZE || pkt[off] != 0x02 {
+        return None;
+    }
+    let sec_len = (((pkt[off + 1] & 0x0F) as usize) << 8) | (pkt[off + 2] as usize);
+    let sec_end = (off + 3 + sec_len).saturating_sub(4).min(TS_PACKET_SIZE);
+    let pcr_pid = (((pkt[off + 8] & 0x1F) as u16) << 8) | (pkt[off + 9] as u16);
+    let prog_info_len = (((pkt[off + 10] & 0x0F) as usize) << 8) | (pkt[off + 11] as usize);
+    let mut cur = off + 12 + prog_info_len;
+    let mut streams = Vec::new();
+    while cur + 5 <= sec_end {
+        let stype = pkt[cur];
+        let epid = (((pkt[cur + 1] & 0x1F) as u16) << 8) | (pkt[cur + 2] as u16);
+        let es_info_len = (((pkt[cur + 3] & 0x0F) as usize) << 8) | (pkt[cur + 4] as usize);
+        streams.push((stype, epid));
+        cur = cur + 5 + es_info_len;
+    }
+    streams.sort_by_key(|&(_, pid)| pid);
+    Some(TsStreamSignature {
+        pmt_pid,
+        pcr_pid,
+        streams,
+    })
+}
+
+fn unwrap_ts_pts(cur: u64, anchor: u64) -> u64 {
+    let half = MPEG_CLOCK_MOD / 2;
+    if cur + half < anchor {
+        cur + MPEG_CLOCK_MOD
+    } else if anchor + half < cur {
+        cur.saturating_sub(MPEG_CLOCK_MOD)
+    } else {
+        cur
+    }
+}
+
+fn scan_ts_file_span(path: &Path) -> Result<TsFileSpan, String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut head = vec![0u8; 64 * 1024];
+    let n = f.read(&mut head).map_err(|e| e.to_string())?;
+    let align_offset = find_ts_alignment(&head[..n])
+        .ok_or_else(|| "not a valid MPEG-TS stream".to_string())? as u64;
+
+    f.seek(SeekFrom::Start(align_offset)).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::with_capacity(256 * 1024, f);
+    let mut buf = [0u8; TS_PACKET_SIZE * 256];
+    let mut pmt_pid: Option<u16> = None;
+    let mut sig: Option<TsStreamSignature> = None;
+    let mut anchor: Option<u64> = None;
+    let mut min_ts: Option<u64> = None;
+    let mut max_ts: Option<u64> = None;
+    let mut prev_by_pid: HashMap<u16, u64> = HashMap::new();
+    let mut best_step: Option<u64> = None;
+
+    loop {
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            let r = reader.read(&mut buf[filled..]).map_err(|e| e.to_string())?;
+            if r == 0 {
+                break;
+            }
+            filled += r;
+        }
+        if filled < TS_PACKET_SIZE {
+            break;
+        }
+        let usable = filled - (filled % TS_PACKET_SIZE);
+        for pkt in buf[..usable].chunks_exact(TS_PACKET_SIZE) {
+            if pkt[0] != 0x47 {
+                continue;
+            }
+            let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
+            if pid == 0x0000 && pmt_pid.is_none() {
+                pmt_pid = parse_pat_pmt_pid(pkt);
+            } else if Some(pid) == pmt_pid && sig.is_none() {
+                sig = parse_pmt_signature(pkt, pid);
+            }
+
+            let pusi = (pkt[1] & 0x40) != 0;
+            let afc = (pkt[3] >> 4) & 0x03;
+            let mut payload_off = 4usize;
+            if (afc & 2) != 0 {
+                let af_len = pkt[4] as usize;
+                if af_len >= 7 && (pkt[5] & 0x10) != 0 && 12 <= TS_PACKET_SIZE {
+                    let pcr = decode_pcr_base(&pkt[6..11]);
+                    let base_anchor = *anchor.get_or_insert(pcr);
+                    let unwrapped = unwrap_ts_pts(pcr, base_anchor);
+                    min_ts = Some(min_ts.map_or(unwrapped, |m| m.min(unwrapped)));
+                    max_ts = Some(max_ts.map_or(unwrapped, |m| m.max(unwrapped)));
+                }
+                payload_off = 5usize.saturating_add(af_len);
+            }
+            if pusi && (afc & 1) != 0 && payload_off + 14 <= TS_PACKET_SIZE {
+                let pes = &pkt[payload_off..];
+                if pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01 {
+                    let sid = pes[3];
+                    if (0xC0..=0xEF).contains(&sid) {
+                        let flags = (pes[7] >> 6) & 0x03;
+                        if flags == 2 || flags == 3 {
+                            if let Some(pts_raw) = decode_pts_dts(&pes[9..14]) {
+                                let base_anchor = *anchor.get_or_insert(pts_raw);
+                                let unwrapped = unwrap_ts_pts(pts_raw, base_anchor);
+                                min_ts = Some(min_ts.map_or(unwrapped, |m| m.min(unwrapped)));
+                                max_ts = Some(max_ts.map_or(unwrapped, |m| m.max(unwrapped)));
+                                if let Some(prev) = prev_by_pid.insert(pid, unwrapped) {
+                                    if unwrapped > prev {
+                                        let diff = unwrapped - prev;
+                                        if (90..=18_000).contains(&diff) {
+                                            best_step = Some(best_step.map_or(diff, |s| s.min(diff)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if flags == 3 && payload_off + 19 <= TS_PACKET_SIZE {
+                            if let Some(dts_raw) = decode_pts_dts(&pes[14..19]) {
+                                let base_anchor = *anchor.get_or_insert(dts_raw);
+                                let unwrapped = unwrap_ts_pts(dts_raw, base_anchor);
+                                min_ts = Some(min_ts.map_or(unwrapped, |m| m.min(unwrapped)));
+                                max_ts = Some(max_ts.map_or(unwrapped, |m| m.max(unwrapped)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if filled < buf.len() {
+            break;
+        }
+    }
+
+    Ok(TsFileSpan {
+        align_offset,
+        sig,
+        min_ts: min_ts.unwrap_or(0),
+        max_ts: max_ts.unwrap_or(0),
+        estimated_step: best_step.unwrap_or(3600),
+    })
+}
+
+fn merge_mpeg_ts_files(inputs: &[PathBuf], output_ts: &Path) -> Result<(), String> {
+    let mut spans = Vec::with_capacity(inputs.len());
+    for p in inputs {
+        spans.push(scan_ts_file_span(p)?);
+    }
+    if let Some(ref base_sig) = spans[0].sig {
+        for s in &spans[1..] {
+            if let Some(ref cur_sig) = s.sig {
+                if cur_sig != base_sig {
+                    return Err("TS stream parameters differ between episodes".to_string());
+                }
+            }
+        }
+    }
+
+    let out_file = File::create(output_ts)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    let mut writer = BufWriter::with_capacity(512 * 1024, out_file);
+    let mut cc_table = vec![0u8; 8192];
+    let mut cc_seen = vec![false; 8192];
+    let mut timeline_end: u64 = 0;
+
+    for (ep_idx, (path, span)) in inputs.iter().zip(spans.iter()).enumerate() {
+        let ep_shift_signed: i128 = if ep_idx == 0 {
+            0
+        } else {
+            (timeline_end as i128) - (span.min_ts as i128)
+        };
+        let ep_duration = span.max_ts.saturating_sub(span.min_ts).saturating_add(span.estimated_step);
+        if ep_idx == 0 {
+            timeline_end = span.max_ts.saturating_add(span.estimated_step);
+        } else {
+            timeline_end = timeline_end.saturating_add(ep_duration);
+        }
+
+        let mut f = File::open(path).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(span.align_offset))
+            .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::with_capacity(256 * 1024, f);
+        let mut buf = [0u8; TS_PACKET_SIZE * 256];
+
+        loop {
+            let mut filled = 0usize;
+            while filled < buf.len() {
+                let r = reader.read(&mut buf[filled..]).map_err(|e| e.to_string())?;
+                if r == 0 {
+                    break;
+                }
+                filled += r;
+            }
+            if filled < TS_PACKET_SIZE {
+                break;
+            }
+            let usable = filled - (filled % TS_PACKET_SIZE);
+            for pkt in buf[..usable].chunks_exact_mut(TS_PACKET_SIZE) {
+                if pkt[0] != 0x47 {
+                    continue;
+                }
+                let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
+                let pmt_pid = span.sig.as_ref().map(|s| s.pmt_pid);
+                if ep_idx > 0 && (pid == 0x0000 || Some(pid) == pmt_pid) {
+                    continue;
+                }
+                if pid == 0x1FFF {
+                    continue;
+                }
+
+                let pid_usize = pid as usize;
+                let afc = (pkt[3] >> 4) & 0x03;
+                let next_cc = if (afc & 1) != 0 {
+                    if !cc_seen[pid_usize] {
+                        cc_seen[pid_usize] = true;
+                        cc_table[pid_usize] = pkt[3] & 0x0F;
+                    } else {
+                        cc_table[pid_usize] = (cc_table[pid_usize] + 1) & 0x0F;
+                    }
+                    cc_table[pid_usize]
+                } else {
+                    cc_table[pid_usize]
+                };
+                pkt[3] = (pkt[3] & 0xF0) | next_cc;
+
+                let mut payload_off = 4usize;
+                if (afc & 2) != 0 {
+                    let af_len = pkt[4] as usize;
+                    if ep_idx > 0 && af_len >= 7 && (pkt[5] & 0x10) != 0 && 12 <= TS_PACKET_SIZE {
+                        let pcr = decode_pcr_base(&pkt[6..11]);
+                        let shifted = ((pcr as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
+                        encode_pcr_base(&mut pkt[6..11], shifted);
+                    }
+                    payload_off = 5usize.saturating_add(af_len);
+                }
+
+                let pusi = (pkt[1] & 0x40) != 0;
+                if ep_idx > 0 && pusi && (afc & 1) != 0 && payload_off + 14 <= TS_PACKET_SIZE {
+                    let pes = &mut pkt[payload_off..];
+                    if pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01 && (0xC0..=0xEF).contains(&pes[3]) {
+                        let flags = (pes[7] >> 6) & 0x03;
+                        if flags == 2 || flags == 3 {
+                            if let Some(pts_raw) = decode_pts_dts(&pes[9..14]) {
+                                let shifted = ((pts_raw as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
+                                encode_pts_dts(&mut pes[9..14], shifted);
+                            }
+                        }
+                        if flags == 3 && payload_off + 19 <= TS_PACKET_SIZE {
+                            if let Some(dts_raw) = decode_pts_dts(&pes[14..19]) {
+                                let shifted = ((dts_raw as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
+                                encode_pts_dts(&mut pes[14..19], shifted);
+                            }
+                        }
+                    }
+                }
+
+                writer
+                    .write_all(pkt)
+                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+            }
+            if filled < buf.len() {
+                break;
+            }
+        }
+    }
+
+    writer
+        .flush()
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    Ok(())
+}
+
+// ============================================================================
+// Pure Rust fMP4 Lossless Merger
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mp4TrackSignature {
+    track_id: u32,
+    handler_type: [u8; 4],
+    stsd_payload: Vec<u8>,
+}
+
+struct Mp4TopBox {
+    offset: u64,
+    size: u64,
+    kind: [u8; 4],
+}
+
+fn collect_top_level_boxes(path: &Path) -> Result<(u64, Vec<Mp4TopBox>), String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut out = Vec::new();
+    let mut off = 0u64;
+    while off < len {
+        let Some((sz, _hdr, kind)) = read_box_at(&mut f, off, len)? else {
+            break;
+        };
+        out.push(Mp4TopBox {
+            offset: off,
+            size: sz,
+            kind,
+        });
+        off += sz;
+    }
+    Ok((len, out))
+}
+
+fn iter_mem_boxes(buf: &[u8]) -> Vec<(usize, usize, usize, [u8; 4])> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off + 8 <= buf.len() {
+        let sz32 = u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+        let kind = [buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]];
+        let (sz, hdr) = if sz32 == 1 {
+            if off + 16 > buf.len() {
+                break;
+            }
+            let sz64 = u64::from_be_bytes([
+                buf[off + 8],
+                buf[off + 9],
+                buf[off + 10],
+                buf[off + 11],
+                buf[off + 12],
+                buf[off + 13],
+                buf[off + 14],
+                buf[off + 15],
+            ]);
+            (usize::try_from(sz64).unwrap_or(usize::MAX), 16)
+        } else if sz32 == 0 {
+            (buf.len() - off, 8)
+        } else {
+            (sz32, 8)
+        };
+        if sz < hdr || off.saturating_add(sz) > buf.len() {
+            break;
+        }
+        out.push((off, hdr, sz, kind));
+        off += sz;
+    }
+    out
+}
+
+fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>, HashMap<u32, u32>) {
+    let mut sigs = Vec::new();
+    let mut default_durs = HashMap::new();
+    let moov_body = &moov[8..];
+    for (off, hdr, sz, kind) in iter_mem_boxes(moov_body) {
+        let box_bytes = &moov_body[off..off + sz];
+        if &kind == b"mvex" {
+            for (mo, mh, ms, mk) in iter_mem_boxes(&box_bytes[hdr..]) {
+                if &mk == b"trex" && ms >= mh + 24 {
+                    let p = &box_bytes[hdr + mo + mh..];
+                    let track_id = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+                    let def_dur = u32::from_be_bytes([p[12], p[13], p[14], p[15]]);
+                    default_durs.insert(track_id, def_dur);
+                }
+            }
+        } else if &kind == b"trak" {
+            let mut track_id = 0u32;
+            let mut handler = [0u8; 4];
+            let mut stsd = Vec::new();
+            for (to, th, ts, tk) in iter_mem_boxes(&box_bytes[hdr..]) {
+                let tb = &box_bytes[hdr + to..hdr + to + ts];
+                if &tk == b"tkhd" && tb.len() >= th + 24 {
+                    let ver = tb[th];
+                    let tid_off = if ver == 1 { th + 20 } else { th + 12 };
+                    if tid_off + 4 <= tb.len() {
+                        track_id = u32::from_be_bytes([
+                            tb[tid_off],
+                            tb[tid_off + 1],
+                            tb[tid_off + 2],
+                            tb[tid_off + 3],
+                        ]);
+                    }
+                } else if &tk == b"mdia" {
+                    for (mo, mh, ms, mk) in iter_mem_boxes(&tb[th..]) {
+                        let mb = &tb[th + mo..th + mo + ms];
+                        if &mk == b"hdlr" && mb.len() >= mh + 12 {
+                            handler.copy_from_slice(&mb[mh + 8..mh + 12]);
+                        } else if &mk == b"minf" {
+                            for (no, nh, ns, nk) in iter_mem_boxes(&mb[mh..]) {
+                                if &nk == b"stbl" {
+                                    let sb = &mb[mh + no..mh + no + ns];
+                                    for (so, sh, ss, sk) in iter_mem_boxes(&sb[nh..]) {
+                                        if &sk == b"stsd" {
+                                            stsd = sb[nh + so + sh..nh + so + ss].to_vec();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if track_id > 0 {
+                sigs.push(Mp4TrackSignature {
+                    track_id,
+                    handler_type: handler,
+                    stsd_payload: stsd,
+                });
+            }
+        }
+    }
+    (sigs, default_durs)
+}
+
+fn rewrite_moov_mehd_zero(moov: &mut [u8]) {
+    if moov.len() < 16 {
+        return;
+    }
+    let boxes = iter_mem_boxes(&moov[8..]);
+    for (off, hdr, sz, kind) in boxes {
+        if &kind == b"mvex" {
+            let mvex_start = 8 + off + hdr;
+            let mvex_end = 8 + off + sz;
+            let sub = iter_mem_boxes(&moov[mvex_start..mvex_end]);
+            for (so, sh, ss, sk) in sub {
+                if &sk == b"mehd" {
+                    let p = mvex_start + so + sh;
+                    if p + 8 <= moov.len() {
+                        let ver = moov[p];
+                        if ver == 0 && p + 8 <= mvex_start + so + ss {
+                            moov[p + 4..p + 8].fill(0);
+                        } else if ver == 1 && p + 12 <= mvex_start + so + ss {
+                            moov[p + 4..p + 12].fill(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn make_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let total = 8u32.saturating_add(payload.len() as u32);
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn update_fmp4_moof(
+    moof_bytes: &[u8],
+    seq_number: u32,
+    default_durs: &HashMap<u32, u32>,
+    track_base_offsets: &HashMap<u32, u64>,
+    ep_track_first_tfdt: &mut HashMap<u32, u64>,
+    ep_track_max_end: &mut HashMap<u32, u64>,
+) -> Result<Vec<u8>, String> {
+    if moof_bytes.len() < 16 {
+        return Err("invalid moof box".to_string());
+    }
+    let mut children = Vec::new();
+    let mut moof_delta: i32 = 0;
+    let body = &moof_bytes[8..];
+
+    for (off, hdr, sz, kind) in iter_mem_boxes(body) {
+        let box_raw = &body[off..off + sz];
+        if &kind == b"mfhd" {
+            let mut mfhd_payload = box_raw[hdr..].to_vec();
+            if mfhd_payload.len() >= 8 {
+                mfhd_payload[4..8].copy_from_slice(&seq_number.to_be_bytes());
+            }
+            children.push(make_box(b"mfhd", &mfhd_payload));
+            continue;
+        }
+        if &kind != b"traf" {
+            children.push(box_raw.to_vec());
+            continue;
+        }
+
+        let traf_body = &box_raw[hdr..];
+        let traf_subs = iter_mem_boxes(traf_body);
+        let mut track_id: u32 = 0;
+        let mut tfhd_default_dur: Option<u32> = None;
+        let mut tfdt_val: Option<u64> = None;
+        let mut trun_dur_total: u64 = 0;
+
+        for (to, th, ts, tk) in &traf_subs {
+            let tb = &traf_body[*to..*to + *ts];
+            let p = &tb[*th..];
+            if tk == b"tfhd" && p.len() >= 8 {
+                let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
+                track_id = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+                let mut cur = 8usize;
+                if (flags & 0x01) != 0 {
+                    cur += 8;
+                }
+                if (flags & 0x02) != 0 {
+                    cur += 4;
+                }
+                if (flags & 0x08) != 0 && cur + 4 <= p.len() {
+                    tfhd_default_dur = Some(u32::from_be_bytes([p[cur], p[cur + 1], p[cur + 2], p[cur + 3]]));
+                }
+            } else if tk == b"tfdt" && p.len() >= 8 {
+                let ver = p[0];
+                if ver == 1 && p.len() >= 12 {
+                    tfdt_val = Some(u64::from_be_bytes([
+                        p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11],
+                    ]));
+                } else {
+                    tfdt_val = Some(u32::from_be_bytes([p[4], p[5], p[6], p[7]]) as u64);
+                }
+            } else if tk == b"trun" && p.len() >= 8 {
+                let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
+                let count = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+                let mut cur = 8usize;
+                if (flags & 0x0001) != 0 {
+                    cur += 4;
+                }
+                if (flags & 0x0004) != 0 {
+                    cur += 4;
+                }
+                if (flags & 0x0100) != 0 {
+                    for _ in 0..count {
+                        if cur + 4 > p.len() {
+                            break;
+                        }
+                        let sd = u32::from_be_bytes([p[cur], p[cur + 1], p[cur + 2], p[cur + 3]]);
+                        trun_dur_total = trun_dur_total.saturating_add(sd as u64);
+                        cur += 4;
+                        if (flags & 0x0200) != 0 {
+                            cur += 4;
+                        }
+                        if (flags & 0x0400) != 0 {
+                            cur += 4;
+                        }
+                        if (flags & 0x0800) != 0 {
+                            cur += 4;
+                        }
+                    }
+                } else {
+                    let per_sample = tfhd_default_dur
+                        .or_else(|| default_durs.get(&track_id).copied())
+                        .unwrap_or(0) as u64;
+                    trun_dur_total = per_sample.saturating_mul(count as u64);
+                }
+            }
+        }
+
+        let ep_shift = track_base_offsets.get(&track_id).copied().unwrap_or(0);
+        let raw_tfdt = tfdt_val.unwrap_or(0);
+        let ep_anchor = *ep_track_first_tfdt.entry(track_id).or_insert(raw_tfdt);
+        let rel_time = raw_tfdt.saturating_sub(ep_anchor);
+        let new_tfdt = ep_shift.saturating_add(rel_time);
+        let seg_end = new_tfdt.saturating_add(trun_dur_total);
+        ep_track_max_end
+            .entry(track_id)
+            .and_modify(|e| {
+                if seg_end > *e {
+                    *e = seg_end;
+                }
+            })
+            .or_insert(seg_end);
+
+        let mut traf_children = Vec::new();
+        let mut local_delta: i32 = 0;
+        let mut has_tfdt = false;
+        for (to, th, ts, tk) in &traf_subs {
+            let tb = &traf_body[*to..*to + *ts];
+            if tk == b"tfdt" {
+                has_tfdt = true;
+                let p = &tb[*th..];
+                if p.is_empty() {
+                    return Err("invalid tfdt".to_string());
+                }
+                let old_len = tb.len() as i32;
+                let new_tfdt_box = if new_tfdt > u32::MAX as u64 || p[0] == 1 {
+                    let mut payload = vec![1, 0, 0, 0];
+                    payload.extend_from_slice(&new_tfdt.to_be_bytes());
+                    make_box(b"tfdt", &payload)
+                } else {
+                    let mut payload = vec![0, 0, 0, 0];
+                    payload.extend_from_slice(&(new_tfdt as u32).to_be_bytes());
+                    make_box(b"tfdt", &payload)
+                };
+                local_delta += (new_tfdt_box.len() as i32) - old_len;
+                traf_children.push(new_tfdt_box);
+            } else {
+                traf_children.push(tb.to_vec());
+            }
+        }
+        if !has_tfdt && ep_shift > 0 {
+            let mut payload = vec![1, 0, 0, 0];
+            payload.extend_from_slice(&new_tfdt.to_be_bytes());
+            let new_tfdt_box = make_box(b"tfdt", &payload);
+            local_delta += new_tfdt_box.len() as i32;
+            traf_children.push(new_tfdt_box);
+        }
+
+        moof_delta += local_delta;
+        let traf_payload: Vec<u8> = traf_children.into_iter().flatten().collect();
+        children.push(make_box(b"traf", &traf_payload));
+    }
+
+    if moof_delta != 0 {
+        for child in &mut children {
+            if child.len() >= 16 && &child[4..8] == b"traf" {
+                let traf_subs = iter_mem_boxes(&child[8..]);
+                for (to, _th, _ts, tk) in traf_subs {
+                    if &tk == b"trun" {
+                        let base = 8 + to;
+                        if child.len() >= base + 20 {
+                            let flags = u32::from_be_bytes([
+                                0,
+                                child[base + 9],
+                                child[base + 10],
+                                child[base + 11],
+                            ]);
+                            if (flags & 0x0001) != 0 {
+                                let old_off = i32::from_be_bytes([
+                                    child[base + 16],
+                                    child[base + 17],
+                                    child[base + 18],
+                                    child[base + 19],
+                                ]);
+                                let new_off = old_off.saturating_add(moof_delta);
+                                child[base + 16..base + 20].copy_from_slice(&new_off.to_be_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let payload: Vec<u8> = children.into_iter().flatten().collect();
+    Ok(make_box(b"moof", &payload))
+}
+
+fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String> {
+    let mut base_sigs: Option<Vec<Mp4TrackSignature>> = None;
+    let mut default_durs: HashMap<u32, u32> = HashMap::new();
+    let mut init_ftyp: Option<Vec<u8>> = None;
+    let mut init_moov: Option<Vec<u8>> = None;
+
+    for (idx, p) in inputs.iter().enumerate() {
+        let (_len, boxes) = collect_top_level_boxes(p)?;
+        let mut f = File::open(p).map_err(|e| e.to_string())?;
+        let moov_box = boxes
+            .iter()
+            .find(|b| &b.kind == b"moov")
+            .ok_or_else(|| "missing moov box".to_string())?;
+        if moov_box.size > 32 * 1024 * 1024 {
+            return Err("moov box too large".to_string());
+        }
+        let mut moov_bytes = vec![0u8; moov_box.size as usize];
+        f.seek(SeekFrom::Start(moov_box.offset))
+            .map_err(|e| e.to_string())?;
+        f.read_exact(&mut moov_bytes).map_err(|e| e.to_string())?;
+        let (sigs, durs) = extract_moov_track_sigs_and_defaults(&moov_bytes);
+        if sigs.is_empty() {
+            return Err("no tracks in moov".to_string());
+        }
+        if idx == 0 {
+            if let Some(ftyp) = boxes.iter().find(|b| &b.kind == b"ftyp") {
+                if ftyp.size <= 1024 * 1024 {
+                    let mut fb = vec![0u8; ftyp.size as usize];
+                    f.seek(SeekFrom::Start(ftyp.offset)).map_err(|e| e.to_string())?;
+                    f.read_exact(&mut fb).map_err(|e| e.to_string())?;
+                    init_ftyp = Some(fb);
+                }
+            }
+            rewrite_moov_mehd_zero(&mut moov_bytes);
+            init_moov = Some(moov_bytes);
+            base_sigs = Some(sigs);
+            default_durs = durs;
+        } else if let Some(ref expected) = base_sigs {
+            if &sigs != expected {
+                return Err("MP4 codec parameters differ between episodes".to_string());
+            }
+        }
+    }
+
+    let ftyp_bytes = init_ftyp.ok_or_else(|| "missing ftyp".to_string())?;
+    let moov_bytes = init_moov.ok_or_else(|| "missing moov".to_string())?;
+
+    let out_file = File::create(output_mp4)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    let mut writer = BufWriter::with_capacity(512 * 1024, out_file);
+    writer
+        .write_all(&ftyp_bytes)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    writer
+        .write_all(&moov_bytes)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+
+    let mut seq_number: u32 = 1;
+    let mut track_base_offsets: HashMap<u32, u64> = HashMap::new();
+    let mut copy_buf = vec![0u8; 256 * 1024];
+
+    for p in inputs {
+        let (_len, boxes) = collect_top_level_boxes(p)?;
+        let mut f = File::open(p).map_err(|e| e.to_string())?;
+        let mut ep_track_first_tfdt = HashMap::new();
+        let mut ep_track_max_end = HashMap::new();
+
+        for b in boxes {
+            if &b.kind == b"moof" {
+                if b.size > 32 * 1024 * 1024 {
+                    return Err("moof box too large".to_string());
+                }
+                let mut raw_moof = vec![0u8; b.size as usize];
+                f.seek(SeekFrom::Start(b.offset)).map_err(|e| e.to_string())?;
+                f.read_exact(&mut raw_moof).map_err(|e| e.to_string())?;
+                let updated = update_fmp4_moof(
+                    &raw_moof,
+                    seq_number,
+                    &default_durs,
+                    &track_base_offsets,
+                    &mut ep_track_first_tfdt,
+                    &mut ep_track_max_end,
+                )?;
+                seq_number = seq_number.wrapping_add(1).max(1);
+                writer
+                    .write_all(&updated)
+                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+            } else if &b.kind == b"mdat" || &b.kind == b"styp" {
+                f.seek(SeekFrom::Start(b.offset)).map_err(|e| e.to_string())?;
+                let mut rem = b.size;
+                while rem > 0 {
+                    let take = rem.min(copy_buf.len() as u64) as usize;
+                    f.read_exact(&mut copy_buf[..take])
+                        .map_err(|e| e.to_string())?;
+                    writer
+                        .write_all(&copy_buf[..take])
+                        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+                    rem -= take as u64;
+                }
+            }
+        }
+        for (tid, end_val) in ep_track_max_end {
+            track_base_offsets.insert(tid, end_val);
+        }
+    }
+
+    writer
+        .flush()
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    Ok(())
+}
+
+// ============================================================================
+// Pure Rust Standard MP4 -> fMP4 Lossless Merger
+// ============================================================================
+
+struct StdSampleInfo {
+    offset: u64,
+    size: u32,
+    duration: u32,
+    cts_offset: i32,
+    is_sync: bool,
+}
+
+struct StdTrackTable {
+    track_id: u32,
+    timescale: u32,
+    sig: Mp4TrackSignature,
+    tkhd_box: Vec<u8>,
+    mdhd_box: Vec<u8>,
+    hdlr_box: Vec<u8>,
+    minf_media_header_and_dinf: Vec<u8>,
+    stsd_box: Vec<u8>,
+    samples: Vec<StdSampleInfo>,
+    total_duration: u64,
+}
+
+fn parse_u32_be(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn parse_standard_mp4(path: &Path) -> Result<(Vec<u8>, u32, Vec<StdTrackTable>), String> {
+    let (_len, boxes) = collect_top_level_boxes(path)?;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+
+    let ftyp = boxes
+        .iter()
+        .find(|b| &b.kind == b"ftyp")
+        .ok_or_else(|| "missing ftyp".to_string())?;
+    let mut ftyp_bytes = vec![0u8; ftyp.size.min(1024 * 1024) as usize];
+    f.seek(SeekFrom::Start(ftyp.offset)).map_err(|e| e.to_string())?;
+    f.read_exact(&mut ftyp_bytes).map_err(|e| e.to_string())?;
+
+    let moov = boxes
+        .iter()
+        .find(|b| &b.kind == b"moov")
+        .ok_or_else(|| "missing moov".to_string())?;
+    if moov.size > 64 * 1024 * 1024 {
+        return Err("moov too large".to_string());
+    }
+    let mut moov_bytes = vec![0u8; moov.size as usize];
+    f.seek(SeekFrom::Start(moov.offset)).map_err(|e| e.to_string())?;
+    f.read_exact(&mut moov_bytes).map_err(|e| e.to_string())?;
+
+    let mut mvhd_timescale: u32 = 1000;
+    let mut tracks = Vec::new();
+    for (off, hdr, sz, kind) in iter_mem_boxes(&moov_bytes[8..]) {
+        let b = &moov_bytes[8 + off..8 + off + sz];
+        if &kind == b"mvhd" && b.len() >= hdr + 20 {
+            let ver = b[hdr];
+            let ts_off = if ver == 1 { hdr + 20 } else { hdr + 12 };
+            if ts_off + 4 <= b.len() {
+                mvhd_timescale = parse_u32_be(&b[ts_off..ts_off + 4]).max(1);
+            }
+        } else if &kind == b"trak" {
+            if let Some(t) = parse_std_trak(b)? {
+                tracks.push(t);
+            }
+        }
+    }
+    if tracks.is_empty() {
+        return Err("no supported tracks in MP4".to_string());
+    }
+    Ok((ftyp_bytes, mvhd_timescale, tracks))
+}
+
+fn parse_std_trak(trak: &[u8]) -> Result<Option<StdTrackTable>, String> {
+    let mut track_id: u32 = 0;
+    let mut tkhd_box = Vec::new();
+    let mut mdhd_box = Vec::new();
+    let mut hdlr_box = Vec::new();
+    let mut handler_type = [0u8; 4];
+    let mut timescale: u32 = 1000;
+    let mut minf_hdr_dinf = Vec::new();
+    let mut stsd_box = Vec::new();
+    let mut stsd_payload = Vec::new();
+
+    let mut stts_entries: Vec<(u32, u32)> = Vec::new();
+    let mut ctts_entries: Vec<(u32, i32)> = Vec::new();
+    let mut stsc_entries: Vec<(u32, u32)> = Vec::new();
+    let mut stsz_uniform: u32 = 0;
+    let mut stsz_sizes: Vec<u32> = Vec::new();
+    let mut stsz_count: u32 = 0;
+    let mut chunk_offsets: Vec<u64> = Vec::new();
+    let mut sync_set: Option<HashSet<u32>> = None;
+
+    for (to, th, ts, tk) in iter_mem_boxes(&trak[8..]) {
+        let tb = &trak[8 + to..8 + to + ts];
+        if &tk == b"tkhd" && tb.len() >= th + 24 {
+            tkhd_box = tb.to_vec();
+            let ver = tb[th];
+            let tid_off = if ver == 1 { th + 20 } else { th + 12 };
+            if tid_off + 4 <= tb.len() {
+                track_id = parse_u32_be(&tb[tid_off..tid_off + 4]);
+            }
+        } else if &tk == b"mdia" {
+            for (mo, mh, ms, mk) in iter_mem_boxes(&tb[th..]) {
+                let mb = &tb[th + mo..th + mo + ms];
+                if &mk == b"mdhd" && mb.len() >= mh + 20 {
+                    mdhd_box = mb.to_vec();
+                    let ver = mb[mh];
+                    let ts_off = if ver == 1 { mh + 20 } else { mh + 12 };
+                    if ts_off + 4 <= mb.len() {
+                        timescale = parse_u32_be(&mb[ts_off..ts_off + 4]).max(1);
+                    }
+                } else if &mk == b"hdlr" && mb.len() >= mh + 12 {
+                    hdlr_box = mb.to_vec();
+                    handler_type.copy_from_slice(&mb[mh + 8..mh + 12]);
+                } else if &mk == b"minf" {
+                    for (no, nh, ns, nk) in iter_mem_boxes(&mb[mh..]) {
+                        let nb = &mb[mh + no..mh + no + ns];
+                        if &nk != b"stbl" {
+                            minf_hdr_dinf.extend_from_slice(nb);
+                        } else {
+                            for (so, sh, ss, sk) in iter_mem_boxes(&nb[nh..]) {
+                                let sb = &nb[nh + so..nh + so + ss];
+                                let sp = &sb[sh..];
+                                match &sk {
+                                    b"stsd" => {
+                                        stsd_box = sb.to_vec();
+                                        stsd_payload = sp.to_vec();
+                                    }
+                                    b"stts" if sp.len() >= 8 => {
+                                        let count = parse_u32_be(&sp[4..8]) as usize;
+                                        for i in 0..count {
+                                            let off = 8 + i * 8;
+                                            if off + 8 <= sp.len() {
+                                                stts_entries.push((
+                                                    parse_u32_be(&sp[off..off + 4]),
+                                                    parse_u32_be(&sp[off + 4..off + 8]),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    b"ctts" if sp.len() >= 8 => {
+                                        let ver = sp[0];
+                                        let count = parse_u32_be(&sp[4..8]) as usize;
+                                        for i in 0..count {
+                                            let off = 8 + i * 8;
+                                            if off + 8 <= sp.len() {
+                                                let cnt = parse_u32_be(&sp[off..off + 4]);
+                                                let val = if ver == 0 {
+                                                    parse_u32_be(&sp[off + 4..off + 8]) as i32
+                                                } else {
+                                                    i32::from_be_bytes([
+                                                        sp[off + 4],
+                                                        sp[off + 5],
+                                                        sp[off + 6],
+                                                        sp[off + 7],
+                                                    ])
+                                                };
+                                                ctts_entries.push((cnt, val));
+                                            }
+                                        }
+                                    }
+                                    b"stsc" if sp.len() >= 8 => {
+                                        let count = parse_u32_be(&sp[4..8]) as usize;
+                                        for i in 0..count {
+                                            let off = 8 + i * 12;
+                                            if off + 12 <= sp.len() {
+                                                stsc_entries.push((
+                                                    parse_u32_be(&sp[off..off + 4]),
+                                                    parse_u32_be(&sp[off + 4..off + 8]),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    b"stsz" if sp.len() >= 12 => {
+                                        stsz_uniform = parse_u32_be(&sp[4..8]);
+                                        stsz_count = parse_u32_be(&sp[8..12]);
+                                        if stsz_uniform == 0 {
+                                            stsz_sizes.reserve((stsz_count as usize).min(2_000_000));
+                                            for i in 0..(stsz_count as usize) {
+                                                let off = 12 + i * 4;
+                                                if off + 4 <= sp.len() {
+                                                    stsz_sizes.push(parse_u32_be(&sp[off..off + 4]));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    b"stco" if sp.len() >= 8 => {
+                                        let count = parse_u32_be(&sp[4..8]) as usize;
+                                        chunk_offsets.reserve(count.min(2_000_000));
+                                        for i in 0..count {
+                                            let off = 8 + i * 4;
+                                            if off + 4 <= sp.len() {
+                                                chunk_offsets.push(parse_u32_be(&sp[off..off + 4]) as u64);
+                                            }
+                                        }
+                                    }
+                                    b"co64" if sp.len() >= 8 => {
+                                        let count = parse_u32_be(&sp[4..8]) as usize;
+                                        chunk_offsets.reserve(count.min(2_000_000));
+                                        for i in 0..count {
+                                            let off = 8 + i * 8;
+                                            if off + 8 <= sp.len() {
+                                                chunk_offsets.push(u64::from_be_bytes([
+                                                    sp[off],
+                                                    sp[off + 1],
+                                                    sp[off + 2],
+                                                    sp[off + 3],
+                                                    sp[off + 4],
+                                                    sp[off + 5],
+                                                    sp[off + 6],
+                                                    sp[off + 7],
+                                                ]));
+                                            }
+                                        }
+                                    }
+                                    b"stss" if sp.len() >= 8 => {
+                                        let count = parse_u32_be(&sp[4..8]) as usize;
+                                        let mut set = HashSet::with_capacity(count);
+                                        for i in 0..count {
+                                            let off = 8 + i * 4;
+                                            if off + 4 <= sp.len() {
+                                                set.insert(parse_u32_be(&sp[off..off + 4]));
+                                            }
+                                        }
+                                        sync_set = Some(set);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !matches!(&handler_type, b"vide" | b"soun") {
+        return Ok(None);
+    }
+    if track_id == 0 || stsd_box.is_empty() || stsz_count == 0 || chunk_offsets.is_empty() {
+        return Err("incomplete MP4 sample table".to_string());
+    }
+
+    // Build flat duration list
+    let n = stsz_count as usize;
+    let mut durations = Vec::with_capacity(n);
+    for (cnt, dur) in stts_entries {
+        for _ in 0..cnt {
+            if durations.len() >= n {
+                break;
+            }
+            durations.push(dur);
+        }
+    }
+    while durations.len() < n {
+        durations.push(*durations.last().unwrap_or(&0));
+    }
+
+    let mut cts_list = Vec::with_capacity(n);
+    for (cnt, cts) in ctts_entries {
+        for _ in 0..cnt {
+            if cts_list.len() >= n {
+                break;
+            }
+            cts_list.push(cts);
+        }
+    }
+    cts_list.resize(n, 0);
+
+    // Map samples to file offsets via stsc + stco
+    let mut samples = Vec::with_capacity(n);
+    let mut sample_idx: usize = 0;
+    let mut stsc_cursor: usize = 0;
+    for (chunk_idx_0, &chunk_off) in chunk_offsets.iter().enumerate() {
+        let chunk_num_1 = (chunk_idx_0 + 1) as u32;
+        while stsc_cursor + 1 < stsc_entries.len() && stsc_entries[stsc_cursor + 1].0 <= chunk_num_1 {
+            stsc_cursor += 1;
+        }
+        let samples_in_chunk = stsc_entries.get(stsc_cursor).map(|e| e.1).unwrap_or(1) as usize;
+        let mut offset = chunk_off;
+        for _ in 0..samples_in_chunk {
+            if sample_idx >= n {
+                break;
+            }
+            let size = if stsz_uniform > 0 {
+                stsz_uniform
+            } else {
+                *stsz_sizes.get(sample_idx).unwrap_or(&0)
+            };
+            let is_sync = sync_set
+                .as_ref()
+                .is_none_or(|s| s.contains(&((sample_idx + 1) as u32)));
+            samples.push(StdSampleInfo {
+                offset,
+                size,
+                duration: durations[sample_idx],
+                cts_offset: cts_list[sample_idx],
+                is_sync,
+            });
+            offset = offset.saturating_add(size as u64);
+            sample_idx += 1;
+        }
+    }
+    if samples.len() != n {
+        return Err("MP4 chunk/sample count mismatch".to_string());
+    }
+    let total_duration: u64 = samples.iter().map(|s| s.duration as u64).sum();
+
+    Ok(Some(StdTrackTable {
+        track_id,
+        timescale,
+        sig: Mp4TrackSignature {
+            track_id,
+            handler_type,
+            stsd_payload,
+        },
+        tkhd_box,
+        mdhd_box,
+        hdlr_box,
+        minf_media_header_and_dinf: minf_hdr_dinf,
+        stsd_box,
+        samples,
+        total_duration,
+    }))
+}
+
+fn empty_table_box(kind: &[u8; 4], extra_zero: bool) -> Vec<u8> {
+    let mut payload = vec![0u8; 8];
+    if extra_zero {
+        payload.extend_from_slice(&[0u8; 4]);
+    }
+    make_box(kind, &payload)
+}
+
+fn build_fragmented_moov(
+    mvhd_timescale: u32,
+    total_mvhd_duration: u64,
+    tracks: &[StdTrackTable],
+) -> Vec<u8> {
+    let mut moov_children = Vec::new();
+    // Minimal mvhd v1
+    let mut mvhd = Vec::with_capacity(112);
+    mvhd.extend_from_slice(&[1, 0, 0, 0]);
+    mvhd.extend_from_slice(&[0u8; 16]); // creation + modification
+    mvhd.extend_from_slice(&mvhd_timescale.to_be_bytes());
+    mvhd.extend_from_slice(&total_mvhd_duration.to_be_bytes());
+    mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // rate 1.0
+    mvhd.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
+    mvhd.extend_from_slice(&[0u8; 10]); // reserved
+    let matrix: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+    for m in matrix {
+        mvhd.extend_from_slice(&m.to_be_bytes());
+    }
+    mvhd.extend_from_slice(&[0u8; 24]); // pre_defined
+    let next_tid = tracks.iter().map(|t| t.track_id).max().unwrap_or(1) + 1;
+    mvhd.extend_from_slice(&next_tid.to_be_bytes());
+    moov_children.push(make_box(b"mvhd", &mvhd));
+
+    for t in tracks {
+        let mut stbl_payload = Vec::new();
+        stbl_payload.extend_from_slice(&t.stsd_box);
+        stbl_payload.extend_from_slice(&empty_table_box(b"stts", false));
+        stbl_payload.extend_from_slice(&empty_table_box(b"stsc", false));
+        stbl_payload.extend_from_slice(&empty_table_box(b"stsz", true));
+        stbl_payload.extend_from_slice(&empty_table_box(b"stco", false));
+        let stbl = make_box(b"stbl", &stbl_payload);
+
+        let mut minf_payload = t.minf_media_header_and_dinf.clone();
+        minf_payload.extend_from_slice(&stbl);
+        let minf = make_box(b"minf", &minf_payload);
+
+        let mut mdhd = t.mdhd_box.clone();
+        if mdhd.len() >= 12 {
+            let ver = mdhd[8];
+            if ver == 0 && mdhd.len() >= 28 {
+                mdhd[24..28].fill(0);
+            } else if ver == 1 && mdhd.len() >= 40 {
+                mdhd[32..40].fill(0);
+            }
+        }
+        let mut mdia_payload = mdhd;
+        mdia_payload.extend_from_slice(&t.hdlr_box);
+        mdia_payload.extend_from_slice(&minf);
+        let mdia = make_box(b"mdia", &mdia_payload);
+
+        let mut tkhd = t.tkhd_box.clone();
+        if tkhd.len() >= 12 {
+            let ver = tkhd[8];
+            if ver == 0 && tkhd.len() >= 32 {
+                tkhd[28..32].fill(0);
+            } else if ver == 1 && tkhd.len() >= 44 {
+                tkhd[36..44].fill(0);
+            }
+        }
+        let mut trak_payload = tkhd;
+        trak_payload.extend_from_slice(&mdia);
+        moov_children.push(make_box(b"trak", &trak_payload));
+    }
+
+    let mut mvex_payload = Vec::new();
+    for t in tracks {
+        let mut trex = vec![0u8; 24];
+        trex[4..8].copy_from_slice(&t.track_id.to_be_bytes());
+        trex[8..12].copy_from_slice(&1u32.to_be_bytes()); // default_sample_description_index
+        mvex_payload.extend_from_slice(&make_box(b"trex", &trex));
+    }
+    moov_children.push(make_box(b"mvex", &mvex_payload));
+
+    let payload: Vec<u8> = moov_children.into_iter().flatten().collect();
+    make_box(b"moov", &payload)
+}
+
+fn emit_track_fragment(
+    writer: &mut BufWriter<File>,
+    src_file: &mut File,
+    seq_number: u32,
+    track_id: u32,
+    base_decode_time: u64,
+    samples: &[StdSampleInfo],
+    copy_buf: &mut Vec<u8>,
+) -> Result<(), String> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let has_cts = samples.iter().any(|s| s.cts_offset != 0);
+    let has_neg_cts = samples.iter().any(|s| s.cts_offset < 0);
+    let ver: u8 = if has_neg_cts { 1 } else { 0 };
+    let flags: u32 = 0x0001 | 0x0100 | 0x0200 | 0x0400 | if has_cts { 0x0800 } else { 0 };
+
+    let mut mfhd = vec![0u8; 8];
+    mfhd[4..8].copy_from_slice(&seq_number.to_be_bytes());
+    let mfhd_box = make_box(b"mfhd", &mfhd);
+
+    let mut tfhd = vec![0u8; 8];
+    // default-base-is-moof = 0x020000
+    tfhd[1] = 0x02;
+    tfhd[4..8].copy_from_slice(&track_id.to_be_bytes());
+    let tfhd_box = make_box(b"tfhd", &tfhd);
+
+    let mut tfdt = Vec::with_capacity(12);
+    tfdt.extend_from_slice(&[1, 0, 0, 0]);
+    tfdt.extend_from_slice(&base_decode_time.to_be_bytes());
+    let tfdt_box = make_box(b"tfdt", &tfdt);
+
+    let mut trun_payload = Vec::with_capacity(12 + samples.len() * 16);
+    trun_payload.push(ver);
+    trun_payload.push(((flags >> 16) & 0xFF) as u8);
+    trun_payload.push(((flags >> 8) & 0xFF) as u8);
+    trun_payload.push((flags & 0xFF) as u8);
+    trun_payload.extend_from_slice(&(samples.len() as u32).to_be_bytes());
+    trun_payload.extend_from_slice(&[0u8; 4]); // placeholder data_offset
+
+    let mut total_data_bytes: u64 = 0;
+    for s in samples {
+        total_data_bytes = total_data_bytes.saturating_add(s.size as u64);
+        trun_payload.extend_from_slice(&s.duration.to_be_bytes());
+        trun_payload.extend_from_slice(&s.size.to_be_bytes());
+        let sample_flags: u32 = if s.is_sync { 0x0200_0000 } else { 0x0101_0000 };
+        trun_payload.extend_from_slice(&sample_flags.to_be_bytes());
+        if has_cts {
+            trun_payload.extend_from_slice(&s.cts_offset.to_be_bytes());
+        }
+    }
+
+    let trun_size = 8 + trun_payload.len();
+    let traf_size = 8 + tfhd_box.len() + tfdt_box.len() + trun_size;
+    let moof_size = 8 + mfhd_box.len() + traf_size;
+    let data_offset = (moof_size + 8) as i32; // + mdat header
+    trun_payload[8..12].copy_from_slice(&data_offset.to_be_bytes());
+    let trun_box = make_box(b"trun", &trun_payload);
+
+    let mut traf_payload = Vec::with_capacity(traf_size);
+    traf_payload.extend_from_slice(&tfhd_box);
+    traf_payload.extend_from_slice(&tfdt_box);
+    traf_payload.extend_from_slice(&trun_box);
+    let traf_box = make_box(b"traf", &traf_payload);
+
+    let mut moof_payload = Vec::with_capacity(moof_size);
+    moof_payload.extend_from_slice(&mfhd_box);
+    moof_payload.extend_from_slice(&traf_box);
+    let moof_box = make_box(b"moof", &moof_payload);
+
+    writer
+        .write_all(&moof_box)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+
+    let mdat_total = 8u64.saturating_add(total_data_bytes);
+    if mdat_total <= u32::MAX as u64 {
+        writer
+            .write_all(&(mdat_total as u32).to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        writer.write_all(b"mdat").map_err(|e| e.to_string())?;
+    } else {
+        let large = 16u64.saturating_add(total_data_bytes);
+        writer.write_all(&1u32.to_be_bytes()).map_err(|e| e.to_string())?;
+        writer.write_all(b"mdat").map_err(|e| e.to_string())?;
+        writer.write_all(&large.to_be_bytes()).map_err(|e| e.to_string())?;
+    }
+
+    for s in samples {
+        let sz = s.size as usize;
+        if sz == 0 {
+            continue;
+        }
+        if copy_buf.len() < sz {
+            copy_buf.resize(sz, 0);
+        }
+        src_file
+            .seek(SeekFrom::Start(s.offset))
+            .map_err(|e| e.to_string())?;
+        src_file
+            .read_exact(&mut copy_buf[..sz])
+            .map_err(|e| e.to_string())?;
+        writer
+            .write_all(&copy_buf[..sz])
+            .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn merge_standard_mp4_to_fmp4(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String> {
+    let mut parsed_episodes = Vec::with_capacity(inputs.len());
+    let mut base_sigs: Option<Vec<Mp4TrackSignature>> = None;
+
+    for (idx, p) in inputs.iter().enumerate() {
+        let (ftyp, mvhd_ts, tracks) = parse_standard_mp4(p)?;
+        let sigs: Vec<Mp4TrackSignature> = tracks.iter().map(|t| t.sig.clone()).collect();
+        if idx == 0 {
+            base_sigs = Some(sigs);
+        } else if let Some(ref expected) = base_sigs {
+            if &sigs != expected {
+                return Err("MP4 codec parameters differ between episodes".to_string());
+            }
+        }
+        parsed_episodes.push((ftyp, mvhd_ts, tracks));
+    }
+
+    let (first_ftyp, first_mvhd_ts, first_tracks) = &parsed_episodes[0];
+    let total_mvhd_duration: u64 = parsed_episodes
+        .iter()
+        .map(|(_, _, tracks)| {
+            tracks
+                .iter()
+                .map(|t| (t.total_duration.saturating_mul(*first_mvhd_ts as u64)) / t.timescale as u64)
+                .max()
+                .unwrap_or(0)
+        })
+        .sum();
+    let moov_bytes = build_fragmented_moov(*first_mvhd_ts, total_mvhd_duration, first_tracks);
+
+    let out_file = File::create(output_mp4)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    let mut writer = BufWriter::with_capacity(512 * 1024, out_file);
+    writer
+        .write_all(first_ftyp)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    writer
+        .write_all(&moov_bytes)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+
+    let mut seq_number: u32 = 1;
+    let mut track_base_times: HashMap<u32, u64> = HashMap::new();
+    let mut copy_buf = vec![0u8; 256 * 1024];
+
+    for (ep_idx, (_, _, tracks)) in parsed_episodes.iter().enumerate() {
+        let mut src_file = File::open(&inputs[ep_idx]).map_err(|e| e.to_string())?;
+        let driver_idx = tracks
+            .iter()
+            .position(|t| &t.sig.handler_type == b"vide")
+            .unwrap_or(0);
+        let mut cursors: Vec<usize> = vec![0; tracks.len()];
+        let mut ep_elapsed_ticks: Vec<u64> = vec![0; tracks.len()];
+        let mut cumulative_base: Vec<u64> = tracks
+            .iter()
+            .map(|t| track_base_times.get(&t.track_id).copied().unwrap_or(0))
+            .collect();
+
+        loop {
+            let drv = &tracks[driver_idx];
+            if cursors[driver_idx] < drv.samples.len() {
+                let drv_start = cursors[driver_idx];
+                let bucket_target_dur = (drv.timescale as u64).saturating_mul(2).max(1);
+                let mut drv_end = drv_start;
+                let mut chunk_dur: u64 = 0;
+                while drv_end < drv.samples.len() {
+                    chunk_dur = chunk_dur.saturating_add(drv.samples[drv_end].duration as u64);
+                    drv_end += 1;
+                    if chunk_dur >= bucket_target_dur {
+                        break;
+                    }
+                }
+                let slice = &drv.samples[drv_start..drv_end];
+                emit_track_fragment(
+                    &mut writer,
+                    &mut src_file,
+                    seq_number,
+                    drv.track_id,
+                    cumulative_base[driver_idx],
+                    slice,
+                    &mut copy_buf,
+                )?;
+                seq_number = seq_number.wrapping_add(1).max(1);
+                cursors[driver_idx] = drv_end;
+                ep_elapsed_ticks[driver_idx] = ep_elapsed_ticks[driver_idx].saturating_add(chunk_dur);
+                cumulative_base[driver_idx] = cumulative_base[driver_idx].saturating_add(chunk_dur);
+
+                let driver_done = drv_end >= drv.samples.len();
+                let target_ms = (ep_elapsed_ticks[driver_idx].saturating_mul(1000))
+                    / (drv.timescale as u64).max(1);
+
+                for (ti, t) in tracks.iter().enumerate() {
+                    if ti == driver_idx || cursors[ti] >= t.samples.len() {
+                        continue;
+                    }
+                    let start = cursors[ti];
+                    let target_ticks = (target_ms.saturating_mul(t.timescale as u64)) / 1000;
+                    let mut end = start;
+                    let mut sub_dur: u64 = 0;
+                    if driver_done {
+                        end = t.samples.len();
+                        sub_dur = t.samples[start..end]
+                            .iter()
+                            .map(|s| s.duration as u64)
+                            .sum();
+                    } else {
+                        while end < t.samples.len()
+                            && ep_elapsed_ticks[ti].saturating_add(sub_dur) < target_ticks
+                        {
+                            sub_dur = sub_dur.saturating_add(t.samples[end].duration as u64);
+                            end += 1;
+                        }
+                    }
+                    if end > start {
+                        emit_track_fragment(
+                            &mut writer,
+                            &mut src_file,
+                            seq_number,
+                            t.track_id,
+                            cumulative_base[ti],
+                            &t.samples[start..end],
+                            &mut copy_buf,
+                        )?;
+                        seq_number = seq_number.wrapping_add(1).max(1);
+                        cursors[ti] = end;
+                        ep_elapsed_ticks[ti] = ep_elapsed_ticks[ti].saturating_add(sub_dur);
+                        cumulative_base[ti] = cumulative_base[ti].saturating_add(sub_dur);
+                    }
+                }
+            } else {
+                let mut any_left = false;
+                for (ti, t) in tracks.iter().enumerate() {
+                    if cursors[ti] < t.samples.len() {
+                        any_left = true;
+                        let start = cursors[ti];
+                        let end = t.samples.len();
+                        let sub_dur: u64 = t.samples[start..end]
+                            .iter()
+                            .map(|s| s.duration as u64)
+                            .sum();
+                        emit_track_fragment(
+                            &mut writer,
+                            &mut src_file,
+                            seq_number,
+                            t.track_id,
+                            cumulative_base[ti],
+                            &t.samples[start..end],
+                            &mut copy_buf,
+                        )?;
+                        seq_number = seq_number.wrapping_add(1).max(1);
+                        cursors[ti] = end;
+                        cumulative_base[ti] = cumulative_base[ti].saturating_add(sub_dur);
+                    }
+                }
+                if !any_left {
+                    break;
+                }
+            }
+        }
+
+        for (ti, t) in tracks.iter().enumerate() {
+            track_base_times.insert(t.track_id, cumulative_base[ti]);
+        }
+    }
+
+    writer
+        .flush()
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    Ok(())
+}

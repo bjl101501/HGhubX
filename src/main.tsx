@@ -16,6 +16,8 @@ void initLocale();
 initSystemTheme();
 initDynamicColor();
 
+const isExtPlayerWindow = typeof window !== "undefined" && (Boolean((window as { __HG_EXT_PLAYER_WINDOW__?: boolean }).__HG_EXT_PLAYER_WINDOW__) || (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "ext-player"); // [fork-ext]
+const ExtPlayerWindow = lazy(() => import("./ext/ExtPlayerWindow")); // [fork-ext]
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);
 
@@ -25,6 +27,22 @@ installGlobalErrorListeners();
 function AcceptedAppHost({ onReady }: { onReady: () => void }) {
   useLayoutEffect(onReady, [onReady]);
   return <AcceptedApp />;
+}
+
+// [fork-ext] 独立播放窗仅装配轻量视频宿主，跳过启动遮罩与主应用加载。
+function ExtPlayerRoot() {
+  useLocale();
+  React.useEffect(() => {
+    document.documentElement.removeAttribute("data-hg-launching");
+    markStartupReady();
+  }, []);
+  return (
+    <ErrorBoundary name="ext-player" edition="standard">
+      <Suspense fallback={null}>
+        <ExtPlayerWindow />
+      </Suspense>
+    </ErrorBoundary>
+  );
 }
 
 /* iOS 底部留白：改用 CSS 100dvh（见 index.css）动态跟踪可视高度。
@@ -52,10 +70,14 @@ function StartupReady() {
   );
 }
 
+if (isExtPlayerWindow && typeof document !== "undefined") {
+  document.documentElement.removeAttribute("data-hg-launching"); // [fork-ext]
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <StartupReady />
+    {isExtPlayerWindow ? <ExtPlayerRoot /> : <StartupReady />}
   </React.StrictMode>,
 );
 // 已签署协议的冷启动：在首帧提交后并行预热业务入口 chunk，不阻塞启动动画首帧上屏。
-if (hasAcceptedAgreement()) void loadAcceptedApp();
+if (!isExtPlayerWindow && hasAcceptedAgreement()) void loadAcceptedApp();

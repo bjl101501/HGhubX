@@ -25,6 +25,7 @@ import {
   shuffle,
   writeKnownPages,
 } from "./homeRandom";
+import { registerHomeFeedDeck } from "../../ext/miniPlayerStore"; // [fork-ext]
 
 const loadFeed = () => import("./Feed");
 const Feed = lazy(loadFeed);
@@ -234,8 +235,8 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     setError("");
   }, [pinnedKey, resetDecks]);
 
-  const load = useCallback(async (reset: boolean, options?: { manual?: boolean; resume?: SiteAccessAttempt }): Promise<void> => {
-    if (!activeRef.current || loadingRef.current || (done && !reset)) return;
+  const load = useCallback(async (reset: boolean, options?: { manual?: boolean; resume?: SiteAccessAttempt; background?: boolean }): Promise<void> => {
+    if ((!activeRef.current && !options?.background) || loadingRef.current || (done && !reset)) return;
     const resume = options?.resume;
     if (resume && (siteAccessAttempt.current !== resume || resume.scope !== feedScopeRef.current)) return;
     const firstPageStarted = reset && !options?.manual && !itemsRef.current.length && playbackLogEnabled()
@@ -449,6 +450,12 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       void load(false);
     }
   }, [load]);
+  useEffect(() => registerHomeFeedDeck(ids, () => { // [fork-ext]
+    if (siteAccessAttempt.current?.scope === feedScopeRef.current) return;
+    if (!loadingStateRef.current && !doneRef.current && Date.now() >= retryAt.current) {
+      void load(false, { background: true });
+    }
+  }), [ids, load]);
   const pendingSiteAccess = visibleAttempt?.scope === feedScope ? visibleAttempt : null;
   const displayError = pendingSiteAccess?.stillBlocked ? tr("feed.homeStillNeedsSiteVerification") : error;
   const recoveryKey = pendingSiteAccess?.id ?? feedScope;

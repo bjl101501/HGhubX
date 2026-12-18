@@ -14,6 +14,7 @@ import { nextQuickRate, stepPlaybackRate } from "./playbackRates";
 import "../../styles/post-player.css";
 import { ICompress, IExpand, ILockF, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
+import { DesktopInlineCopyUrlButton, DesktopInlineSeekButtons } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 import { tr } from "../../shared/i18n";
 
 type Props = {
@@ -371,9 +372,11 @@ export default function Player({
                 <Button onClick={toggle} aria-label={playing ? tr("common.pause") : tr("settings.group.playback")} className="pressable">
                   {playing ? <IPauseF size={16} /> : <IPlayF size={16} />}
                 </Button>
+                <DesktopInlineSeekButtons clock={playbackClock} duration={duration} onSeek={(t) => handleSeekCommit(t, "btn")} /> {/* [fork-ext] */}
                 <Button onClick={() => onToggleMute?.()} aria-label={muted ? tr("feed.unmute") : tr("common.mute")} className="pressable">
                   {muted ? <IVolMute size={16} /> : <IVol size={16} />}
                 </Button>
+                <DesktopInlineCopyUrlButton url={src} /> {/* [fork-ext] */}
                 <Button onClick={() => setControlsLocked(true)} aria-label={tr("player.lockPlaybackControls")} title={tr("player.lockPlaybackControls")} aria-pressed={false} className="pressable">
                   <ILockF size={16} />
                 </Button>

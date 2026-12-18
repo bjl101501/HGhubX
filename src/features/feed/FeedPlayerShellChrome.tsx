@@ -33,6 +33,7 @@ import {
   QuickQualityMenuContent,
   useQuickLines,
 } from "../playback/LandscapeGestureHud";
+import { useDesktopFeedExt } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 const VideoDetailsPanel = lazy(() => import("./VideoDetailsPanel"));
@@ -169,6 +170,14 @@ export function FeedPlayerShellChrome({
     toast,
   });
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
+  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
+  const desktopExtControls = useDesktopFeedExt({ // [fork-ext]
+    isDesktop, active, paused, duration, rate, muted, volume, swipeEp, preferHevc, qualityPlan, activeQuality,
+    curId, curEp, kind, meta, liked, collected, likeCount, collectCount, episodes, post, landscapeVideo,
+    desktopPanelOpen, canLines: capabilities.lines, sourceRev, canEpisodes: capabilities.detail.episodes,
+    canComments: capabilities.detail.comments, canSearch: capabilities.search,
+    videoRef, playbackClock, pickEp, toast,
+  });
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {
     if (
@@ -257,7 +266,6 @@ export function FeedPlayerShellChrome({
     ...(kind === "video" && capabilities.detail.episodes ? ([["episodes", tr("common.episodes")]] as const) : []),
     ...(capabilities.detail.comments ? ([["comments", tr("common.comments")]] as const) : []),
   ];
-  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
   const useSideDrawer = landscapeStage || duo.sheetMode !== "bottom";
@@ -295,6 +303,7 @@ export function FeedPlayerShellChrome({
 
   return (
     <>
+      {desktopExtControls.stageOverlay} {/* [fork-ext] */}
       {/* 桌面控制条 */}
       {isDesktop && !playbackDisabled && (
         <PlayerControls
@@ -345,6 +354,9 @@ export function FeedPlayerShellChrome({
           onPortraitDock={portraitDockSupported ? () => { void togglePortraitDock(); } : undefined}
           onFullscreen={toggleFull}
           onNext={onNext}
+          leftExtraControls={desktopExtControls.leftControls} // [fork-ext]
+          infoExtraControls={desktopExtControls.infoControls} // [fork-ext]
+          extraControls={desktopExtControls.rightControls} // [fork-ext]
         />
       )}
 

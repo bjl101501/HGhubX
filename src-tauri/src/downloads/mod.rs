@@ -1,0 +1,1263 @@
+mod hls;
+mod merge;
+mod stream;
+
+use crate::api::Api;
+use crate::i18n_err;
+use crate::media_referer::{
+    is_inline_playlist_url, lookup_stream_decrypt_with_role, register_play_info_media,
+};
+use crate::net::redact_error_proxy_auth;
+use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Notify;
+
+#[cfg(all(desktop, not(target_env = "ohos")))]
+use tauri_plugin_opener::OpenerExt;
+
+const SETTINGS_FILE: &str = "ext_downloads_settings.json";
+const HISTORY_FILE: &str = "ext_downloads_history.json";
+const MAX_HISTORY_TASKS: usize = 80;
+const PROGRESS_EMIT_MIN_MS: u128 = 160;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadEpisodeInput {
+    pub ep: u32,
+    pub title: Option<String>,
+    pub stream_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadStartRequest {
+    pub video_id: i64,
+    pub title: String,
+    pub merge_episodes: bool,
+    pub episodes: Vec<DownloadEpisodeInput>,
+    #[serde(default)]
+    pub prefer_hevc: bool,
+    pub prefer_quality: Option<String>,
+    #[serde(default)]
+    pub episode_range_label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadTaskStatus {
+    Queued,
+    Downloading,
+    Merging,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTaskSnapshot {
+    pub id: String,
+    pub title: String,
+    pub video_id: i64,
+    pub status: DownloadTaskStatus,
+    pub merge_episodes: bool,
+    pub total_episodes: usize,
+    pub completed_episodes: usize,
+    #[serde(default)]
+    pub episode_range_label: Option<String>,
+    pub current_episode_ep: Option<u32>,
+    pub current_episode_title: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub segment_done: usize,
+    pub segment_total: usize,
+    pub progress: f64,
+    pub output_path: Option<String>,
+    pub output_is_dir: bool,
+    pub merge_fallback_reason: Option<String>,
+    pub used_ffmpeg: bool,
+    pub error: Option<String>,
+    pub created_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSettings {
+    pub download_dir: String,
+    pub ffmpeg_available: bool,
+    pub reveal_supported: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSettingsUpdate {
+    pub download_dir: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedSettings {
+    download_dir: Option<String>,
+}
+
+struct ActiveJob {
+    request: DownloadStartRequest,
+    token: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+struct DownloadManagerState {
+    data_dir: Option<PathBuf>,
+    default_download_dir: Option<PathBuf>,
+    custom_download_dir: Option<String>,
+    tasks: HashMap<String, DownloadTaskSnapshot>,
+    order: Vec<String>,
+    queue: VecDeque<String>,
+    jobs: HashMap<String, ActiveJob>,
+    worker_started: bool,
+    shutting_down: bool,
+    seq: u64,
+}
+
+impl DownloadManagerState {
+    fn new() -> Self {
+        Self {
+            data_dir: None,
+            default_download_dir: None,
+            custom_download_dir: None,
+            tasks: HashMap::new(),
+            order: Vec::new(),
+            queue: VecDeque::new(),
+            jobs: HashMap::new(),
+            worker_started: false,
+            shutting_down: false,
+            seq: 1,
+        }
+    }
+}
+
+static STATE: Lazy<Mutex<DownloadManagerState>> = Lazy::new(|| Mutex::new(DownloadManagerState::new()));
+static WORKER_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn lock_state() -> std::sync::MutexGuard<'static, DownloadManagerState> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn default_dir_candidates(data_dir: Option<&Path>) -> PathBuf {
+    #[cfg(desktop)]
+    {
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            let dl = PathBuf::from(home).join("Downloads").join("HGhubX");
+            return dl;
+        }
+    }
+    data_dir
+        .map(|d| d.join("downloads"))
+        .unwrap_or_else(|| std::env::temp_dir().join("HGhubX-downloads"))
+}
+
+pub fn bind(app_data_dir: &Path) {
+    let settings_path = app_data_dir.join(SETTINGS_FILE);
+    let history_path = app_data_dir.join(HISTORY_FILE);
+    let loaded_settings: PersistedSettings = fs::read(&settings_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut loaded_tasks: Vec<DownloadTaskSnapshot> = fs::read(&history_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+
+    let interrupted_err = i18n_err::key("error.extDownloadInterrupted");
+    for task in &mut loaded_tasks {
+        if matches!(
+            task.status,
+            DownloadTaskStatus::Queued | DownloadTaskStatus::Downloading | DownloadTaskStatus::Merging
+        ) {
+            task.status = DownloadTaskStatus::Cancelled;
+            task.error = Some(interrupted_err.clone());
+            task.finished_at_ms = Some(now_ms());
+        }
+    }
+
+    let mut st = lock_state();
+    st.data_dir = Some(app_data_dir.to_path_buf());
+    if st.default_download_dir.is_none() {
+        st.default_download_dir = Some(default_dir_candidates(Some(app_data_dir)));
+    }
+    st.custom_download_dir = loaded_settings
+        .download_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    st.tasks.clear();
+    st.order.clear();
+    for task in loaded_tasks.into_iter().take(MAX_HISTORY_TASKS) {
+        st.order.push(task.id.clone());
+        st.tasks.insert(task.id.clone(), task);
+    }
+    cleanup_stale_work_dirs(&resolve_download_dir_locked(&st));
+}
+
+fn cleanup_stale_work_dirs(base_dir: &Path) {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(s) = name.to_str() {
+            if s.starts_with(".hgdl-work-") && entry.path().is_dir() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+pub fn cancel_all() {
+    let mut st = lock_state();
+    st.shutting_down = true;
+    for job in st.jobs.values() {
+        job.cancel.store(true, Ordering::Release);
+    }
+    let ts = now_ms();
+    let msg = i18n_err::key("error.extDownloadCancelled");
+    let mut changed = false;
+    for task in st.tasks.values_mut() {
+        if matches!(
+            task.status,
+            DownloadTaskStatus::Queued | DownloadTaskStatus::Downloading | DownloadTaskStatus::Merging
+        ) {
+            task.status = DownloadTaskStatus::Cancelled;
+            task.error = Some(msg.clone());
+            task.finished_at_ms = Some(ts);
+            changed = true;
+        }
+    }
+    if changed {
+        persist_history_locked(&st);
+    }
+    WORKER_NOTIFY.notify_waiters();
+}
+
+fn resolve_download_dir_locked(st: &DownloadManagerState) -> PathBuf {
+    if let Some(ref custom) = st.custom_download_dir {
+        if !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    if let Some(ref def) = st.default_download_dir {
+        return def.clone();
+    }
+    default_dir_candidates(st.data_dir.as_deref())
+}
+
+fn persist_settings_locked(st: &DownloadManagerState) {
+    let Some(ref dir) = st.data_dir else {
+        return;
+    };
+    let payload = PersistedSettings {
+        download_dir: st.custom_download_dir.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+        let _ = fs::write(dir.join(SETTINGS_FILE), bytes);
+    }
+}
+
+fn persist_history_locked(st: &DownloadManagerState) {
+    let Some(ref dir) = st.data_dir else {
+        return;
+    };
+    let ordered: Vec<&DownloadTaskSnapshot> = st
+        .order
+        .iter()
+        .filter_map(|id| st.tasks.get(id))
+        .take(MAX_HISTORY_TASKS)
+        .collect();
+    if let Ok(bytes) = serde_json::to_vec_pretty(&ordered) {
+        let _ = fs::write(dir.join(HISTORY_FILE), bytes);
+    }
+}
+
+fn sanitize_filename_component(raw: &str, fallback: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(96));
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let replaced = match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        };
+        if replaced.is_whitespace() {
+            if !last_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                last_space = true;
+            }
+        } else {
+            cleaned.push(replaced);
+            last_space = false;
+        }
+        if cleaned.chars().count() >= 80 {
+            break;
+        }
+    }
+    let trimmed = cleaned.trim().trim_end_matches('.').trim();
+    let base = if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let upper = base.to_ascii_uppercase();
+    let is_reserved_win = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved_win {
+        format!("_{base}")
+    } else {
+        base
+    }
+}
+
+fn unique_path_stem(dir: &Path, stem: &str, check_exts: &[&str]) -> String {
+    let exists_any = |candidate: &str| {
+        if dir.join(candidate).exists() {
+            return true;
+        }
+        check_exts
+            .iter()
+            .any(|ext| dir.join(format!("{candidate}.{ext}")).exists())
+    };
+    if !exists_any(stem) {
+        return stem.to_string();
+    }
+    for n in 2..=999 {
+        let candidate = format!("{stem} ({n})");
+        if !exists_any(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{stem}-{}", now_ms())
+}
+
+fn emit_task_snapshot(app: &AppHandle, snap: &DownloadTaskSnapshot) {
+    let _ = app.emit("hg:download-update", snap);
+}
+
+fn update_task_and_emit(
+    app: &AppHandle,
+    task_id: &str,
+    persist: bool,
+    f: impl FnOnce(&mut DownloadTaskSnapshot),
+) {
+    let snap = {
+        let mut st = lock_state();
+        let Some(task) = st.tasks.get_mut(task_id) else {
+            return;
+        };
+        f(task);
+        let copy = task.clone();
+        if persist {
+            persist_history_locked(&st);
+        }
+        copy
+    };
+    emit_task_snapshot(app, &snap);
+}
+
+fn pick_url_from_play_info(info: &Value, prefer_hevc: bool, prefer_quality: Option<&str>) -> Option<String> {
+    let non_empty = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(q_label) = prefer_quality.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(arr) = info.get("qualities").and_then(|v| v.as_array()) {
+            if q_label.eq_ignore_ascii_case("highest") {
+                if let Some(best) = arr
+                    .iter()
+                    .filter(|item| non_empty(&item["url"]).is_some())
+                    .max_by_key(|item| {
+                        (
+                            item["height"].as_u64().unwrap_or(0),
+                            item["width"].as_u64().unwrap_or(0),
+                        )
+                    })
+                    .and_then(|item| non_empty(&item["url"]))
+                {
+                    return Some(best);
+                }
+            } else if let Some(exact) = arr
+                .iter()
+                .find(|item| {
+                    item["label"]
+                        .as_str()
+                        .is_some_and(|l| l.eq_ignore_ascii_case(q_label))
+                })
+                .and_then(|item| non_empty(&item["url"]))
+            {
+                return Some(exact);
+            }
+        }
+    }
+
+    if prefer_hevc {
+        if let Some(u) = non_empty(&info["streams"]["hevc"]).or_else(|| non_empty(&info["video_url_hevc"])) {
+            return Some(u);
+        }
+    }
+
+    non_empty(&info["streams"]["main"])
+        .or_else(|| non_empty(&info["video_url"]))
+        .or_else(|| non_empty(&info["streams"]["hevc"]))
+        .or_else(|| non_empty(&info["video_url_hevc"]))
+        .or_else(|| {
+            info.get("qualities")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.iter().find_map(|item| non_empty(&item["url"])))
+        })
+}
+
+fn url_looks_hls_by_syntax(url: &str) -> Option<bool> {
+    if is_inline_playlist_url(url) {
+        return Some(true);
+    }
+    let clean = url.split('#').next().unwrap_or(url);
+    let path_part = clean.split('?').next().unwrap_or(clean).to_ascii_lowercase();
+    if path_part.ends_with(".m3u8") || path_part.ends_with(".m3u") {
+        return Some(true);
+    }
+    if path_part.ends_with(".mp4")
+        || path_part.ends_with(".m4v")
+        || path_part.ends_with(".mov")
+        || path_part.ends_with(".webm")
+        || path_part.ends_with(".mkv")
+        || path_part.ends_with(".avi")
+        || path_part.ends_with(".flv")
+        || path_part.ends_with(".ts")
+    {
+        return Some(false);
+    }
+    None
+}
+
+async fn resolve_is_hls(url: &str, cancel: &AtomicBool) -> Result<bool, String> {
+    if let Some(known) = url_looks_hls_by_syntax(url) {
+        return Ok(known);
+    }
+    let (_final, ctype, head) = stream::fetch_small_bytes(
+        url,
+        Some("bytes=0-4095"),
+        Some("application/vnd.apple.mpegurl, application/x-mpegurl, */*"),
+        64 * 1024,
+        20,
+        cancel,
+    )
+    .await?;
+    if let Some(ref ct) = ctype {
+        if ct.contains("mpegurl") {
+            return Ok(true);
+        }
+        if ct.starts_with("video/") && !ct.contains("mp2t") {
+            return Ok(false);
+        }
+    }
+    Ok(String::from_utf8_lossy(&head).contains("#EXTM3U"))
+}
+
+fn format_episode_file_stem(ep_idx: usize, ep: u32, ep_title: Option<&str>, total_eps: usize) -> String {
+    let num_part = if total_eps > 1 {
+        format!("E{:02}", ep.max((ep_idx + 1) as u32))
+    } else {
+        String::new()
+    };
+    let clean_title = ep_title
+        .map(|s| sanitize_filename_component(s, ""))
+        .filter(|s| !s.is_empty());
+    match (num_part.is_empty(), clean_title) {
+        (true, Some(t)) => t,
+        (true, None) => format!("E{:02}", ep.max(1)),
+        (false, Some(t)) => format!("{num_part} - {t}"),
+        (false, None) => num_part,
+    }
+}
+
+fn format_ascii_episode_range(episodes: &[DownloadEpisodeInput]) -> Option<String> {
+    let mut nums: Vec<u32> = episodes
+        .iter()
+        .filter_map(|e| (e.ep > 0).then_some(e.ep))
+        .collect();
+    nums.sort_unstable();
+    nums.dedup();
+    if nums.len() <= 1 {
+        return None;
+    }
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for n in &nums {
+        if let Some(last) = runs.last_mut() {
+            if *n == last.1.saturating_add(1) {
+                last.1 = *n;
+                continue;
+            }
+        }
+        runs.push((*n, *n));
+    }
+    if runs.len() == 1 {
+        let (a, b) = runs[0];
+        return Some(format!("E{a:02}-E{b:02}"));
+    }
+    if runs.len() <= 3 {
+        let joined = runs
+            .iter()
+            .map(|(a, b)| {
+                if a == b {
+                    format!("E{a:02}")
+                } else {
+                    format!("E{a:02}-E{b:02}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        return Some(joined);
+    }
+    Some(format!(
+        "E{:02}-E{:02}({})",
+        nums[0],
+        nums[nums.len() - 1],
+        nums.len()
+    ))
+}
+
+fn resolve_episode_range_label(
+    episodes: &[DownloadEpisodeInput],
+    requested: Option<&str>,
+) -> Option<String> {
+    if let Some(raw) = requested {
+        let clean = sanitize_filename_component(raw.trim(), "");
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    format_ascii_episode_range(episodes)
+}
+
+fn pick_direct_ext(url: &str, ctype: Option<&str>) -> &'static str {
+    if let Some(ct) = ctype {
+        if ct.contains("mp4") {
+            return "mp4";
+        }
+        if ct.contains("webm") {
+            return "webm";
+        }
+        if ct.contains("matroska") || ct.contains("mkv") {
+            return "mkv";
+        }
+        if ct.contains("mp2t") {
+            return "ts";
+        }
+    }
+    let clean = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    if clean.ends_with(".webm") {
+        "webm"
+    } else if clean.ends_with(".mkv") {
+        "mkv"
+    } else if clean.ends_with(".mov") {
+        "mov"
+    } else if clean.ends_with(".ts") {
+        "ts"
+    } else {
+        "mp4"
+    }
+}
+
+async fn resolve_episode_play_url(
+    video_id: i64,
+    ep: u32,
+    hint_url: Option<&str>,
+    token: Option<String>,
+    prefer_hevc: bool,
+    prefer_quality: Option<&str>,
+    force_refresh: bool,
+) -> Result<String, String> {
+    if !force_refresh {
+        if let Some(u) = hint_url.map(str::trim).filter(|s| {
+            !s.is_empty()
+                && (s.starts_with("http://")
+                    || s.starts_with("https://")
+                    || is_inline_playlist_url(s))
+        }) {
+            return Ok(u.to_string());
+        }
+    }
+    if video_id <= 0 {
+        return Err(i18n_err::key("error.extDownloadResolveUrlFailed"));
+    }
+    let mut info = crate::source::commands::invoke_active_with_interaction(
+        "playback",
+        json!({ "id": video_id, "ep": ep }),
+        token,
+        None,
+        false,
+    )
+    .await
+    .map_err(|e| i18n_err::fmt1("error.extDownloadResolveUrlDetail", redact_error_proxy_auth(&e)))?;
+    crate::source::commands::normalize_play_info(&mut info);
+    register_play_info_media(&mut info);
+    pick_url_from_play_info(&info, prefer_hevc, prefer_quality)
+        .ok_or_else(|| i18n_err::key("error.extDownloadResolveUrlFailed"))
+}
+
+async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
+    let cancel = Arc::clone(&job.cancel);
+    let download_dir = {
+        let st = lock_state();
+        resolve_download_dir_locked(&st)
+    };
+
+    if let Err(e) = fs::create_dir_all(&download_dir) {
+        update_task_and_emit(app, task_id, true, |t| {
+            t.status = DownloadTaskStatus::Failed;
+            t.error = Some(i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()));
+            t.finished_at_ms = Some(now_ms());
+        });
+        return;
+    }
+
+    let safe_title = sanitize_filename_component(&job.request.title, "video");
+    let range_suffix = resolve_episode_range_label(
+        &job.request.episodes,
+        job.request.episode_range_label.as_deref(),
+    );
+    let base_stem = match range_suffix {
+        Some(ref suffix) => format!("{safe_title} {suffix}"),
+        None => safe_title,
+    };
+    let unique_stem = unique_path_stem(&download_dir, &base_stem, &["mp4", "ts", "mkv", "webm"]);
+    let work_dir = download_dir.join(format!(".hgdl-work-{task_id}"));
+    if let Err(e) = fs::create_dir_all(&work_dir) {
+        update_task_and_emit(app, task_id, true, |t| {
+            t.status = DownloadTaskStatus::Failed;
+            t.error = Some(i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()));
+            t.finished_at_ms = Some(now_ms());
+        });
+        return;
+    }
+
+    let hls_unwrap = crate::source::active_hls_unwrap();
+    let total_eps = job.request.episodes.len().max(1);
+    let mut downloaded_files: Vec<PathBuf> = Vec::with_capacity(total_eps);
+    let mut total_downloaded_bytes: u64 = 0;
+
+    let result: Result<(PathBuf, bool, Option<String>, bool), String> = async {
+        let mut last_emit_time = std::time::Instant::now();
+
+        for (ep_idx, ep_spec) in job.request.episodes.iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                return Err(i18n_err::key("error.extDownloadCancelled"));
+            }
+
+            update_task_and_emit(app, task_id, false, |t| {
+                t.status = DownloadTaskStatus::Downloading;
+                t.completed_episodes = ep_idx;
+                t.current_episode_ep = Some(ep_spec.ep);
+                t.current_episode_title = ep_spec.title.clone();
+                t.segment_done = 0;
+                t.segment_total = 0;
+                t.total_bytes = None;
+                t.progress = (ep_idx as f64) / (total_eps as f64);
+            });
+
+            let mut play_url = resolve_episode_play_url(
+                job.request.video_id,
+                ep_spec.ep,
+                ep_spec.stream_url.as_deref(),
+                job.token.clone(),
+                job.request.prefer_hevc,
+                job.request.prefer_quality.as_deref(),
+                false,
+            )
+            .await?;
+
+            // If a provided stream_url fails due to expiration, refresh via playback once when possible.
+            let is_hls = match resolve_is_hls(&play_url, &cancel).await {
+                Ok(v) => v,
+                Err(first_err) if ep_spec.stream_url.is_some() && job.request.video_id > 0 => {
+                    play_url = resolve_episode_play_url(
+                        job.request.video_id,
+                        ep_spec.ep,
+                        None,
+                        job.token.clone(),
+                        job.request.prefer_hevc,
+                        job.request.prefer_quality.as_deref(),
+                        true,
+                    )
+                    .await?;
+                    resolve_is_hls(&play_url, &cancel).await.map_err(|_| first_err)?
+                }
+                Err(e) => return Err(e),
+            };
+
+            let ep_stem = format_episode_file_stem(
+                ep_idx,
+                ep_spec.ep,
+                ep_spec.title.as_deref(),
+                total_eps,
+            );
+            let safe_ep_stem = sanitize_filename_component(&ep_stem, &format!("ep-{}", ep_idx + 1));
+
+            let final_ep_path = if is_hls {
+                let plan = hls::resolve_hls_playlist(&play_url, hls_unwrap, &cancel).await?;
+                let seg_total = plan.video.segments_count
+                    + plan.audio.as_ref().map_or(0, |a| a.segments_count);
+                update_task_and_emit(app, task_id, false, |t| {
+                    t.segment_total = seg_total;
+                    t.segment_done = 0;
+                });
+
+                let v_tmp = work_dir.join(format!("{safe_ep_stem}.vid.part"));
+                let v_track = hls::download_hls_track_to_file(
+                    &plan.video,
+                    &v_tmp,
+                    hls_unwrap,
+                    Arc::clone(&cancel),
+                    |done, _total, ep_bytes| {
+                        let frac = if seg_total > 0 {
+                            (done as f64 / seg_total as f64).min(1.0)
+                        } else {
+                            0.0
+                        };
+                        let overall = ((ep_idx as f64) + frac * 0.92) / (total_eps as f64);
+                        if last_emit_time.elapsed().as_millis() >= PROGRESS_EMIT_MIN_MS
+                            || done == plan.video.segments_count
+                        {
+                            last_emit_time = std::time::Instant::now();
+                            update_task_and_emit(app, task_id, false, |t| {
+                                t.segment_done = done;
+                                t.downloaded_bytes = total_downloaded_bytes.saturating_add(ep_bytes);
+                                t.progress = overall.min(0.99);
+                            });
+                        }
+                    },
+                )
+                .await?;
+
+                let v_ext = match v_track.container {
+                    hls::HlsContainer::Fmp4 => "mp4",
+                    _ => "ts",
+                };
+                let v_named = work_dir.join(format!("{safe_ep_stem}.{v_ext}"));
+                let _ = fs::rename(&v_tmp, &v_named);
+                total_downloaded_bytes = total_downloaded_bytes.saturating_add(v_track.bytes_written);
+
+                if let Some(ref audio_plan) = plan.audio {
+                    let a_tmp = work_dir.join(format!("{safe_ep_stem}.aud.part"));
+                    let v_done = plan.video.segments_count;
+                    let a_track = hls::download_hls_track_to_file(
+                        audio_plan,
+                        &a_tmp,
+                        hls_unwrap,
+                        Arc::clone(&cancel),
+                        |done, _total, ep_bytes| {
+                            let combined_done = v_done + done;
+                            let frac = if seg_total > 0 {
+                                (combined_done as f64 / seg_total as f64).min(1.0)
+                            } else {
+                                0.0
+                            };
+                            let overall = ((ep_idx as f64) + frac * 0.92) / (total_eps as f64);
+                            if last_emit_time.elapsed().as_millis() >= PROGRESS_EMIT_MIN_MS
+                                || done == audio_plan.segments_count
+                            {
+                                last_emit_time = std::time::Instant::now();
+                                update_task_and_emit(app, task_id, false, |t| {
+                                    t.segment_done = combined_done;
+                                    t.downloaded_bytes =
+                                        total_downloaded_bytes.saturating_add(ep_bytes);
+                                    t.progress = overall.min(0.99);
+                                });
+                            }
+                        },
+                    )
+                    .await?;
+                    total_downloaded_bytes =
+                        total_downloaded_bytes.saturating_add(a_track.bytes_written);
+
+                    let a_named = work_dir.join(format!("{safe_ep_stem}.audio.m4a"));
+                    let _ = fs::rename(&a_tmp, &a_named);
+                    if let Some(ffmpeg) = merge::detect_ffmpeg() {
+                        let muxed = work_dir.join(format!("{safe_ep_stem}.mp4"));
+                        if merge::remux_single_with_ffmpeg_if_possible(
+                            &ffmpeg,
+                            &v_named,
+                            Some(&a_named),
+                            &muxed,
+                        )
+                        .is_ok()
+                        {
+                            let _ = fs::remove_file(&v_named);
+                            let _ = fs::remove_file(&a_named);
+                            muxed
+                        } else {
+                            let _ = fs::remove_file(&a_named);
+                            v_named
+                        }
+                    } else {
+                        let _ = fs::remove_file(&a_named);
+                        v_named
+                    }
+                } else {
+                    v_named
+                }
+            } else {
+                let raw_tmp = work_dir.join(format!("{safe_ep_stem}.direct.part"));
+                let decrypt = lookup_stream_decrypt_with_role(&play_url);
+                let (ep_bytes, ctype) = stream::download_direct_to_file(
+                    &play_url,
+                    &raw_tmp,
+                    &cancel,
+                    hls_unwrap,
+                    decrypt,
+                    |done_bytes, total_ep_bytes| {
+                        let frac = match total_ep_bytes {
+                            Some(tot) if tot > 0 => (done_bytes as f64 / tot as f64).min(1.0),
+                            _ => 0.0,
+                        };
+                        let overall = ((ep_idx as f64) + frac * 0.92) / (total_eps as f64);
+                        if last_emit_time.elapsed().as_millis() >= PROGRESS_EMIT_MIN_MS {
+                            last_emit_time = std::time::Instant::now();
+                            update_task_and_emit(app, task_id, false, |t| {
+                                t.downloaded_bytes =
+                                    total_downloaded_bytes.saturating_add(done_bytes);
+                                t.total_bytes = total_ep_bytes;
+                                t.progress = overall.min(0.99);
+                            });
+                        }
+                    },
+                )
+                .await?;
+                total_downloaded_bytes = total_downloaded_bytes.saturating_add(ep_bytes);
+                let ext = pick_direct_ext(&play_url, ctype.as_deref());
+                let named = work_dir.join(format!("{safe_ep_stem}.{ext}"));
+                fs::rename(&raw_tmp, &named)
+                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+                named
+            };
+
+            downloaded_files.push(final_ep_path);
+            update_task_and_emit(app, task_id, false, |t| {
+                t.completed_episodes = ep_idx + 1;
+                t.downloaded_bytes = total_downloaded_bytes;
+            });
+        }
+
+        if cancel.load(Ordering::Acquire) {
+            return Err(i18n_err::key("error.extDownloadCancelled"));
+        }
+
+        if total_eps == 1 {
+            let src = downloaded_files.remove(0);
+            let single_stem = download_dir.join(&unique_stem);
+            if merge::sniff_container(&src) == merge::ContainerKind::MpegTs {
+                if let Some(ffmpeg) = merge::detect_ffmpeg() {
+                    let mp4_out = single_stem.with_extension("mp4");
+                    if merge::remux_single_with_ffmpeg_if_possible(&ffmpeg, &src, None, &mp4_out)
+                        .is_ok()
+                    {
+                        let _ = fs::remove_file(&src);
+                        return Ok((mp4_out, false, None, true));
+                    }
+                }
+            }
+            let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
+            let dst = single_stem.with_extension(ext);
+            if fs::rename(&src, &dst).is_err() {
+                fs::copy(&src, &dst)
+                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+                let _ = fs::remove_file(&src);
+            }
+            return Ok((dst, false, None, false));
+        }
+
+        if !job.request.merge_episodes {
+            let out_dir = download_dir.join(&unique_stem);
+            fs::create_dir_all(&out_dir)
+                .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+            for src in downloaded_files {
+                if let Some(name) = src.file_name() {
+                    let dst = out_dir.join(name);
+                    if fs::rename(&src, &dst).is_err() {
+                        fs::copy(&src, &dst).map_err(|e| {
+                            i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string())
+                        })?;
+                    }
+                }
+            }
+            return Ok((out_dir, true, None, false));
+        }
+
+        update_task_and_emit(app, task_id, false, |t| {
+            t.status = DownloadTaskStatus::Merging;
+            t.progress = 0.95;
+        });
+
+        let out_stem = download_dir.join(&unique_stem);
+        let fallback_dir = download_dir.join(&unique_stem);
+        let files_for_merge = std::mem::take(&mut downloaded_files);
+        let outcome = tokio::task::spawn_blocking(move || {
+            merge::merge_episode_files(&files_for_merge, &out_stem, &fallback_dir)
+        })
+        .await
+        .map_err(|e| i18n_err::fmt1("error.extDownloadMergeFailed", e.to_string()))??;
+
+        match outcome {
+            merge::MergeOutcome::SingleFile { path, used_ffmpeg } => {
+                Ok((path, false, None, used_ffmpeg))
+            }
+            merge::MergeOutcome::FallbackDirectory { dir, reason } => {
+                Ok((dir, true, Some(reason), false))
+            }
+        }
+    }
+    .await;
+
+    let _ = fs::remove_dir_all(&work_dir);
+
+    match result {
+        Ok((output_path, output_is_dir, fallback_reason, used_ffmpeg)) => {
+            update_task_and_emit(app, task_id, true, |t| {
+                t.status = DownloadTaskStatus::Completed;
+                t.completed_episodes = total_eps;
+                t.progress = 1.0;
+                t.output_path = Some(output_path.to_string_lossy().into_owned());
+                t.output_is_dir = output_is_dir;
+                t.merge_fallback_reason = fallback_reason;
+                t.used_ffmpeg = used_ffmpeg;
+                t.error = None;
+                t.finished_at_ms = Some(now_ms());
+            });
+        }
+        Err(err_msg) => {
+            let is_cancelled = cancel.load(Ordering::Acquire);
+            update_task_and_emit(app, task_id, true, |t| {
+                t.status = if is_cancelled {
+                    DownloadTaskStatus::Cancelled
+                } else {
+                    DownloadTaskStatus::Failed
+                };
+                t.error = Some(if is_cancelled {
+                    i18n_err::key("error.extDownloadCancelled")
+                } else {
+                    err_msg
+                });
+                t.finished_at_ms = Some(now_ms());
+            });
+        }
+    }
+}
+
+fn ensure_worker_started(app: &AppHandle) {
+    let should_spawn = {
+        let mut st = lock_state();
+        if st.worker_started || st.shutting_down {
+            false
+        } else {
+            st.worker_started = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let next_job: Option<(String, ActiveJob)> = {
+                let mut st = lock_state();
+                if st.shutting_down {
+                    st.worker_started = false;
+                    return;
+                }
+                let mut picked = None;
+                while let Some(id) = st.queue.pop_front() {
+                    if let Some(job) = st.jobs.remove(&id) {
+                        if job.cancel.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        picked = Some((id, job));
+                        break;
+                    }
+                }
+                picked
+            };
+
+            if let Some((task_id, job)) = next_job {
+                let running_cancel = Arc::clone(&job.cancel);
+                {
+                    let mut st = lock_state();
+                    st.jobs.insert(
+                        task_id.clone(),
+                        ActiveJob {
+                            request: job.request.clone(),
+                            token: job.token.clone(),
+                            cancel: running_cancel,
+                        },
+                    );
+                }
+                execute_download_job(&app_handle, &task_id, job).await;
+                let mut st = lock_state();
+                st.jobs.remove(&task_id);
+                continue;
+            }
+
+            WORKER_NOTIFY.notified().await;
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn download_start(
+    app: AppHandle,
+    api: State<'_, Api>,
+    mut request: DownloadStartRequest,
+) -> Result<String, String> {
+    if request.episodes.is_empty() {
+        return Err(i18n_err::key("error.extDownloadNoEpisodes"));
+    }
+
+    let episode_range_label =
+        resolve_episode_range_label(&request.episodes, request.episode_range_label.as_deref());
+    request.episode_range_label = episode_range_label.clone();
+
+    refresh_default_download_dir(&app);
+    ensure_worker_started(&app);
+
+    let (task_id, snapshot) = {
+        let mut st = lock_state();
+        if st.shutting_down {
+            return Err(i18n_err::key("error.extDownloadCancelled"));
+        }
+        st.seq = st.seq.wrapping_add(1);
+        let id = format!("dl-{}-{}", now_ms(), st.seq);
+        let snap = DownloadTaskSnapshot {
+            id: id.clone(),
+            title: request.title.clone(),
+            video_id: request.video_id,
+            status: DownloadTaskStatus::Queued,
+            merge_episodes: request.merge_episodes,
+            total_episodes: request.episodes.len(),
+            completed_episodes: 0,
+            episode_range_label,
+            current_episode_ep: request.episodes.first().map(|e| e.ep),
+            current_episode_title: request.episodes.first().and_then(|e| e.title.clone()),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            segment_done: 0,
+            segment_total: 0,
+            progress: 0.0,
+            output_path: None,
+            output_is_dir: false,
+            merge_fallback_reason: None,
+            used_ffmpeg: false,
+            error: None,
+            created_at_ms: now_ms(),
+            finished_at_ms: None,
+        };
+        st.order.insert(0, id.clone());
+        while st.order.len() > MAX_HISTORY_TASKS {
+            if let Some(old_id) = st.order.pop() {
+                st.tasks.remove(&old_id);
+            }
+        }
+        st.tasks.insert(id.clone(), snap.clone());
+        st.queue.push_back(id.clone());
+        st.jobs.insert(
+            id.clone(),
+            ActiveJob {
+                request,
+                token: api.optional_token(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        persist_history_locked(&st);
+        (id, snap)
+    };
+
+    emit_task_snapshot(&app, &snapshot);
+    WORKER_NOTIFY.notify_one();
+    Ok(task_id)
+}
+
+#[tauri::command]
+pub fn download_cancel(app: AppHandle, id: String) -> Result<(), String> {
+    let emitted = {
+        let mut st = lock_state();
+        if let Some(job) = st.jobs.get(&id) {
+            job.cancel.store(true, Ordering::Release);
+        }
+        if let Some(task) = st.tasks.get_mut(&id) {
+            if matches!(
+                task.status,
+                DownloadTaskStatus::Queued
+                    | DownloadTaskStatus::Downloading
+                    | DownloadTaskStatus::Merging
+            ) {
+                task.status = DownloadTaskStatus::Cancelled;
+                task.error = Some(i18n_err::key("error.extDownloadCancelled"));
+                task.finished_at_ms = Some(now_ms());
+                let copy = task.clone();
+                persist_history_locked(&st);
+                Some(copy)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(snap) = emitted {
+        emit_task_snapshot(&app, &snap);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn download_list() -> Result<Vec<DownloadTaskSnapshot>, String> {
+    let st = lock_state();
+    Ok(st
+        .order
+        .iter()
+        .filter_map(|id| st.tasks.get(id).cloned())
+        .collect())
+}
+
+#[tauri::command]
+pub fn download_remove(app: AppHandle, id: String) -> Result<(), String> {
+    let mut st = lock_state();
+    if let Some(job) = st.jobs.get(&id) {
+        job.cancel.store(true, Ordering::Release);
+    }
+    st.queue.retain(|q| q != &id);
+    st.tasks.remove(&id);
+    st.order.retain(|o| o != &id);
+    persist_history_locked(&st);
+    drop(st);
+    let _ = app.emit("hg:download-removed", id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn download_reveal(app: AppHandle, id: String) -> Result<(), String> {
+    let target_str = {
+        let st = lock_state();
+        st.tasks
+            .get(&id)
+            .and_then(|t| t.output_path.clone())
+            .ok_or_else(|| i18n_err::key("error.extDownloadRevealMissing"))?
+    };
+    let path = PathBuf::from(&target_str);
+    if !path.exists() {
+        return Err(i18n_err::key("error.extDownloadRevealMissing"));
+    }
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    {
+        if path.is_dir() {
+            app.opener()
+                .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+                .map_err(|e| i18n_err::fmt1("error.extDownloadRevealFailed", e.to_string()))?;
+        } else {
+            app.opener()
+                .reveal_item_in_dir(&path)
+                .map_err(|e| i18n_err::fmt1("error.extDownloadRevealFailed", e.to_string()))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    {
+        let _ = app;
+        Err(i18n_err::key("error.extDownloadRevealUnsupported"))
+    }
+}
+
+fn refresh_default_download_dir(app: &AppHandle) {
+    let resolved = app
+        .path()
+        .download_dir()
+        .ok()
+        .map(|d| d.join("HGhubX"));
+    if let Some(dir) = resolved {
+        let mut st = lock_state();
+        st.default_download_dir = Some(dir);
+    }
+}
+
+#[tauri::command]
+pub fn download_settings_get(app: AppHandle) -> Result<DownloadSettings, String> {
+    refresh_default_download_dir(&app);
+    let st = lock_state();
+    let dir = resolve_download_dir_locked(&st);
+    Ok(DownloadSettings {
+        download_dir: dir.to_string_lossy().into_owned(),
+        ffmpeg_available: merge::detect_ffmpeg().is_some(),
+        reveal_supported: cfg!(all(desktop, not(target_env = "ohos"))),
+    })
+}
+
+#[tauri::command]
+pub fn download_settings_set(settings: DownloadSettingsUpdate) -> Result<DownloadSettings, String> {
+    let trimmed = settings.download_dir.trim();
+    if trimmed.is_empty() {
+        return Err(i18n_err::key("error.extDownloadInvalidDir"));
+    }
+    let dir = PathBuf::from(trimmed);
+    if !dir.is_absolute() {
+        return Err(i18n_err::key("error.extDownloadInvalidDir"));
+    }
+    fs::create_dir_all(&dir)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadInvalidDirDetail", e.to_string()))?;
+
+    let mut st = lock_state();
+    st.custom_download_dir = Some(dir.to_string_lossy().into_owned());
+    persist_settings_locked(&st);
+    Ok(DownloadSettings {
+        download_dir: dir.to_string_lossy().into_owned(),
+        ffmpeg_available: merge::detect_ffmpeg().is_some(),
+        reveal_supported: cfg!(all(desktop, not(target_env = "ohos"))),
+    })
+}
