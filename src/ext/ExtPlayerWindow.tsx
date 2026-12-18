@@ -65,13 +65,11 @@ type ExtractedStreams = {
   fallbackUrl: string;
 };
 
-/** Bounded proportional UI scale matching standard screen sizes and upstream portrait dock. */
+/** Bounded proportional UI scale: always constrained horizontally by vw so portrait bars never overflow. */
 function computeExtUiScale(vw: number, vh: number): number {
   if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return 1;
-  const raw = vw >= vh
-    ? Math.min(vw / 920, vh / 520)
-    : vw / 500;
-  return Math.round(Math.max(0.76, Math.min(1.28, raw)) * 1000) / 1000;
+  const raw = Math.min(vw / 900, vh / 520);
+  return Math.round(Math.max(0.78, Math.min(1.22, raw)) * 1000) / 1000;
 }
 
 function readPopoutPrefs(): PopoutPrefs {

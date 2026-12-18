@@ -494,8 +494,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   font-size: calc(12px * var(--s));
 }
 
-/* Single-row portrait & narrow window adaptations (mirrors upstream portrait-dock; never wraps controls) */
-@media (max-width: 680px) {
+/* Single-row portrait & narrow window adaptations (mirrors upstream portrait-dock; never wraps or clips controls) */
+@media (max-width: 800px) {
   .ext-popout-surface .desktop-controls {
     padding: 0 10px 8px;
   }
@@ -506,10 +506,43 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   }
 
   .ext-popout-surface .player-control {
-    min-width: calc(29px * var(--s));
-    min-height: calc(30px * var(--s));
-    height: calc(30px * var(--s));
-    padding: 0 calc(4px * var(--s));
+    min-width: 28px;
+    min-height: 30px;
+    height: 30px;
+    padding: 0 4.5px;
+  }
+
+  .ext-popout-surface .player-control svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .ext-popout-surface .player-control.primary-play svg {
+    width: 18.5px;
+    height: 18.5px;
+  }
+
+  .ext-popout-surface .player-timecode {
+    font-size: 11.5px;
+    gap: 2px;
+    margin-left: 3px;
+  }
+
+  .ext-popout-surface .player-quality-btn {
+    font-size: 11.5px;
+    padding: 0 5px;
+    max-width: 60px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ext-popout-surface .player-speed {
+    font-size: 11.5px;
+    padding: 0 4.5px;
+  }
+
+  .ext-popout-surface .player-line-btn {
+    padding: 0 4.5px;
   }
 
   .ext-popout-surface .player-line-btn-label,
@@ -537,8 +570,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 
   .ext-popout-surface .player-volume:hover .player-volume-slider,
   .ext-popout-surface .player-volume:focus-within .player-volume-slider {
-    width: calc(96px * var(--s));
-    padding: calc(4px * var(--s)) calc(10px * var(--s));
+    width: 92px;
+    padding: 4px 10px;
     border-color: rgb(255 255 255 / 0.16);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
     opacity: 1;
@@ -554,7 +587,7 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   }
 }
 
-@media (max-width: 540px) {
+@media (max-width: 620px) {
   .ext-popout-surface .player-replay-btn,
   .ext-popout-surface .player-lock-btn {
     display: none;
@@ -586,15 +619,20 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   .ext-popout-surface .player-quality-btn {
     font-size: 11px;
     padding: 0 4px;
+    max-width: 52px;
   }
 
   .ext-popout-surface .player-speed {
     font-size: 11px;
     padding: 0 4px;
   }
+
+  .ext-popout-surface .player-line-btn {
+    padding: 0 3.5px;
+  }
 }
 
-@media (max-width: 440px) {
+@media (max-width: 480px) {
   .ext-popout-surface .desktop-controls {
     padding: 0 6px 8px;
   }
@@ -603,16 +641,40 @@ html[data-desktop-fs="true"] .ext-popout-surface {
     gap: 1px;
   }
 
+  .ext-popout-surface .player-next-btn {
+    display: none;
+  }
+
   .ext-popout-surface .player-control {
     min-width: 24px;
     min-height: 28px;
     height: 28px;
-    padding: 0 3px;
+    padding: 0 2.5px;
   }
 
   .ext-popout-surface .player-control svg {
     width: 15.5px;
     height: 15.5px;
+  }
+
+  .ext-popout-surface .player-control.primary-play svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .ext-popout-surface .player-quality-btn {
+    font-size: 10.5px;
+    padding: 0 3.5px;
+    max-width: 46px;
+  }
+
+  .ext-popout-surface .player-speed {
+    font-size: 10.5px;
+    padding: 0 3px;
+  }
+
+  .ext-popout-surface .player-line-btn {
+    padding: 0 2.5px;
   }
 
   .ext-popout-surface .player-timecode {
