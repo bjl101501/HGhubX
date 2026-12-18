@@ -34,7 +34,7 @@
 7. [`src/features/playback/Player.tsx`](../src/features/playback/Player.tsx)：在桌面端帖子播放器动作栏渲染 `<DesktopInlineSeekButtons />` 与 `<DesktopInlineCopyUrlButton url={src} />`。
 8. [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs)：引入 `mod downloads;` 与 `mod ext_player;`、启动调用 `downloads::bind(&dir)`、注册下载及独立播放窗 command、窗口关闭与退出调用 `downloads::cancel_all()` 及 `ext_player::close_if_open(...)`。
 9. [`src/shared/i18n/backendKeys.ts`](../src/shared/i18n/backendKeys.ts) 与 `i18n/packs/{zh-CN,zh-TW,en}.json`：登记 `error.extDownload*`、`error.extPlayerUnavailable` 与 `ext.*` 语义键。
-10. [`.github/workflows/release.yml`](../.github/workflows/release.yml)：将 Windows 便携版可执行文件与压缩包命名为 `HGhubX-extensions.exe` 与 `HGhubX-extensions_${v}_x64_portable.zip`（保持安装版命名不变以兼容更新器）。
+10. [`.github/workflows/release.yml`](../.github/workflows/release.yml)：将 Windows 便携版可执行文件与压缩包命名为 `HGhubX-extensions.exe` 与 `HGhubX-extensions_${v}_x64_portable.zip`（保持安装版命名不变以兼容更新器），并支持手动触发 `platforms=windows` + `quick=false` + `tag=ext-v*` 直接发布 Windows 扩展版 GitHub Release。
 
 ## 跟进上游更新的标准流程
 
