@@ -11,11 +11,14 @@ const requiredFiles = [
   "src/ext/videoUrl.ts",
   "src/ext/videoInfoStore.ts",
   "src/ext/miniPlayerStore.ts",
+  "src/ext/ExtPlayerWindow.tsx",
   "src/ext/MiniPlayerOverlay.tsx",
   "src/ext/downloadStore.ts",
   "src/ext/DownloadModal.tsx",
   "src/ext/DesktopPlayerExtControls.tsx",
   "src/ext/DesktopExtHost.tsx",
+  "src-tauri/capabilities/ext-player.json",
+  "src-tauri/src/ext_player.rs",
   "src-tauri/src/downloads/mod.rs",
   "src-tauri/src/downloads/stream.rs",
   "src-tauri/src/downloads/hls.rs",
@@ -24,6 +27,10 @@ const requiredFiles = [
 ];
 
 const hookChecks = [
+  {
+    file: "src/main.tsx",
+    needles: ["__HG_EXT_PLAYER_WINDOW__", "ExtPlayerWindow", "[fork-ext]"],
+  },
   {
     file: "src/app/App.tsx",
     needles: ["DesktopExtHost", "[fork-ext]", "<DesktopExtHost />"],
@@ -48,16 +55,25 @@ const hookChecks = [
     file: "src-tauri/src/lib.rs",
     needles: [
       "mod downloads;",
+      "mod ext_player;",
       "downloads::bind(&dir);",
       "downloads::download_start,",
       "downloads::download_settings_set,",
+      "ext_player::ext_player_open,",
+      "ext_player::ext_player_handback,",
       "downloads::cancel_all();",
+      "ext_player::close_if_open(",
       "[fork-ext]",
     ],
   },
   {
     file: "src/shared/i18n/backendKeys.ts",
-    needles: ["error.extDownloadCancelled", "error.extDownloadWriteFailed", "[fork-ext]"],
+    needles: [
+      "error.extDownloadCancelled",
+      "error.extDownloadWriteFailed",
+      "error.extPlayerUnavailable",
+      "[fork-ext]",
+    ],
   },
 ];
 

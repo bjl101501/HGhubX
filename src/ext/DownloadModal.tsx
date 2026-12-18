@@ -26,6 +26,33 @@ function formatBytes(bytes: number): string {
   return `${val >= 100 || u === 0 ? Math.round(val) : val.toFixed(1)} ${units[u]}`;
 }
 
+function formatEpisodeRangeLabel(selectedEps: number[], totalSeriesEps: number): string | undefined {
+  const nums = Array.from(new Set(selectedEps.filter((n) => Number.isFinite(n) && n > 0)))
+    .map((n) => Math.trunc(n))
+    .sort((a, b) => a - b);
+  if (nums.length === 0) return undefined;
+  if (nums.length === 1) {
+    return totalSeriesEps > 1 ? tr("ext.downloadEpList", String(nums[0])) : undefined;
+  }
+  const runs: Array<[number, number]> = [];
+  for (const n of nums) {
+    const last = runs[runs.length - 1];
+    if (last && n === last[1] + 1) {
+      last[1] = n;
+    } else {
+      runs.push([n, n]);
+    }
+  }
+  if (runs.length === 1) {
+    return tr("ext.downloadEpRange", runs[0][0], runs[0][1]);
+  }
+  if (runs.length <= 3) {
+    const joined = runs.map(([a, b]) => (a === b ? String(a) : `${a}-${b}`)).join(",");
+    return tr("ext.downloadEpList", joined);
+  }
+  return tr("ext.downloadEpRangeCount", nums[0], nums[nums.length - 1], nums.length);
+}
+
 function statusLabel(status: DownloadTaskStatus): string {
   switch (status) {
     case "queued": return tr("ext.downloadStatusQueued");
@@ -34,6 +61,15 @@ function statusLabel(status: DownloadTaskStatus): string {
     case "completed": return tr("ext.downloadStatusCompleted");
     case "failed": return tr("ext.downloadStatusFailed");
     case "cancelled": return tr("ext.downloadStatusCancelled");
+  }
+}
+
+function statusTextClass(status: DownloadTaskStatus): string {
+  switch (status) {
+    case "completed": return "text-emerald-400 font-medium";
+    case "failed": return "text-red-400 font-medium";
+    case "merging": return "text-amber-300 font-medium";
+    default: return "";
   }
 }
 
@@ -95,6 +131,10 @@ export function DownloadModal() {
           title: e.title || undefined,
           streamUrl: e.ep_num === ctx.currentEp ? ctx.currentStreamUrl : undefined,
         }));
+      const episodeRangeLabel = formatEpisodeRangeLabel(
+        ordered.map((e) => e.ep),
+        effectiveEpisodes.length,
+      );
       const id = await startDownloadTask({
         videoId: ctx.videoId,
         title: ctx.title || String(ctx.videoId),
@@ -102,6 +142,7 @@ export function DownloadModal() {
         episodes: ordered,
         preferHevc: ctx.preferHevc,
         preferQuality: ctx.preferQuality,
+        episodeRangeLabel,
       });
       if (id) {
         setDownloadModalTab("queue");
@@ -333,7 +374,8 @@ export function DownloadModal() {
                           <div className="min-w-0">
                             <div className="text-[13px] font-semibold truncate">{task.title}</div>
                             <div className="text-[11px] text-mut mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
-                              <span>{statusLabel(task.status)}</span>
+                              <span className={statusTextClass(task.status)}>{statusLabel(task.status)}</span>
+                              {task.episodeRangeLabel && <span>{task.episodeRangeLabel}</span>}
                               {epProgress && <span>{epProgress}</span>}
                               {segInfo && <span>{segInfo}</span>}
                               {task.downloadedBytes > 0 && <span>{byteInfo}</span>}
@@ -375,7 +417,7 @@ export function DownloadModal() {
                         </div>
 
                         <div className="ext-dl-progress-bar">
-                          <div className="ext-dl-progress-fill" style={{ width: `${pct}%` }} />
+                          <div className={`ext-dl-progress-fill is-${task.status}`} style={{ width: `${pct}%` }} />
                         </div>
 
                         {task.outputPath && task.status === "completed" && (

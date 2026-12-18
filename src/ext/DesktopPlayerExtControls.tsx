@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } fr
 import { isMobile } from "../shared/api/api";
 import type { Episode, Post } from "../shared/api/types";
 import { tr } from "../shared/i18n";
-import { useNavigationStack } from "../shared/model/store";
+import { useNavigation, useSourceState } from "../shared/model/store";
 import { Button } from "../shared/ui/ios/controls";
 import { ICheck, IInfo, ILink } from "../shared/ui/icons";
 import type { PlaybackClock, VideoHandle } from "../features/playback";
@@ -10,8 +10,8 @@ import type { ResolvedQualityOption, ResolvedQualityPlan } from "../features/pla
 import { openDownloadPicker, openDownloadQueue, useActiveDownloadCount, useDownloadModalState } from "./downloadStore";
 import { IDownload, IMiniPlayer } from "./icons";
 import {
-  clearPendingHomeRestore, closeMiniPlayer, peekPendingHomeRestore,
-  registerLiveFeed, startMiniFromLive, unregisterLiveFeed, useMiniSession,
+  clearPendingHomeRestore, closeMiniPlayerAsync, peekPendingHomeRestore,
+  registerLiveFeed, startMiniFromLive, unregisterLiveFeed, useMiniSession, usePendingRestoreSeq,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
@@ -62,9 +62,11 @@ export function useDesktopFeedExt({
   pickEp,
 }: UseDesktopFeedExtParams): ReactNode {
   const instanceId = useId();
-  const { stack } = useNavigationStack();
+  const { tab, stack } = useNavigation();
+  const { lineEpoch } = useSourceState();
   const infoVisible = useVideoInfoVisible();
   const miniSession = useMiniSession();
+  const restoreSeq = usePendingRestoreSeq();
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const lastPlayingTsRef = useRef(0);
@@ -84,27 +86,88 @@ export function useDesktopFeedExt({
     }
   }, [active, paused, playUrl]);
 
-  // Apply deferred episode/seek restore when returning from Mini-Player
+  // Event-driven restore when returning from the standalone player window or fallback overlay.
   useEffect(() => {
-    if (!enabled || !active || !curId) return;
+    if (!enabled || !active || !curId) return undefined;
     const restore = peekPendingHomeRestore(curId);
-    if (!restore) return;
+    if (!restore) return undefined;
     if (restore.ep !== curEp) {
       pickEp(restore.ep);
-      return;
+      return undefined;
     }
+    if (!playUrl) return undefined;
+
     clearPendingHomeRestore();
-    const timer = window.setTimeout(() => {
-      if (restore.timeSec > 0) {
-        videoRef.current?.seek(restore.timeSec, "ext_mini_restore");
-        playbackClock.publish(restore.timeSec);
+    const targetTime = Math.max(0, restore.timeSec);
+    const autoplay = restore.autoplay;
+    let settled = false;
+    let disposed = false;
+    const timers: number[] = [];
+
+    const el = videoRef.current?.el() ?? null;
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      for (const id of timers) window.clearTimeout(id);
+      if (el) {
+        el.removeEventListener("loadedmetadata", onMediaEvent);
+        el.removeEventListener("loadeddata", onMediaEvent);
+        el.removeEventListener("canplay", onMediaEvent);
+        el.removeEventListener("playing", onMediaEvent);
       }
-      if (restore.autoplay) {
-        videoRef.current?.play("ext_mini_restore");
+    };
+
+    const apply = () => {
+      if (disposed || settled) return;
+      const handle = videoRef.current;
+      const mediaEl = handle?.el();
+      if (!handle || !mediaEl) return;
+
+      if (mediaEl.readyState >= 1) {
+        if (Math.abs(mediaEl.currentTime - targetTime) > 0.85) {
+          handle.seek(targetTime, "ext_mini_restore");
+          playbackClock.publish(targetTime);
+        }
+        if (autoplay) {
+          if (mediaEl.paused) handle.play("ext_mini_restore");
+        } else if (!mediaEl.paused) {
+          handle.pause("ext_mini_restore");
+        }
+
+        const timeMatched = Math.abs(mediaEl.currentTime - targetTime) <= 1.25;
+        const playMatched = autoplay ? !mediaEl.paused : mediaEl.paused;
+        if (mediaEl.readyState >= 2 && timeMatched && playMatched) {
+          settled = true;
+          cleanup();
+        }
+      } else if (autoplay) {
+        // Seed wanted=true early while suspended VideoSurface is re-attaching HLS/media.
+        handle.play("ext_mini_restore");
       }
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [enabled, active, curId, curEp, playUrl, pickEp, playbackClock, videoRef]);
+    };
+
+    const onMediaEvent = () => {
+      if (disposed || settled) return;
+      // Run on the next macrotask so proxyRecovery.restore() finishes and clears first.
+      const id = window.setTimeout(apply, 0);
+      timers.push(id);
+    };
+
+    if (el) {
+      el.addEventListener("loadedmetadata", onMediaEvent);
+      el.addEventListener("loadeddata", onMediaEvent);
+      el.addEventListener("canplay", onMediaEvent);
+      el.addEventListener("playing", onMediaEvent);
+    }
+
+    apply();
+    timers.push(window.setTimeout(apply, 140));
+    timers.push(window.setTimeout(apply, 420));
+    timers.push(window.setTimeout(cleanup, 4500));
+
+    return cleanup;
+  }, [enabled, active, curId, curEp, playUrl, restoreSeq, pickEp, playbackClock, videoRef]);
 
   const inStackedFeed = stack.some((p) => p.kind === "feed");
 
@@ -113,6 +176,9 @@ export function useDesktopFeedExt({
       return;
     }
     const el = videoRef.current?.el();
+    const rect = el?.getBoundingClientRect();
+    const stageWidth = rect && rect.width > 120 ? Math.round(rect.width) : undefined;
+    const stageHeight = rect && rect.height > 120 ? Math.round(rect.height) : undefined;
     const width = el?.videoWidth && el.videoWidth > 0 ? el.videoWidth : (landscapeVideo ? 16 : 9);
     const height = el?.videoHeight && el.videoHeight > 0 ? el.videoHeight : (landscapeVideo ? 9 : 16);
 
@@ -131,11 +197,14 @@ export function useDesktopFeedExt({
       qualityLabel: activeQuality?.label,
       width,
       height,
+      stageWidth,
+      stageHeight,
       landscapeVideo,
       rate,
       muted,
       volume,
       originKind: inStackedFeed ? "detail" : "home",
+      lineEpoch,
       getCurrentTime: () => {
         const snap = playbackClock.getSnapshot();
         if (Number.isFinite(snap) && snap > 0) return snap;
@@ -155,20 +224,6 @@ export function useDesktopFeedExt({
       },
       pauseUnderlying: () => {
         videoRef.current?.pause("ext_mini_handoff");
-      },
-      resumeFromMini: (targetEp, timeSec, autoplay) => {
-        if (targetEp !== curEp) {
-          pickEp(targetEp);
-          return;
-        }
-        clearPendingHomeRestore();
-        if (timeSec > 0) {
-          videoRef.current?.seek(timeSec, "ext_mini_restore");
-          playbackClock.publish(timeSec);
-        }
-        if (autoplay) {
-          videoRef.current?.play("ext_mini_restore");
-        }
       },
     });
   });
@@ -239,9 +294,9 @@ export function useDesktopFeedExt({
         data-tooltip={tr("ext.miniPlayer")}
         onClick={() => {
           if (miniActiveHere) {
-            closeMiniPlayer({ handBackToLive: true });
+            void closeMiniPlayerAsync({ handBackToLive: true });
           } else {
-            startMiniFromLive("manual", "home", stack.length);
+            startMiniFromLive("manual", tab, stack.length);
           }
         }}
       >

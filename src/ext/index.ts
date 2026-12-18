@@ -13,9 +13,12 @@ export {
 } from "./videoInfoStore";
 export {
   closeMiniPlayer,
+  closeMiniPlayerAsync,
+  isNativeExtPlayerSupported,
   startMiniFromLive,
   useAutoMiniEnabled,
   useMiniSession,
+  usePopoutPinned,
 } from "./miniPlayerStore";
 export {
   openDownloadPicker,

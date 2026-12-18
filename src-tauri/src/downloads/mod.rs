@@ -46,6 +46,8 @@ pub struct DownloadStartRequest {
     #[serde(default)]
     pub prefer_hevc: bool,
     pub prefer_quality: Option<String>,
+    #[serde(default)]
+    pub episode_range_label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,8 @@ pub struct DownloadTaskSnapshot {
     pub merge_episodes: bool,
     pub total_episodes: usize,
     pub completed_episodes: usize,
+    #[serde(default)]
+    pub episode_range_label: Option<String>,
     pub current_episode_ep: Option<u32>,
     pub current_episode_title: Option<String>,
     pub downloaded_bytes: u64,
@@ -514,6 +518,65 @@ fn format_episode_file_stem(ep_idx: usize, ep: u32, ep_title: Option<&str>, tota
     }
 }
 
+fn format_ascii_episode_range(episodes: &[DownloadEpisodeInput]) -> Option<String> {
+    let mut nums: Vec<u32> = episodes
+        .iter()
+        .filter_map(|e| (e.ep > 0).then_some(e.ep))
+        .collect();
+    nums.sort_unstable();
+    nums.dedup();
+    if nums.len() <= 1 {
+        return None;
+    }
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for n in &nums {
+        if let Some(last) = runs.last_mut() {
+            if *n == last.1.saturating_add(1) {
+                last.1 = *n;
+                continue;
+            }
+        }
+        runs.push((*n, *n));
+    }
+    if runs.len() == 1 {
+        let (a, b) = runs[0];
+        return Some(format!("E{a:02}-E{b:02}"));
+    }
+    if runs.len() <= 3 {
+        let joined = runs
+            .iter()
+            .map(|(a, b)| {
+                if a == b {
+                    format!("E{a:02}")
+                } else {
+                    format!("E{a:02}-E{b:02}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        return Some(joined);
+    }
+    Some(format!(
+        "E{:02}-E{:02}({})",
+        nums[0],
+        nums[nums.len() - 1],
+        nums.len()
+    ))
+}
+
+fn resolve_episode_range_label(
+    episodes: &[DownloadEpisodeInput],
+    requested: Option<&str>,
+) -> Option<String> {
+    if let Some(raw) = requested {
+        let clean = sanitize_filename_component(raw.trim(), "");
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    format_ascii_episode_range(episodes)
+}
+
 fn pick_direct_ext(url: &str, ctype: Option<&str>) -> &'static str {
     if let Some(ct) = ctype {
         if ct.contains("mp4") {
@@ -597,7 +660,15 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
     }
 
     let safe_title = sanitize_filename_component(&job.request.title, "video");
-    let unique_stem = unique_path_stem(&download_dir, &safe_title, &["mp4", "ts", "mkv", "webm"]);
+    let range_suffix = resolve_episode_range_label(
+        &job.request.episodes,
+        job.request.episode_range_label.as_deref(),
+    );
+    let base_stem = match range_suffix {
+        Some(ref suffix) => format!("{safe_title} {suffix}"),
+        None => safe_title,
+    };
+    let unique_stem = unique_path_stem(&download_dir, &base_stem, &["mp4", "ts", "mkv", "webm"]);
     let work_dir = download_dir.join(format!(".hgdl-work-{task_id}"));
     if let Err(e) = fs::create_dir_all(&work_dir) {
         update_task_and_emit(app, task_id, true, |t| {
@@ -984,11 +1055,15 @@ fn ensure_worker_started(app: &AppHandle) {
 pub async fn download_start(
     app: AppHandle,
     api: State<'_, Api>,
-    request: DownloadStartRequest,
+    mut request: DownloadStartRequest,
 ) -> Result<String, String> {
     if request.episodes.is_empty() {
         return Err(i18n_err::key("error.extDownloadNoEpisodes"));
     }
+
+    let episode_range_label =
+        resolve_episode_range_label(&request.episodes, request.episode_range_label.as_deref());
+    request.episode_range_label = episode_range_label.clone();
 
     refresh_default_download_dir(&app);
     ensure_worker_started(&app);
@@ -1008,6 +1083,7 @@ pub async fn download_start(
             merge_episodes: request.merge_episodes,
             total_episodes: request.episodes.len(),
             completed_episodes: 0,
+            episode_range_label,
             current_episode_ep: request.episodes.first().map(|e| e.ep),
             current_episode_title: request.episodes.first().and_then(|e| e.title.clone()),
             downloaded_bytes: 0,

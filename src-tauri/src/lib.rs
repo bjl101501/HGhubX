@@ -38,6 +38,7 @@ mod net;
 mod net_diag;
 mod net_pool;
 mod downloads; // [fork-ext]
+mod ext_player; // [fork-ext]
 mod network_policy;
 #[cfg(target_env = "ohos")]
 mod ohos_haptic;
@@ -690,6 +691,7 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == "main" {
                         source::browser_fetch::clear_all(Some(window.app_handle()));
+                        ext_player::close_if_open(window.app_handle()); // [fork-ext]
                     } else if source::browser_fetch::on_window_close_requested(window.label()) {
                         api.prevent_close();
                     }
@@ -697,6 +699,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     if window.label() == "main" {
                         source::browser_fetch::clear_all(Some(window.app_handle()));
+                        ext_player::close_if_open(window.app_handle()); // [fork-ext]
                     }
                     source::browser_fetch::on_window_destroyed(window.label());
                 }
@@ -1109,6 +1112,15 @@ pub fn run() {
             downloads::download_reveal,
             downloads::download_settings_get,
             downloads::download_settings_set,
+            // [fork-ext] standalone player window commands
+            ext_player::ext_player_open,
+            ext_player::ext_player_get_session,
+            ext_player::ext_player_sync_state,
+            ext_player::ext_player_handback,
+            ext_player::ext_player_close,
+            ext_player::ext_player_resize_for_video,
+            ext_player::ext_player_open_download,
+            ext_player::ext_player_report_history,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1134,6 +1146,7 @@ pub fn run() {
             playback_log::flush();
             logging::flush();
             downloads::cancel_all(); // [fork-ext]
+            ext_player::close_if_open(app_handle); // [fork-ext]
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = event {

@@ -1,8 +1,21 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import { isMobile } from "../shared/api/api";
 import type { Episode } from "../shared/api/types";
+import { tr } from "../shared/i18n";
 
 const AUTO_MINI_STORAGE_KEY = "hghubx_ext_auto_mini";
 const MINI_SCALE_STORAGE_KEY = "hghubx_ext_mini_scale";
+const POPOUT_PINNED_STORAGE_KEY = "hghubx_ext_popout_pinned";
+
+export function isNativeExtPlayerSupported(): boolean {
+  return (
+    typeof window !== "undefined"
+    && "__TAURI_INTERNALS__" in window
+    && !isMobile
+    && import.meta.env.VITE_APP_EDITION !== "tv"
+  );
+}
 
 export type LiveFeedPlayback = {
   instanceId: string;
@@ -19,16 +32,18 @@ export type LiveFeedPlayback = {
   qualityLabel?: string;
   width: number;
   height: number;
+  stageWidth?: number;
+  stageHeight?: number;
   landscapeVideo: boolean;
   rate: number;
   muted: boolean;
   volume: number;
   originKind: "home" | "detail";
+  lineEpoch: number;
   getCurrentTime: () => number;
   getDuration: () => number;
   isPlaying: () => boolean;
   pauseUnderlying: () => void;
-  resumeFromMini?: (ep: number, timeSec: number, autoplay: boolean) => void;
 };
 
 export type MiniPlayerSession = {
@@ -45,6 +60,8 @@ export type MiniPlayerSession = {
   qualityLabel?: string;
   width: number;
   height: number;
+  stageWidth?: number;
+  stageHeight?: number;
   landscapeVideo: boolean;
   startTime: number;
   paused: boolean;
@@ -56,6 +73,30 @@ export type MiniPlayerSession = {
   originTab: string;
   originStackLen: number;
   originKind: "home" | "detail";
+  lineEpoch: number;
+};
+
+export type ExtPlayerSessionPayload = MiniPlayerSession & {
+  windowTitle: string;
+  alwaysOnTop: boolean;
+  openSeq?: number;
+};
+
+export type ExtPlayerLiveState = {
+  videoId: number;
+  kind: "video" | "post";
+  title: string;
+  ep: number;
+  timeSec: number;
+  duration: number;
+  paused: boolean;
+  rate: number;
+  muted: boolean;
+  volume: number;
+  originTab: string;
+  originStackLen: number;
+  originKind: "home" | "detail";
+  enteredMode: "auto" | "manual";
 };
 
 export type MiniPlayerPos = {
@@ -76,6 +117,14 @@ let autoMiniEnabled = (() => {
   }
 })();
 
+let popoutPinned = (() => {
+  try {
+    return window.localStorage.getItem(POPOUT_PINNED_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+})();
+
 let miniScale = (() => {
   try {
     const raw = Number(window.localStorage.getItem(MINI_SCALE_STORAGE_KEY));
@@ -87,6 +136,7 @@ let miniScale = (() => {
 
 const sessionListeners = new Set<() => void>();
 const prefListeners = new Set<() => void>();
+const restoreListeners = new Set<() => void>();
 
 function notifySession(): void {
   for (const fn of sessionListeners) fn();
@@ -94,6 +144,36 @@ function notifySession(): void {
 
 function notifyPrefs(): void {
   for (const fn of prefListeners) fn();
+}
+
+function notifyRestore(): void {
+  for (const fn of restoreListeners) fn();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === AUTO_MINI_STORAGE_KEY) {
+      const next = ev.newValue !== "0";
+      if (autoMiniEnabled !== next) {
+        autoMiniEnabled = next;
+        notifyPrefs();
+      }
+    } else if (ev.key === POPOUT_PINNED_STORAGE_KEY) {
+      const next = ev.newValue !== "0";
+      if (popoutPinned !== next) {
+        popoutPinned = next;
+        notifyPrefs();
+      }
+    }
+  });
+}
+
+export function formatExtWindowTitle(title: string, ep: number, totalEps: number): string {
+  const cleanTitle = title.trim() || "HGhubX";
+  if (totalEps > 1) {
+    return `${cleanTitle} · ${tr("ext.epShort", ep)}`;
+  }
+  return cleanTitle;
 }
 
 export function computeMiniPlayerSize(
@@ -116,18 +196,18 @@ export function computeMiniPlayerSize(
   let width: number;
   let height: number;
   if (ratio >= 1.05) {
-    width = Math.round(376 * clampedScale);
+    width = Math.round(400 * clampedScale);
     height = Math.round(width / ratio);
   } else if (ratio <= 0.95) {
-    height = Math.round(396 * clampedScale);
+    height = Math.round(420 * clampedScale);
     width = Math.round(height * ratio);
   } else {
-    width = Math.round(296 * clampedScale);
+    width = Math.round(320 * clampedScale);
     height = Math.round(width / ratio);
   }
 
-  const maxW = Math.max(200, viewportW - 32);
-  const maxH = Math.max(200, viewportH - 88);
+  const maxW = Math.max(220, viewportW - 32);
+  const maxH = Math.max(220, viewportH - 88);
   const minW = ratio >= 1 ? 260 : 180;
   const minH = ratio < 1 ? 240 : 148;
 
@@ -173,7 +253,7 @@ export function unregisterLiveFeed(instanceId: string): void {
 
 export function getLivePlayback(): LiveFeedPlayback | null {
   if (livePlayback) return livePlayback;
-  if (recentlyUnmounted && Date.now() - recentlyUnmounted.at < 600) {
+  if (recentlyUnmounted && Date.now() - recentlyUnmounted.at < 800) {
     return recentlyUnmounted.snap;
   }
   return null;
@@ -183,7 +263,7 @@ export function canAutoPromoteLiveToMini(): boolean {
   if (livePlayback) {
     return livePlayback.isPlaying() || (livePlayback.originKind === "detail" && livePlayback.getCurrentTime() > 1);
   }
-  if (recentlyUnmounted && Date.now() - recentlyUnmounted.at < 600) {
+  if (recentlyUnmounted && Date.now() - recentlyUnmounted.at < 800) {
     return recentlyUnmounted.frozenPlaying
       || (recentlyUnmounted.snap.originKind === "detail" && recentlyUnmounted.frozenTime > 1);
   }
@@ -204,12 +284,18 @@ export function setMiniLiveTime(t: number): void {
   }
 }
 
+export function clearMiniSessionFromExternal(): void {
+  if (!miniSession) return;
+  miniSession = null;
+  notifySession();
+}
+
 export function startMiniFromLive(
   enteredMode: "auto" | "manual",
   originTab: string,
   originStackLen: number,
 ): boolean {
-  const recent = !livePlayback && recentlyUnmounted && Date.now() - recentlyUnmounted.at < 600
+  const recent = !livePlayback && recentlyUnmounted && Date.now() - recentlyUnmounted.at < 800
     ? recentlyUnmounted
     : null;
   const src = livePlayback ?? recent?.snap ?? null;
@@ -217,10 +303,17 @@ export function startMiniFromLive(
   const curTime = recent ? recent.frozenTime : Math.max(0, src.getCurrentTime());
   const curDur = recent ? recent.frozenDur : Math.max(0, src.getDuration());
   const wasPlaying = recent ? recent.frozenPlaying : src.isPlaying();
-  src.pauseUnderlying();
+
+  // Only pause the live feed when the user stays on the playback view ("manual" popout).
+  // During "auto" route-leave handoff, suspending naturally pauses playback without
+  // overwriting usePlaybackActivity's wanted intent to false.
+  if (enteredMode === "manual") {
+    src.pauseUnderlying();
+  }
   recentlyUnmounted = null;
   miniLiveTime = curTime;
-  miniSession = {
+
+  const nextSession: MiniPlayerSession = {
     videoId: src.videoId,
     kind: src.kind,
     title: src.title,
@@ -234,6 +327,8 @@ export function startMiniFromLive(
     qualityLabel: src.qualityLabel,
     width: src.width,
     height: src.height,
+    stageWidth: src.stageWidth,
+    stageHeight: src.stageHeight,
     landscapeVideo: src.landscapeVideo,
     startTime: curTime,
     paused: enteredMode === "auto" ? false : !wasPlaying,
@@ -245,8 +340,22 @@ export function startMiniFromLive(
     originTab,
     originStackLen,
     originKind: src.originKind,
+    lineEpoch: src.lineEpoch,
   };
+
+  miniSession = nextSession;
   notifySession();
+
+  if (isNativeExtPlayerSupported()) {
+    const payload: ExtPlayerSessionPayload = {
+      ...nextSession,
+      windowTitle: formatExtWindowTitle(nextSession.title, nextSession.ep, nextSession.episodes.length),
+      alwaysOnTop: popoutPinned,
+    };
+    void invoke("ext_player_open", { payload }).catch(() => {
+      // Keep miniSession active so the fallback overlay can still render if window creation failed.
+    });
+  }
   return true;
 }
 
@@ -273,10 +382,23 @@ export type PendingHomeRestore = {
 };
 
 let pendingHomeRestore: PendingHomeRestore | null = null;
+let pendingRestoreSeq = 0;
+
+export function queuePendingRestore(target: Omit<PendingHomeRestore, "at">): void {
+  pendingHomeRestore = {
+    videoId: target.videoId,
+    ep: target.ep,
+    timeSec: Math.max(0, target.timeSec),
+    autoplay: target.autoplay,
+    at: Date.now(),
+  };
+  pendingRestoreSeq += 1;
+  notifyRestore();
+}
 
 export function peekPendingHomeRestore(videoId: number): PendingHomeRestore | null {
   if (!pendingHomeRestore || pendingHomeRestore.videoId !== videoId) return null;
-  if (Date.now() - pendingHomeRestore.at > 10_000) {
+  if (Date.now() - pendingHomeRestore.at > 15_000) {
     pendingHomeRestore = null;
     return null;
   }
@@ -305,18 +427,73 @@ export function closeMiniPlayer(opts?: { handBackToLive?: boolean }): {
   notifySession();
 
   if (opts?.handBackToLive) {
-    pendingHomeRestore = {
+    queuePendingRestore({
       videoId: resumeInfo.videoId,
       ep: resumeInfo.ep,
       timeSec: resumeInfo.timeSec,
       autoplay: !resumeInfo.paused,
-      at: Date.now(),
-    };
-    if (livePlayback && livePlayback.videoId === resumeInfo.videoId) {
-      livePlayback.resumeFromMini?.(resumeInfo.ep, resumeInfo.timeSec, !resumeInfo.paused);
-    }
+    });
   }
   return resumeInfo;
+}
+
+export async function closeMiniPlayerAsync(opts?: {
+  handBackToLive?: boolean;
+  onSaveHistory?: (state: ExtPlayerLiveState) => void;
+}): Promise<{
+  videoId: number;
+  ep: number;
+  timeSec: number;
+  paused: boolean;
+} | null> {
+  const cur = miniSession;
+  if (!isNativeExtPlayerSupported()) {
+    return closeMiniPlayer(opts);
+  }
+  miniSession = null;
+  notifySession();
+
+  try {
+    const live = await invoke<ExtPlayerLiveState | null>("ext_player_close", {
+      handback: Boolean(opts?.handBackToLive),
+    });
+    if (live) {
+      opts?.onSaveHistory?.(live);
+      if (opts?.handBackToLive) {
+        queuePendingRestore({
+          videoId: live.videoId,
+          ep: live.ep,
+          timeSec: live.timeSec,
+          autoplay: !live.paused,
+        });
+      }
+      return {
+        videoId: live.videoId,
+        ep: live.ep,
+        timeSec: live.timeSec,
+        paused: live.paused,
+      };
+    }
+  } catch {
+    // Fallback to cached local session info below.
+  }
+
+  if (!cur) return null;
+  const fallback = {
+    videoId: cur.videoId,
+    ep: cur.ep,
+    timeSec: Math.max(0, miniLiveTime || cur.startTime),
+    paused: cur.paused,
+  };
+  if (opts?.handBackToLive) {
+    queuePendingRestore({
+      videoId: fallback.videoId,
+      ep: fallback.ep,
+      timeSec: fallback.timeSec,
+      autoplay: !fallback.paused,
+    });
+  }
+  return fallback;
 }
 
 export function getAutoMiniEnabled(): boolean {
@@ -337,6 +514,27 @@ export function setAutoMiniEnabled(next: boolean): void {
 export function toggleAutoMiniEnabled(): boolean {
   const next = !autoMiniEnabled;
   setAutoMiniEnabled(next);
+  return next;
+}
+
+export function getPopoutPinned(): boolean {
+  return popoutPinned;
+}
+
+export function setPopoutPinned(next: boolean): void {
+  if (popoutPinned === next) return;
+  popoutPinned = next;
+  try {
+    window.localStorage.setItem(POPOUT_PINNED_STORAGE_KEY, next ? "1" : "0");
+  } catch {
+    // Ignore storage errors.
+  }
+  notifyPrefs();
+}
+
+export function togglePopoutPinned(): boolean {
+  const next = !popoutPinned;
+  setPopoutPinned(next);
   return next;
 }
 
@@ -381,6 +579,13 @@ function subscribePrefs(fn: () => void): () => void {
   };
 }
 
+function subscribeRestore(fn: () => void): () => void {
+  restoreListeners.add(fn);
+  return () => {
+    restoreListeners.delete(fn);
+  };
+}
+
 export function useMiniSession(): MiniPlayerSession | null {
   return useSyncExternalStore(subscribeSession, getMiniSession, getMiniSession);
 }
@@ -389,10 +594,18 @@ export function useAutoMiniEnabled(): boolean {
   return useSyncExternalStore(subscribePrefs, getAutoMiniEnabled, getAutoMiniEnabled);
 }
 
+export function usePopoutPinned(): boolean {
+  return useSyncExternalStore(subscribePrefs, getPopoutPinned, getPopoutPinned);
+}
+
 export function useMiniScale(): number {
   return useSyncExternalStore(subscribePrefs, getMiniScale, getMiniScale);
 }
 
 export function useMiniPos(): MiniPlayerPos | null {
   return useSyncExternalStore(subscribePrefs, getMiniPos, getMiniPos);
+}
+
+export function usePendingRestoreSeq(): number {
+  return useSyncExternalStore(subscribeRestore, () => pendingRestoreSeq, () => 0);
 }

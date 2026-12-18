@@ -22,6 +22,7 @@ export type DownloadTaskSnapshot = {
   mergeEpisodes: boolean;
   totalEpisodes: number;
   completedEpisodes: number;
+  episodeRangeLabel?: string | null;
   currentEpisodeEp?: number | null;
   currentEpisodeTitle?: string | null;
   downloadedBytes: number;
@@ -173,6 +174,7 @@ export async function startDownloadTask(params: {
   episodes: DownloadEpisodeInput[];
   preferHevc: boolean;
   preferQuality?: string;
+  episodeRangeLabel?: string;
 }): Promise<string | null> {
   if (!hasTauriRuntime()) {
     showToast(tr("ext.downloadDesktopOnly"));

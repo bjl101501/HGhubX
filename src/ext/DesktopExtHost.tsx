@@ -1,13 +1,19 @@
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { isMobile } from "../shared/api/api";
 import {
   useAccount, useNavigation, useSourceState, type Page,
 } from "../shared/model/store";
-import { disposeDownloadBridge, ensureDownloadBridgeReady, useDownloadModalState } from "./downloadStore";
+import {
+  disposeDownloadBridge, ensureDownloadBridgeReady, openDownloadPicker,
+  useDownloadModalState, type DownloadPickerContext,
+} from "./downloadStore";
 import { DownloadModal } from "./DownloadModal";
 import { MiniPlayerOverlay } from "./MiniPlayerOverlay";
 import {
-  canAutoPromoteLiveToMini, closeMiniPlayer, getAutoMiniEnabled, getMiniSession, startMiniFromLive,
+  canAutoPromoteLiveToMini, clearMiniSessionFromExternal, closeMiniPlayerAsync,
+  getAutoMiniEnabled, getMiniSession, isNativeExtPlayerSupported, queuePendingRestore,
+  startMiniFromLive, type ExtPlayerLiveState,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import "./desktopExt.css";
@@ -27,17 +33,28 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
+type HistoryEventPayload = {
+  videoId: number;
+  ep: number;
+  timeSec: number;
+  duration: number;
+};
+
 export function DesktopExtHost() {
-  const { tab, stack } = useNavigation();
+  const { tab, stack, setTab, push, pop } = useNavigation();
   const { activeSource, lineEpoch } = useSourceState();
-  const { accountScope } = useAccount();
+  const { accountScope, addHistory } = useAccount();
   const infoVisible = useVideoInfoVisible();
   const downloadModal = useDownloadModalState();
 
+  const nativeWindowMode = isNativeExtPlayerSupported();
   const sourceId = activeSource?.id ?? "";
   const inPlayback = isPlaybackRoute(tab, stack);
   const prevRouteRef = useRef({ tab, stackLen: stack.length, inPlayback });
   const prevScopeRef = useRef({ sourceId, accountScope, lineEpoch });
+
+  const hostRef = useRef({ stack, setTab, push, pop, addHistory });
+  hostRef.current = { stack, setTab, push, pop, addHistory };
 
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
@@ -46,6 +63,88 @@ export function DesktopExtHost() {
       disposeDownloadBridge();
     };
   }, []);
+
+  useEffect(() => {
+    if (!nativeWindowMode) return undefined;
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+
+    const bind = <T,>(event: string, handler: (payload: T) => void) => {
+      void listen<T>(event, (ev) => {
+        if (!disposed && ev.payload !== undefined) handler(ev.payload);
+      })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    bind<ExtPlayerLiveState>("hg:ext-player-handback", (state) => {
+      const { stack: curStack, setTab: goTab, push: pushPage, pop: popPage, addHistory: saveHist } = hostRef.current;
+      if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
+        saveHist(state.videoId, state.ep, state.timeSec, state.duration);
+      }
+      clearMiniSessionFromExternal();
+      queuePendingRestore({
+        videoId: state.videoId,
+        ep: state.ep,
+        timeSec: state.timeSec,
+        autoplay: !state.paused,
+      });
+
+      if (state.kind === "post") {
+        pushPage({ kind: "post", id: state.videoId });
+        return;
+      }
+      if (state.originKind === "home") {
+        goTab("home");
+        return;
+      }
+      const targetIdx = Math.max(0, state.originStackLen - 1);
+      if (
+        state.originStackLen > 0
+        && curStack.length >= state.originStackLen
+        && curStack[targetIdx]?.kind === "feed"
+      ) {
+        const toPop = curStack.length - state.originStackLen;
+        for (let i = 0; i < toPop; i += 1) {
+          popPage();
+        }
+        return;
+      }
+      pushPage({
+        kind: "feed",
+        videoIds: [state.videoId],
+        index: 0,
+        title: state.title,
+        startEp: state.ep,
+        startTime: state.timeSec,
+      });
+    });
+
+    bind<ExtPlayerLiveState>("hg:ext-player-closed", (state) => {
+      if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
+        hostRef.current.addHistory(state.videoId, state.ep, state.timeSec, state.duration);
+      }
+      clearMiniSessionFromExternal();
+    });
+
+    bind<HistoryEventPayload>("hg:ext-player-history", (p) => {
+      if (p.videoId > 0 && p.duration > 0) {
+        hostRef.current.addHistory(p.videoId, p.ep, p.timeSec, p.duration);
+      }
+    });
+
+    bind<DownloadPickerContext>("hg:ext-player-open-download", (ctx) => {
+      openDownloadPicker(ctx);
+    });
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [nativeWindowMode]);
 
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
@@ -79,7 +178,14 @@ export function DesktopExtHost() {
     ) {
       prevScopeRef.current = { sourceId, accountScope, lineEpoch };
       if (getMiniSession()) {
-        closeMiniPlayer({ handBackToLive: false });
+        void closeMiniPlayerAsync({
+          handBackToLive: false,
+          onSaveHistory: (s) => {
+            if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
+              hostRef.current.addHistory(s.videoId, s.ep, s.timeSec, s.duration);
+            }
+          },
+        });
       }
     }
   }, [sourceId, accountScope, lineEpoch]);
@@ -98,16 +204,21 @@ export function DesktopExtHost() {
 
     const activeMini = getMiniSession();
     if (inPlayback && activeMini) {
+      const saveLive = (s: ExtPlayerLiveState) => {
+        if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
+          hostRef.current.addHistory(s.videoId, s.ep, s.timeSec, s.duration);
+        }
+      };
       if (
         activeMini.enteredMode === "auto"
         && tab === activeMini.originTab
         && stack.length === activeMini.originStackLen
       ) {
-        closeMiniPlayer({ handBackToLive: true });
+        void closeMiniPlayerAsync({ handBackToLive: true, onSaveHistory: saveLive });
       } else if (stack.length > 0) {
         const top = stack[stack.length - 1];
         if (top?.kind === "feed" || top?.kind === "post") {
-          closeMiniPlayer({ handBackToLive: false });
+          void closeMiniPlayerAsync({ handBackToLive: false, onSaveHistory: saveLive });
         }
       }
     }
@@ -117,7 +228,7 @@ export function DesktopExtHost() {
 
   return (
     <>
-      <MiniPlayerOverlay />
+      {!nativeWindowMode && <MiniPlayerOverlay />}
       <DownloadModal />
     </>
   );

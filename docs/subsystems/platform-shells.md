@@ -336,7 +336,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
      - **Android TV 端**：底部胶囊收敛于首启使用协议页与无源引导页（`needsSource` `SourceGate`），已启用视频源进入内容页后不再浮盖首页/浏览/搜索/片库（常规语言切换在「设置 → 通用与安全」完成）；展开语言列表时通过 `data-tv-modal="locale-picker"`、`aria-modal="true"` 与 `useRemoteScope` 建立独立遥控器焦点作用域，方向键在列表内移动，按返回键优先收起弹层并将焦点归还胶囊而非退出外层页面。
 
 5. **桌面端分叉扩展接入边界（Windows / macOS / Linux 对等）**：
-   - `DesktopShell` 仅通过 [`DesktopExtHost`](../../src/ext/DesktopExtHost.tsx) 挂载浮窗小窗播放器与下载队列模态层，侧栏通过 [`DesktopDownloadRailItem`](../../src/ext/DesktopPlayerExtControls.tsx) 提供「下载管理」入口；Rust 宿主仅在 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 通过 `[fork-ext]` 挂钩点绑定 [`downloads`](../../src-tauri/src/downloads/mod.rs) 生命周期与 7 个下载 command，全部实现与上游主链路解耦，详见 [桌面端分叉扩展模块](../fork-extensions.md)。
+   - `DesktopShell` 仅通过 [`DesktopExtHost`](../../src/ext/DesktopExtHost.tsx) 挂载下载队列模态层与独立播放窗事件桥，[`src/main.tsx`](../../src/main.tsx) 为 `ext-player` 独立系统窗按 `__HG_EXT_PLAYER_WINDOW__` 挂载 [`ExtPlayerWindow`](../../src/ext/ExtPlayerWindow.tsx)（非 Tauri 环境回退页内浮窗），侧栏通过 [`DesktopDownloadRailItem`](../../src/ext/DesktopPlayerExtControls.tsx) 提供「下载管理」入口；Rust 宿主仅在 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 通过 `[fork-ext]` 挂钩点绑定 [`downloads`](../../src-tauri/src/downloads/mod.rs)、[`ext_player`](../../src-tauri/src/ext_player.rs) 及对应 [独立播放窗权限声明](../../src-tauri/capabilities/ext-player.json)，全部实现与上游主链路解耦，详见 [桌面端分叉扩展模块](../fork-extensions.md)。
 
 ## 状态转换
 

@@ -132,6 +132,7 @@ export const BACKEND_I18N_KEYS = [
   N_("error.extDownloadTimeout"),
   N_("error.extDownloadTooLarge"),
   N_("error.extDownloadWriteFailed"),
+  N_("error.extPlayerUnavailable"),
   N_("error.hapticInvalidKind"),
   N_("error.hapticInvalidLevel"),
   N_("error.httpClientBuildFailed"),

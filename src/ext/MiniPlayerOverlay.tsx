@@ -14,7 +14,7 @@ import {
 import { openDownloadPicker } from "./downloadStore";
 import { IDownload, IMiniPlayer } from "./icons";
 import {
-  closeMiniPlayer, computeMiniPlayerSize, getMiniLiveTime, setMiniLiveTime,
+  closeMiniPlayerAsync, computeMiniPlayerSize, getMiniLiveTime, setMiniLiveTime,
   setMiniPos, setMiniScale, toggleAutoMiniEnabled, updateMiniSession,
   useAutoMiniEnabled, useMiniPos, useMiniScale, useMiniSession,
 } from "./miniPlayerStore";
@@ -213,14 +213,14 @@ export function MiniPlayerOverlay() {
 
   const handleClose = useCallback(() => {
     flushHistory(getMiniLiveTime(), duration);
-    closeMiniPlayer({ handBackToLive: false });
+    void closeMiniPlayerAsync({ handBackToLive: false });
   }, [duration, flushHistory]);
 
-  const handleExpand = useCallback(() => {
+  const handleExpand = useCallback(async () => {
     if (!session) return;
     const t = getMiniLiveTime();
     flushHistory(t, duration);
-    const snap = closeMiniPlayer({ handBackToLive: session.originKind === "home" });
+    const snap = await closeMiniPlayerAsync({ handBackToLive: session.originKind === "home" || session.originKind === "detail" });
     if (!snap) return;
     if (session.kind === "post") {
       push({ kind: "post", id: session.videoId });
