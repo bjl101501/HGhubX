@@ -108,6 +108,8 @@ let livePlayback: LiveFeedPlayback | null = null;
 let miniSession: MiniPlayerSession | null = null;
 let miniLiveTime = 0;
 let miniPos: MiniPlayerPos | null = null;
+let extWindowOpSeq = 0;
+let extWindowQueue: Promise<unknown> = Promise.resolve();
 
 let autoMiniEnabled = (() => {
   try {
@@ -285,6 +287,7 @@ export function setMiniLiveTime(t: number): void {
 }
 
 export function clearMiniSessionFromExternal(): void {
+  extWindowOpSeq += 1;
   if (!miniSession) return;
   miniSession = null;
   notifySession();
@@ -352,9 +355,16 @@ export function startMiniFromLive(
       windowTitle: formatExtWindowTitle(nextSession.title, nextSession.ep, nextSession.episodes.length),
       alwaysOnTop: popoutPinned,
     };
-    void invoke("ext_player_open", { payload }).catch(() => {
-      // Keep miniSession active so the fallback overlay can still render if window creation failed.
-    });
+    const mySeq = ++extWindowOpSeq;
+    extWindowQueue = extWindowQueue
+      .catch(() => {})
+      .then(() => {
+        if (extWindowOpSeq !== mySeq) return;
+        return invoke("ext_player_open", { payload });
+      })
+      .catch(() => {
+        // Keep miniSession active so the fallback overlay can still render if window creation failed.
+      });
   }
   return true;
 }
@@ -450,13 +460,19 @@ export async function closeMiniPlayerAsync(opts?: {
   if (!isNativeExtPlayerSupported()) {
     return closeMiniPlayer(opts);
   }
+  extWindowOpSeq += 1;
   miniSession = null;
   notifySession();
 
-  try {
-    const live = await invoke<ExtPlayerLiveState | null>("ext_player_close", {
+  const closePromise = extWindowQueue
+    .catch(() => {})
+    .then(() => invoke<ExtPlayerLiveState | null>("ext_player_close", {
       handback: Boolean(opts?.handBackToLive),
-    });
+    }));
+  extWindowQueue = closePromise.catch(() => {});
+
+  try {
+    const live = await closePromise;
     if (live) {
       opts?.onSaveHistory?.(live);
       if (opts?.handBackToLive) {

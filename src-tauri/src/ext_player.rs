@@ -108,6 +108,8 @@ mod imp {
 
     static RUNTIME: Lazy<Mutex<ExtPlayerRuntime>> =
         Lazy::new(|| Mutex::new(ExtPlayerRuntime::default()));
+    static WINDOW_OP_LOCK: Lazy<tokio::sync::Mutex<()>> =
+        Lazy::new(|| tokio::sync::Mutex::new(()));
 
     #[derive(Clone, Copy)]
     struct WorkArea {
@@ -411,7 +413,7 @@ mod imp {
         }
     }
 
-    pub fn open(app: AppHandle, mut payload: ExtPlayerSessionPayload) -> Result<(), String> {
+    fn open_blocking(app: AppHandle, mut payload: ExtPlayerSessionPayload) -> Result<(), String> {
         let area = main_work_area(&app);
         let (win_w, win_h, new_ratio) = compute_target_size(
             payload.width,
@@ -473,6 +475,7 @@ mod imp {
                 .inner_size(win_w, win_h)
                 .min_inner_size(360.0, 260.0)
                 .position(pos_x, pos_y)
+                .visible(true)
                 .decorations(true)
                 .resizable(true)
                 .minimizable(true)
@@ -483,7 +486,17 @@ mod imp {
                 .focused(payload.entered_mode == "manual")
                 .initialization_script("window.__HG_EXT_PLAYER_WINDOW__ = true;");
 
-        let win = builder.build().map_err(|e| e.to_string())?;
+        let win = match builder.build() {
+            Ok(w) => w,
+            Err(e) => {
+                let mut st = lock_runtime();
+                if st.active_gen == my_gen {
+                    st.session = None;
+                    st.live = None;
+                }
+                return Err(e.to_string());
+            }
+        };
 
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if let Some(wv) = app.get_webview(EXT_PLAYER_LABEL) {
@@ -491,14 +504,9 @@ mod imp {
         }
 
         let app_for_ev = app.clone();
-        let win_for_ev = win.clone();
         win.on_window_event(move |event| match event {
             WindowEvent::Moved(pos) => {
-                if pos.x > -10000
-                    && pos.y > -10000
-                    && !win_for_ev.is_minimized().unwrap_or(false)
-                    && !win_for_ev.is_maximized().unwrap_or(false)
-                {
+                if pos.x > -10000 && pos.y > -10000 {
                     let mut st = lock_runtime();
                     if st.active_gen == my_gen {
                         st.last_pos = Some(*pos);
@@ -528,12 +536,19 @@ mod imp {
         Ok(())
     }
 
-    pub fn get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
+    pub async fn open(app: AppHandle, payload: ExtPlayerSessionPayload) -> Result<(), String> {
+        let _op = WINDOW_OP_LOCK.lock().await;
+        tokio::task::spawn_blocking(move || open_blocking(app, payload))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    pub async fn get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
         let st = lock_runtime();
         Ok(st.session.clone())
     }
 
-    pub fn sync_state(app: AppHandle, state: ExtPlayerStateSync) -> Result<(), String> {
+    pub async fn sync_state(app: AppHandle, state: ExtPlayerStateSync) -> Result<(), String> {
         let new_title = state
             .window_title
             .as_deref()
@@ -569,17 +584,21 @@ mod imp {
             }
         };
         if let Some(next_title) = title_changed {
-            if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
-                let _ = win.set_title(&next_title);
-            }
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
+                    let _ = win.set_title(&next_title);
+                }
+            })
+            .await;
         }
         Ok(())
     }
 
-    pub fn handback(
+    pub async fn handback(
         app: AppHandle,
         state: ExtPlayerStateSync,
     ) -> Result<ExtPlayerLiveState, String> {
+        let _op = WINDOW_OP_LOCK.lock().await;
         let handback_state = {
             let mut st = lock_runtime();
             let merged = merge_sync_state(&state, st.session.as_ref(), st.live.as_ref());
@@ -588,36 +607,41 @@ mod imp {
             st.live = None;
             merged
         };
-        if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
-            let _ = win.close();
-        }
-        focus_main(&app);
         let _ = app.emit("hg:ext-player-handback", &handback_state);
+        let app_for_win = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            focus_main(&app_for_win);
+            if let Some(win) = app_for_win.get_webview_window(EXT_PLAYER_LABEL) {
+                let _ = win.destroy();
+            }
+        })
+        .await;
         Ok(handback_state)
     }
 
-    pub fn close(app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
+    pub async fn close(app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
+        let _op = WINDOW_OP_LOCK.lock().await;
         let live_state = {
             let mut st = lock_runtime();
             st.suppressed_destroy_gen = st.active_gen;
             st.session = None;
             st.live.take()
         };
-        if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
-            let _ = win.close();
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
+                let _ = win.destroy();
+            }
+        })
+        .await;
         Ok(live_state)
     }
 
-    pub fn resize_for_video(app: AppHandle, width: u32, height: u32) -> Result<(), String> {
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
+    fn resize_for_video_blocking(app: &AppHandle, width: u32, height: u32) {
         let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) else {
-            return Ok(());
+            return;
         };
         if win.is_maximized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
-            return Ok(());
+            return;
         }
         let new_ratio = compute_ratio(width, height, width >= height);
         let (should_resize, stage_w, stage_h) = {
@@ -626,7 +650,7 @@ mod imp {
                 .last_ratio
                 .is_none_or(|prev| (prev - new_ratio).abs() > 0.08);
             if !changed {
-                return Ok(());
+                return;
             }
             st.last_ratio = Some(new_ratio);
             if let Some(ref mut s) = st.session {
@@ -639,43 +663,54 @@ mod imp {
             (true, sw, sh)
         };
         if !should_resize {
-            return Ok(());
+            return;
         }
         let area = win
             .current_monitor()
             .ok()
             .flatten()
             .and_then(|m| work_area_from_monitor(&m))
-            .unwrap_or_else(|| main_work_area(&app));
+            .unwrap_or_else(|| main_work_area(app));
         let (target_w, target_h, _) =
             compute_target_size(width, height, width >= height, stage_w, stage_h, area);
         let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+    }
+
+    pub async fn resize_for_video(app: AppHandle, width: u32, height: u32) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let _op = WINDOW_OP_LOCK.lock().await;
+        let _ = tokio::task::spawn_blocking(move || {
+            resize_for_video_blocking(&app, width, height);
+        })
+        .await;
         Ok(())
     }
 
-    pub fn open_download(app: AppHandle, payload: Value) -> Result<(), String> {
-        focus_main(&app);
+    pub async fn open_download(app: AppHandle, payload: Value) -> Result<(), String> {
         let _ = app.emit("hg:ext-player-open-download", &payload);
+        let _ = tokio::task::spawn_blocking(move || {
+            focus_main(&app);
+        })
+        .await;
         Ok(())
     }
 
-    pub fn report_history(app: AppHandle, payload: Value) -> Result<(), String> {
+    pub async fn report_history(app: AppHandle, payload: Value) -> Result<(), String> {
         let _ = app.emit("hg:ext-player-history", &payload);
         Ok(())
     }
 
     pub fn close_if_open(app: &AppHandle) {
-        let has_win = {
+        {
             let mut st = lock_runtime();
             st.suppressed_destroy_gen = st.active_gen;
             st.session = None;
             st.live = None;
-            app.get_webview_window(EXT_PLAYER_LABEL).is_some()
-        };
-        if has_win {
-            if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
-                let _ = win.close();
-            }
+        }
+        if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
+            let _ = win.destroy();
         }
     }
 }
@@ -686,38 +721,38 @@ mod imp {
     use serde_json::Value;
     use tauri::AppHandle;
 
-    pub fn open(_app: AppHandle, _payload: ExtPlayerSessionPayload) -> Result<(), String> {
+    pub async fn open(_app: AppHandle, _payload: ExtPlayerSessionPayload) -> Result<(), String> {
         Err(crate::i18n_err::key("error.extPlayerUnavailable"))
     }
 
-    pub fn get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
+    pub async fn get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
         Ok(None)
     }
 
-    pub fn sync_state(_app: AppHandle, _state: ExtPlayerStateSync) -> Result<(), String> {
+    pub async fn sync_state(_app: AppHandle, _state: ExtPlayerStateSync) -> Result<(), String> {
         Ok(())
     }
 
-    pub fn handback(
+    pub async fn handback(
         _app: AppHandle,
         _state: ExtPlayerStateSync,
     ) -> Result<ExtPlayerLiveState, String> {
         Err(crate::i18n_err::key("error.extPlayerUnavailable"))
     }
 
-    pub fn close(_app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
+    pub async fn close(_app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
         Ok(None)
     }
 
-    pub fn resize_for_video(_app: AppHandle, _width: u32, _height: u32) -> Result<(), String> {
+    pub async fn resize_for_video(_app: AppHandle, _width: u32, _height: u32) -> Result<(), String> {
         Ok(())
     }
 
-    pub fn open_download(_app: AppHandle, _payload: Value) -> Result<(), String> {
+    pub async fn open_download(_app: AppHandle, _payload: Value) -> Result<(), String> {
         Ok(())
     }
 
-    pub fn report_history(_app: AppHandle, _payload: Value) -> Result<(), String> {
+    pub async fn report_history(_app: AppHandle, _payload: Value) -> Result<(), String> {
         Ok(())
     }
 
@@ -729,48 +764,58 @@ pub fn close_if_open(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn ext_player_open(app: AppHandle, payload: ExtPlayerSessionPayload) -> Result<(), String> {
-    imp::open(app, payload)
+pub async fn ext_player_open(
+    app: AppHandle,
+    payload: ExtPlayerSessionPayload,
+) -> Result<(), String> {
+    imp::open(app, payload).await
 }
 
 #[tauri::command]
-pub fn ext_player_get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
-    imp::get_session()
+pub async fn ext_player_get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
+    imp::get_session().await
 }
 
 #[tauri::command]
-pub fn ext_player_sync_state(app: AppHandle, state: ExtPlayerStateSync) -> Result<(), String> {
-    imp::sync_state(app, state)
+pub async fn ext_player_sync_state(
+    app: AppHandle,
+    state: ExtPlayerStateSync,
+) -> Result<(), String> {
+    imp::sync_state(app, state).await
 }
 
 #[tauri::command]
-pub fn ext_player_handback(
+pub async fn ext_player_handback(
     app: AppHandle,
     state: ExtPlayerStateSync,
 ) -> Result<ExtPlayerLiveState, String> {
-    imp::handback(app, state)
+    imp::handback(app, state).await
 }
 
 #[tauri::command]
-pub fn ext_player_close(
+pub async fn ext_player_close(
     app: AppHandle,
     handback: bool,
 ) -> Result<Option<ExtPlayerLiveState>, String> {
     let _ = handback;
-    imp::close(app)
+    imp::close(app).await
 }
 
 #[tauri::command]
-pub fn ext_player_resize_for_video(app: AppHandle, width: u32, height: u32) -> Result<(), String> {
-    imp::resize_for_video(app, width, height)
+pub async fn ext_player_resize_for_video(
+    app: AppHandle,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    imp::resize_for_video(app, width, height).await
 }
 
 #[tauri::command]
-pub fn ext_player_open_download(app: AppHandle, payload: Value) -> Result<(), String> {
-    imp::open_download(app, payload)
+pub async fn ext_player_open_download(app: AppHandle, payload: Value) -> Result<(), String> {
+    imp::open_download(app, payload).await
 }
 
 #[tauri::command]
-pub fn ext_player_report_history(app: AppHandle, payload: Value) -> Result<(), String> {
-    imp::report_history(app, payload)
+pub async fn ext_player_report_history(app: AppHandle, payload: Value) -> Result<(), String> {
+    imp::report_history(app, payload).await
 }

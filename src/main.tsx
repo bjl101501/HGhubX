@@ -16,7 +16,7 @@ void initLocale();
 initSystemTheme();
 initDynamicColor();
 
-const isExtPlayerWindow = typeof window !== "undefined" && Boolean((window as { __HG_EXT_PLAYER_WINDOW__?: boolean }).__HG_EXT_PLAYER_WINDOW__); // [fork-ext]
+const isExtPlayerWindow = typeof window !== "undefined" && (Boolean((window as { __HG_EXT_PLAYER_WINDOW__?: boolean }).__HG_EXT_PLAYER_WINDOW__) || (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "ext-player"); // [fork-ext]
 const ExtPlayerWindow = lazy(() => import("./ext/ExtPlayerWindow")); // [fork-ext]
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);

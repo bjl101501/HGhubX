@@ -15,7 +15,7 @@
 
 ### 后端（`src-tauri/src/downloads/`、`src-tauri/src/ext_player.rs` 与 `src-tauri/capabilities/ext-player.json`）
 
-- [`src-tauri/src/ext_player.rs`](../src-tauri/src/ext_player.rs) 与 [`src-tauri/capabilities/ext-player.json`](../src-tauri/capabilities/ext-player.json)：独立顶层播放窗生命周期、非缩小尺寸计算、主窗外停靠定位、多显示器坐标校验、跨窗播放状态实时同步及无痛归还主窗（非桌面平台编译为空操作桩）。
+- [`src-tauri/src/ext_player.rs`](../src-tauri/src/ext_player.rs) 与 [`src-tauri/capabilities/ext-player.json`](../src-tauri/capabilities/ext-player.json)：独立顶层播放窗生命周期、非缩小尺寸计算、主窗外停靠定位、多显示器坐标校验、跨窗播放状态实时同步及无痛归还主窗（全命令 `async` 化配合 `WINDOW_OP_LOCK` 串行与 `spawn_blocking` 异步执行，避免 Windows WebView2 主线程重入死锁；非桌面平台编译为空操作桩）。
 - [`src-tauri/src/downloads/mod.rs`](../src-tauri/src/downloads/mod.rs)：单队列任务调度、分集播放地址懒解析、集数范围文件命名（如 `标题 第1-10集`、`标题 第1-3,5集`）、目录与历史持久化，以及 7 个 Tauri command（`download_start`、`download_cancel`、`download_list`、`download_remove`、`download_reveal`、`download_settings_get`、`download_settings_set`）。
 - [`src-tauri/src/downloads/stream.rs`](../src-tauri/src/downloads/stream.rs)：遵循严格网络策略与安全校验的 HTTP 下载器（含重定向校验、Referer/无 Referer 回退、公共 DNS 回退、断点 Range 续传、字节流解密管线与本地 MP4 CENC 解密）。
 - [`src-tauri/src/downloads/hls.rs`](../src-tauri/src/downloads/hls.rs)：HLS 主列表与音轨解析、并发分片拉取、RFC 8216 AES-128 解密、`#EXT-X-MAP` 初始化段处理与按序流式落盘。
@@ -25,7 +25,7 @@
 
 以下 8 个宿主文件仅包含极少挂钩代码（且未改动 `Feed.tsx` 等行数预算紧张的核心文件）：
 
-1. [`src/main.tsx`](../src/main.tsx)：检测 `window.__HG_EXT_PLAYER_WINDOW__` 并以轻量根节点挂载 `<ExtPlayerWindow />`。
+1. [`src/main.tsx`](../src/main.tsx)：检测 `window.__HG_EXT_PLAYER_WINDOW__`（及 Tauri `currentWindow.label === "ext-player"` 兜底）并以轻量根节点挂载 `<ExtPlayerWindow />`。
 2. [`src/app/App.tsx`](../src/app/App.tsx)：在 `DesktopShell` 中懒挂载 `<DesktopExtHost />`。
 3. [`src/app/shell/DesktopChrome.tsx`](../src/app/shell/DesktopChrome.tsx)：在桌面侧栏加入 `<DesktopDownloadRailItem />`。
 4. [`src/features/playback/PlayerControls.tsx`](../src/features/playback/PlayerControls.tsx)：新增可选 prop `extraControls?: ReactNode`。
