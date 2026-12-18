@@ -57,6 +57,7 @@ export type LiveFeedPlayback = {
   volume: number;
   originKind: "home" | "detail";
   lineEpoch: number;
+  feedVideoIds?: number[];
   getCurrentTime: () => number;
   getDuration: () => number;
   isPlaying: () => boolean;
@@ -107,6 +108,7 @@ export type MiniPlayerSession = {
   originStackLen: number;
   originKind: "home" | "detail";
   lineEpoch: number;
+  feedVideoIds?: number[];
 };
 
 export type ExtPlayerSessionPayload = MiniPlayerSession & {
@@ -338,6 +340,44 @@ export function setMiniLiveTime(t: number): void {
   }
 }
 
+let homeFeedDeck: number[] = [];
+let homeFeedLoadMore: (() => void) | null = null;
+const homeDeckListeners = new Set<(ids: number[]) => void>();
+
+export function registerHomeFeedDeck(ids: number[], onNeedMore: () => void): () => void {
+  const next = Array.isArray(ids) ? ids.filter((id) => Number.isFinite(id) && id > 0) : [];
+  const changed = next.length !== homeFeedDeck.length || next.some((id, i) => id !== homeFeedDeck[i]);
+  homeFeedDeck = next;
+  homeFeedLoadMore = onNeedMore;
+  if (changed) {
+    for (const fn of homeDeckListeners) fn(homeFeedDeck);
+  }
+  return () => {
+    if (homeFeedLoadMore === onNeedMore) {
+      homeFeedLoadMore = null;
+    }
+  };
+}
+
+export function getHomeFeedDeck(): number[] {
+  return homeFeedDeck;
+}
+
+export function requestMoreHomeFeed(): void {
+  homeFeedLoadMore?.();
+}
+
+export function subscribeHomeFeedDeck(fn: (ids: number[]) => void): () => void {
+  homeDeckListeners.add(fn);
+  return () => {
+    homeDeckListeners.delete(fn);
+  };
+}
+
+export function setPoppedOriginPage(page: Page | null): void {
+  poppedOriginPage = page;
+}
+
 export function consumePoppedOriginPage(): Page | null {
   const page = poppedOriginPage;
   poppedOriginPage = null;
@@ -376,6 +416,14 @@ export function startMiniFromLive(
   recentlyUnmounted = null;
   poppedOriginPage = originPage ?? null;
   miniLiveTime = curTime;
+
+  const resolvedDeck = src.feedVideoIds && src.feedVideoIds.length > 0
+    ? src.feedVideoIds
+    : originPage?.kind === "feed" && originPage.videoIds.length > 0
+      ? originPage.videoIds
+      : src.originKind === "home" && homeFeedDeck.length > 0
+        ? homeFeedDeck
+        : [src.videoId];
 
   const nextSession: MiniPlayerSession = {
     videoId: src.videoId,
@@ -421,6 +469,7 @@ export function startMiniFromLive(
     originStackLen,
     originKind: src.originKind,
     lineEpoch: src.lineEpoch,
+    feedVideoIds: resolvedDeck,
   };
 
   miniSession = nextSession;

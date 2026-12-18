@@ -1,5 +1,5 @@
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { isMobile } from "../shared/api/api";
 import {
   useAccount, useNavigation, usePlaybackAudio, usePreferences, useSourceState, type Page,
@@ -12,8 +12,9 @@ import { DownloadModal } from "./DownloadModal";
 import { MiniPlayerOverlay } from "./MiniPlayerOverlay";
 import {
   canAutoPromoteLiveToMini, clearMiniSessionFromExternal, closeMiniPlayerAsync,
-  consumePoppedOriginPage, getAutoMiniEnabled, getMiniSession, isNativeExtPlayerSupported,
-  queuePendingRestore, startMiniFromLive, type ExtPlayerLiveState,
+  consumePoppedOriginPage, getAutoMiniEnabled, getHomeFeedDeck, getLivePlayback, getMiniSession,
+  isNativeExtPlayerSupported, queuePendingRestore, requestMoreHomeFeed, setPoppedOriginPage,
+  startMiniFromLive, subscribeHomeFeedDeck, updateMiniSession, type ExtPlayerLiveState,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import "./desktopExt.css";
@@ -54,6 +55,14 @@ type PrefEventPayload = {
   preferHevc?: boolean;
 };
 
+type VideoChangedEventPayload = {
+  videoId: number;
+  ep: number;
+  title?: string;
+  originKind?: "home" | "detail";
+  feedVideoIds?: number[];
+};
+
 export function DesktopExtHost() {
   const { tab, stack, setTab, push, pop } = useNavigation();
   const { activeSource, lineEpoch } = useSourceState();
@@ -70,6 +79,8 @@ export function DesktopExtHost() {
   const prevRouteRef = useRef({ tab, stackLen: stack.length, stackKeys, inPlayback });
   const prevScopeRef = useRef({ sourceId, accountScope, lineEpoch });
   const selfLineSwitchUntilRef = useRef(0);
+  const handbackNavigatingRef = useRef(false);
+  const redirectPoppingRef = useRef(false);
 
   const hostRef = useRef({
     stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
@@ -118,6 +129,7 @@ export function DesktopExtHost() {
       }
       syncMuted(Boolean(state.muted));
       const originPage = consumePoppedOriginPage();
+      const homeLive = getLivePlayback();
       clearMiniSessionFromExternal();
       queuePendingRestore({
         videoId: state.videoId,
@@ -126,12 +138,30 @@ export function DesktopExtHost() {
         autoplay: !state.paused,
       });
 
+      handbackNavigatingRef.current = true;
+      queueMicrotask(() => {
+        handbackNavigatingRef.current = false;
+      });
+
       if (state.kind === "post") {
         pushPage({ kind: "post", id: state.videoId });
         return;
       }
       if (state.originKind === "home") {
-        goTab("home");
+        if (homeLive?.originKind === "home" && homeLive.videoId === state.videoId) {
+          goTab("home");
+          return;
+        }
+        const deck = getHomeFeedDeck();
+        const foundIdx = deck.indexOf(state.videoId);
+        pushPage({
+          kind: "feed",
+          videoIds: foundIdx >= 0 ? deck : [state.videoId],
+          index: foundIdx >= 0 ? foundIdx : 0,
+          title: state.title,
+          startEp: state.ep,
+          startTime: state.timeSec,
+        });
         return;
       }
       const targetIdx = Math.max(0, state.originStackLen - 1);
@@ -240,10 +270,27 @@ export function DesktopExtHost() {
     bind<PrefEventPayload>("hg:ext-player-pref", (pref) => {
       if (typeof pref.swipeEp === "boolean") {
         hostRef.current.setSwipeEp(pref.swipeEp);
+        updateMiniSession({ swipeEp: pref.swipeEp });
       }
       if (typeof pref.preferHevc === "boolean") {
         hostRef.current.setPreferHevc(pref.preferHevc);
+        updateMiniSession({ preferHevc: pref.preferHevc });
       }
+    });
+
+    bind<Record<string, unknown>>("hg:ext-player-need-more", () => {
+      requestMoreHomeFeed();
+    });
+
+    bind<VideoChangedEventPayload>("hg:ext-player-video-changed", (ev) => {
+      if (!ev || ev.videoId <= 0) return;
+      updateMiniSession({
+        videoId: ev.videoId,
+        ep: ev.ep > 0 ? ev.ep : 1,
+        ...(typeof ev.title === "string" && ev.title.trim() ? { title: ev.title } : undefined),
+        ...(ev.originKind ? { originKind: ev.originKind } : undefined),
+        ...(Array.isArray(ev.feedVideoIds) && ev.feedVideoIds.length > 0 ? { feedVideoIds: ev.feedVideoIds } : undefined),
+      });
     });
 
     bind<{ url?: string }>("hg:ext-player-line-switched", () => {
@@ -251,8 +298,17 @@ export function DesktopExtHost() {
       window.dispatchEvent(new Event("hg:line-changed"));
     });
 
+    const unsubDeck = subscribeHomeFeedDeck((ids) => {
+      if (disposed || ids.length === 0) return;
+      const cur = getMiniSession();
+      if (!cur || cur.originKind !== "home") return;
+      updateMiniSession({ feedVideoIds: ids });
+      void emit("hg:ext-player-deck", { originKind: "home", videoIds: ids }).catch(() => {});
+    });
+
     return () => {
       disposed = true;
+      unsubDeck();
       for (const fn of unlisteners) fn();
     };
   }, [nativeWindowMode]);
@@ -302,11 +358,16 @@ export function DesktopExtHost() {
     }
   }, [sourceId, accountScope, lineEpoch]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const prev = prevRouteRef.current;
     const nextStackKeys = stack.map((p) => p.key);
     prevRouteRef.current = { tab, stackLen: stack.length, stackKeys: nextStackKeys, inPlayback };
+
+    if (redirectPoppingRef.current) {
+      redirectPoppingRef.current = false;
+      return;
+    }
 
     if (prev.inPlayback && !inPlayback) {
       // Pressing Back / popping a stacked playback page exits playback explicitly:
@@ -329,21 +390,77 @@ export function DesktopExtHost() {
         if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
           hostRef.current.addHistory(s.videoId, s.ep, s.timeSec, s.duration);
         }
+        // Call setVolume BEFORE setMuted because store.setVolume(v > 0) clears muted to false.
+        if (Number.isFinite(s.volume) && s.volume >= 0 && s.volume <= 1) {
+          hostRef.current.setVolume(s.volume);
+        }
+        hostRef.current.setMuted(Boolean(s.muted));
       };
       if (
         activeMini.enteredMode === "auto"
         && tab === activeMini.originTab
         && stack.length === activeMini.originStackLen
       ) {
-        void closeMiniPlayerAsync({ handBackToLive: true, onSaveHistory: saveLive });
-      } else if (stack.length > 0) {
+        const homeLive = getLivePlayback();
+        void closeMiniPlayerAsync({ handBackToLive: true, onSaveHistory: saveLive }).then((res) => {
+          if (
+            res
+            && activeMini.originKind === "home"
+            && homeLive?.originKind === "home"
+            && res.videoId !== homeLive.videoId
+          ) {
+            const deck = getHomeFeedDeck();
+            const foundIdx = deck.indexOf(res.videoId);
+            hostRef.current.push({
+              kind: "feed",
+              videoIds: foundIdx >= 0 ? deck : [res.videoId],
+              index: foundIdx >= 0 ? foundIdx : 0,
+              title: activeMini.title || "",
+              startEp: res.ep,
+              startTime: res.timeSec,
+            });
+          }
+        });
+        return;
+      }
+
+      if (stack.length > prev.stackLen && !handbackNavigatingRef.current) {
         const top = stack[stack.length - 1];
-        if (top?.kind === "feed" || top?.kind === "post") {
-          void closeMiniPlayerAsync({ handBackToLive: false, onSaveHistory: saveLive });
+        if (top?.kind === "feed" && (top.feedKind ?? "video") === "video" && top.videoIds.length > 0) {
+          if (nativeWindowMode) {
+            const idx = Math.max(0, Math.min(top.videoIds.length - 1, top.index ?? 0));
+            const targetVideoId = top.videoIds[idx] ?? 0;
+            if (targetVideoId > 0) {
+              redirectPoppingRef.current = true;
+              setPoppedOriginPage(top);
+              updateMiniSession({
+                videoId: targetVideoId,
+                ep: top.startEp ?? 1,
+                title: top.title || activeMini.title,
+                originKind: "detail",
+                enteredMode: "manual",
+                originTab: tab,
+                originStackLen: stack.length,
+                feedVideoIds: top.videoIds,
+              });
+              pop();
+              void emit("hg:ext-player-load-video", {
+                videoId: targetVideoId,
+                ep: top.startEp ?? 1,
+                startTime: top.startTime ?? 0,
+                title: top.title || "",
+                feedVideoIds: top.videoIds,
+                originKind: "detail",
+              }).catch(() => {});
+              return;
+            }
+          } else {
+            void closeMiniPlayerAsync({ handBackToLive: false, onSaveHistory: saveLive });
+          }
         }
       }
     }
-  }, [tab, stack, inPlayback]);
+  }, [tab, stack, inPlayback, nativeWindowMode, pop]);
 
   if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return null;
 

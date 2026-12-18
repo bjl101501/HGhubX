@@ -79,6 +79,8 @@ pub struct ExtPlayerSessionPayload {
     pub always_on_top: bool,
     #[serde(default)]
     pub open_seq: u64,
+    #[serde(default)]
+    pub feed_video_ids: Vec<i64>,
 }
 
 fn default_true() -> bool {
@@ -116,6 +118,12 @@ pub struct ExtPlayerStateSync {
     pub muted: bool,
     pub volume: f64,
     pub window_title: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub origin_kind: Option<String>,
+    #[serde(default)]
+    pub reveal: bool,
 }
 
 #[cfg(all(desktop, not(target_env = "ohos")))]
@@ -921,14 +929,25 @@ mod imp {
         session: Option<&ExtPlayerSessionPayload>,
         live: Option<&ExtPlayerLiveState>,
     ) -> ExtPlayerLiveState {
+        let synced_title = sync
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let synced_origin_kind = sync
+            .origin_kind
+            .as_deref()
+            .filter(|s| *s == "home" || *s == "detail")
+            .map(str::to_string);
         ExtPlayerLiveState {
             video_id: sync.video_id,
             kind: live
                 .map(|l| l.kind.clone())
                 .or_else(|| session.map(|s| s.kind.clone()))
                 .unwrap_or_else(|| "video".to_string()),
-            title: live
-                .map(|l| l.title.clone())
+            title: synced_title
+                .or_else(|| live.map(|l| l.title.clone()))
                 .or_else(|| session.map(|s| s.title.clone()))
                 .unwrap_or_default(),
             ep: sync.ep,
@@ -962,8 +981,8 @@ mod imp {
                 .map(|l| l.origin_stack_len)
                 .or_else(|| session.map(|s| s.origin_stack_len))
                 .unwrap_or(0),
-            origin_kind: live
-                .map(|l| l.origin_kind.clone())
+            origin_kind: synced_origin_kind
+                .or_else(|| live.map(|l| l.origin_kind.clone()))
                 .or_else(|| session.map(|s| s.origin_kind.clone()))
                 .unwrap_or_else(|| "home".to_string()),
             entered_mode: live
@@ -1204,6 +1223,7 @@ mod imp {
     }
 
     pub async fn sync_state(app: AppHandle, state: ExtPlayerStateSync) -> Result<(), String> {
+        let should_reveal = state.reveal;
         let new_title = state
             .window_title
             .as_deref()
@@ -1214,6 +1234,9 @@ mod imp {
             let mut st = lock_runtime();
             let merged = merge_sync_state(&state, st.session.as_ref(), st.live.as_ref());
             if let Some(ref mut s) = st.session {
+                s.video_id = merged.video_id;
+                s.title = merged.title.clone();
+                s.origin_kind = merged.origin_kind.clone();
                 s.ep = merged.ep;
                 s.start_time = merged.time_sec;
                 s.duration = merged.duration;
@@ -1238,10 +1261,18 @@ mod imp {
                 None
             }
         };
-        if let Some(next_title) = title_changed {
+        if title_changed.is_some() || should_reveal {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
-                    let _ = win.set_title(&next_title);
+                    if let Some(next_title) = title_changed {
+                        let _ = win.set_title(&next_title);
+                    }
+                    if should_reveal {
+                        if win.is_minimized().unwrap_or(false) {
+                            let _ = win.unminimize();
+                        }
+                        let _ = win.show();
+                    }
                 }
             })
             .await;

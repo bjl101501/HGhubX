@@ -7,7 +7,7 @@ import {
 } from "react";
 import ResizeHandles from "../app/shell/ResizeHandles";
 import { api, fmt, platform } from "../shared/api/api";
-import type { PlayInfo, PlayQuality } from "../shared/api/types";
+import type { Detail, PlayInfo, PlayQuality } from "../shared/api/types";
 import { tr, useLocale } from "../shared/i18n";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
 import {
@@ -59,6 +59,20 @@ type InteractSyncPayload = {
   collected: boolean;
   isQuery?: boolean;
   error?: string;
+};
+
+type LoadVideoEventPayload = {
+  videoId: number;
+  ep?: number;
+  startTime?: number;
+  title?: string;
+  feedVideoIds?: number[];
+  originKind?: "home" | "detail";
+};
+
+type DeckSyncPayload = {
+  originKind: "home" | "detail";
+  videoIds: number[];
 };
 
 type ExtractedStreams = {
@@ -162,6 +176,7 @@ export default function ExtPlayerWindow() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [feedVideoIds, setFeedVideoIds] = useState<number[]>([]);
   const [uiScale, setUiScale] = useState<number>(() =>
     typeof window !== "undefined" ? computeExtUiScale(window.innerWidth, window.innerHeight) : 1,
   );
@@ -174,11 +189,19 @@ export default function ExtPlayerWindow() {
   const suppressClickUntilRef = useRef(0);
   const wheelStateRef = useRef({ acc: 0, lastAt: 0, lockedUntil: 0, lockDir: 0 });
   const epReqSeqRef = useRef(0);
+  const videoReqSeqRef = useRef(0);
   const playCacheRef = useRef(new Map<string, ExtractedStreams>());
+  const detailCacheRef = useRef(new Map<string, Detail>());
   const lastNonZeroVolRef = useRef(0.7);
+  const selfPrefWriteUntilRef = useRef(0);
+  const lastNeedMoreMsRef = useRef(0);
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const feedVideoIdsRef = useRef(feedVideoIds);
+  feedVideoIdsRef.current = feedVideoIds;
+  const fullscreenRef = useRef(fullscreen);
+  fullscreenRef.current = fullscreen;
   const liveTimeRef = useRef(0);
   const durationRef = useRef(duration);
   durationRef.current = duration;
@@ -254,8 +277,11 @@ export default function ExtPlayerWindow() {
       if (ev.key === STORAGE_KEYS.app) {
         const next = readPopoutPrefs();
         setPrefs(next);
-        setSwipeEp(next.swipeEp);
-        setPreferHevc(next.preferHevc);
+        if (Date.now() >= selfPrefWriteUntilRef.current) {
+          swipeEpRef.current = next.swipeEp;
+          setSwipeEp(next.swipeEp);
+          setPreferHevc(next.preferHevc);
+        }
       }
     };
     window.addEventListener("storage", onStorage);
@@ -284,11 +310,22 @@ export default function ExtPlayerWindow() {
     wake();
   }, [wake]);
 
+  const requestMoreHomeDeckIfNeeded = useCallback((originKind: "home" | "detail", deck: number[], currentId: number) => {
+    if (originKind !== "home" || deck.length === 0) return;
+    const idx = deck.indexOf(currentId);
+    if (idx < 0 || idx < deck.length - 4) return;
+    const now = Date.now();
+    if (now - lastNeedMoreMsRef.current < 1800) return;
+    lastNeedMoreMsRef.current = now;
+    void emit("hg:ext-player-need-more", {}).catch(() => {});
+  }, []);
+
   const applyIncomingSession = useCallback((next: ExtPlayerSessionPayload | null) => {
     if (!next) return;
     handbackSentRef.current = false;
     seekedInitialKeyRef.current = "";
     epReqSeqRef.current += 1;
+    videoReqSeqRef.current += 1;
     liveTimeRef.current = Math.max(0, next.startTime || 0);
     if (next.playUrl) {
       playCacheRef.current.set(`${next.lineEpoch}:${next.videoId}:${next.ep}`, {
@@ -298,7 +335,13 @@ export default function ExtPlayerWindow() {
         fallbackUrl: next.playUrl,
       });
     }
-    setSession(next);
+    const nextDeck = Array.isArray(next.feedVideoIds) && next.feedVideoIds.length > 0
+      ? next.feedVideoIds.filter((id) => Number.isFinite(id) && id > 0)
+      : (next.videoId > 0 ? [next.videoId] : []);
+    feedVideoIdsRef.current = nextDeck;
+    setFeedVideoIds(nextDeck);
+    sessionRef.current = { ...next, feedVideoIds: nextDeck };
+    setSession({ ...next, feedVideoIds: nextDeck });
     setErr("");
     setWaiting(false);
     setPaused(next.paused);
@@ -317,6 +360,7 @@ export default function ExtPlayerWindow() {
     }
     setRate(next.rate > 0 ? next.rate : 1);
     rateRef.current = next.rate > 0 ? next.rate : 1;
+    swipeEpRef.current = next.swipeEp !== false;
     setSwipeEp(next.swipeEp !== false);
     setPreferHevc(Boolean(next.preferHevc));
     setSelectedQualityId(next.selectedQualityId ?? null);
@@ -329,14 +373,29 @@ export default function ExtPlayerWindow() {
     setLikePending(false);
     setCollectPending(false);
     clock.publish(Math.max(0, next.startTime || 0));
+    requestMoreHomeDeckIfNeeded(next.originKind, nextDeck, next.videoId);
     wakeFromUserActivity();
-  }, [clock, wakeFromUserActivity]);
+  }, [clock, requestMoreHomeDeckIfNeeded, wakeFromUserActivity]);
+
+  const loadVideoByIdRef = useRef<
+    (videoId: number, requestedEp?: number, opts?: {
+      startTime?: number;
+      title?: string;
+      feedVideoIds?: number[];
+      originKind?: "home" | "detail";
+      reveal?: boolean;
+      showToast?: boolean;
+      forceFetch?: boolean;
+    }) => void
+  >(() => {});
 
   useEffect(() => {
     let alive = true;
     let unlistenSession: UnlistenFn | null = null;
     let unlistenResize: UnlistenFn | null = null;
     let unlistenInteract: UnlistenFn | null = null;
+    let unlistenLoadVideo: UnlistenFn | null = null;
+    let unlistenDeck: UnlistenFn | null = null;
 
     void invoke<ExtPlayerSessionPayload | null>("ext_player_get_session")
       .then((initial) => {
@@ -349,6 +408,42 @@ export default function ExtPlayerWindow() {
     })
       .then((fn) => {
         if (alive) unlistenSession = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    void listen<LoadVideoEventPayload>("hg:ext-player-load-video", (ev) => {
+      const p = ev.payload;
+      if (!alive || !p || !p.videoId || p.videoId <= 0) return;
+      loadVideoByIdRef.current(p.videoId, p.ep ?? 1, {
+        startTime: p.startTime ?? 0,
+        title: p.title,
+        feedVideoIds: p.feedVideoIds,
+        originKind: p.originKind ?? "detail",
+        reveal: true,
+        showToast: true,
+      });
+      wakeFromUserActivity();
+    })
+      .then((fn) => {
+        if (alive) unlistenLoadVideo = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    void listen<DeckSyncPayload>("hg:ext-player-deck", (ev) => {
+      const p = ev.payload;
+      const cur = sessionRef.current;
+      if (!alive || !p || !cur || p.originKind !== cur.originKind) return;
+      const cleanIds = Array.isArray(p.videoIds)
+        ? p.videoIds.filter((id) => Number.isFinite(id) && id > 0)
+        : [];
+      if (cleanIds.length === 0) return;
+      feedVideoIdsRef.current = cleanIds;
+      setFeedVideoIds(cleanIds);
+    })
+      .then((fn) => {
+        if (alive) unlistenDeck = fn;
         else fn();
       })
       .catch(() => {});
@@ -419,13 +514,16 @@ export default function ExtPlayerWindow() {
       unlistenSession?.();
       unlistenResize?.();
       unlistenInteract?.();
+      unlistenLoadVideo?.();
+      unlistenDeck?.();
       unlistenStop?.();
     };
-  }, [applyIncomingSession, showToast]);
+  }, [applyIncomingSession, showToast, wakeFromUserActivity]);
 
   const syncStateToHost = useCallback((
     force: boolean,
     overrides?: Partial<{
+      videoId: number;
       ep: number;
       timeSec: number;
       duration: number;
@@ -434,6 +532,9 @@ export default function ExtPlayerWindow() {
       muted: boolean;
       volume: number;
       windowTitle: string;
+      title: string;
+      originKind: "home" | "detail";
+      reveal: boolean;
     }>,
   ) => {
     const s = sessionRef.current;
@@ -443,7 +544,7 @@ export default function ExtPlayerWindow() {
     lastSyncMsRef.current = now;
     void invoke("ext_player_sync_state", {
       state: {
-        videoId: s.videoId,
+        videoId: overrides?.videoId ?? s.videoId,
         ep: overrides?.ep ?? s.ep,
         timeSec: overrides?.timeSec ?? liveTimeRef.current,
         duration: overrides?.duration ?? durationRef.current,
@@ -452,6 +553,9 @@ export default function ExtPlayerWindow() {
         muted: overrides?.muted ?? mutedRef.current,
         volume: overrides?.volume ?? volumeRef.current,
         windowTitle: overrides?.windowTitle ?? null,
+        title: overrides?.title ?? null,
+        originKind: overrides?.originKind ?? null,
+        reveal: Boolean(overrides?.reveal),
       },
     }).catch(() => {});
   }, []);
@@ -470,11 +574,13 @@ export default function ExtPlayerWindow() {
   }, []);
 
   const handlePreferHevcChange = useCallback((next: boolean) => {
+    selfPrefWriteUntilRef.current = Date.now() + 600;
     setPreferHevc(next);
     void emit("hg:ext-player-pref", { preferHevc: next }).catch(() => {});
   }, []);
 
   const handleToggleSwipe = useCallback(() => {
+    selfPrefWriteUntilRef.current = Date.now() + 600;
     const next = !swipeEpRef.current;
     swipeEpRef.current = next;
     setSwipeEp(next);
@@ -506,6 +612,7 @@ export default function ExtPlayerWindow() {
     const s = sessionRef.current;
     if (!s) return;
     playCacheRef.current.clear();
+    detailCacheRef.current.clear();
     void emit("hg:ext-player-line-switched", {}).catch(() => {});
     if (s.kind !== "video" || s.videoId <= 0) return;
     const elTime = videoRef.current?.el()?.currentTime;
@@ -549,23 +656,59 @@ export default function ExtPlayerWindow() {
     toast: toastAdapter,
   });
 
-  // Pre-fetch next episode URL in background after playback starts so wheel switching feels instant.
-  const prefetchNextEpisode = useCallback(() => {
+  // Pre-fetch next episode (or next drama when on last episode / swipeEp off) for instant wheel switching.
+  const prefetchNextMedia = useCallback(() => {
     const s = sessionRef.current;
-    if (!s || s.kind !== "video" || s.episodes.length <= 1) return;
-    const curIdx = s.episodes.findIndex((e) => e.ep_num === s.ep);
-    const nextItem = curIdx >= 0 ? s.episodes[curIdx + 1] : undefined;
-    if (!nextItem) return;
-    const cacheKey = `${s.lineEpoch}:${s.videoId}:${nextItem.ep_num}`;
-    if (playCacheRef.current.has(cacheKey)) return;
-    void api.play(s.videoId, nextItem.ep_num, false)
-      .then((info) => {
-        const streams = extractStreamsFromPlayInfo(info);
-        if (streams.fallbackUrl) {
-          playCacheRef.current.set(cacheKey, streams);
+    if (!s || s.kind !== "video") return;
+    if (s.episodes.length > 1) {
+      const curIdx = s.episodes.findIndex((e) => e.ep_num === s.ep);
+      const nextItem = curIdx >= 0 ? s.episodes[curIdx + 1] : undefined;
+      if (nextItem) {
+        const cacheKey = `${s.lineEpoch}:${s.videoId}:${nextItem.ep_num}`;
+        if (!playCacheRef.current.has(cacheKey)) {
+          void api.play(s.videoId, nextItem.ep_num, false)
+            .then((info) => {
+              const streams = extractStreamsFromPlayInfo(info);
+              if (streams.fallbackUrl) {
+                playCacheRef.current.set(cacheKey, streams);
+              }
+            })
+            .catch(() => {});
         }
-      })
-      .catch(() => {});
+      }
+    }
+    const deck = feedVideoIdsRef.current;
+    if (deck.length > 1) {
+      const feedIdx = deck.indexOf(s.videoId);
+      const nextVid = feedIdx >= 0 ? deck[feedIdx + 1] : undefined;
+      if (nextVid && nextVid > 0) {
+        const dKey = `${s.lineEpoch}:${nextVid}`;
+        const existingDetail = detailCacheRef.current.get(dKey);
+        const prefetchPlay = (d: Detail) => {
+          const firstEp = Array.isArray(d.episodes) && d.episodes.length > 0 ? d.episodes[0].ep_num : 1;
+          const pKey = `${s.lineEpoch}:${nextVid}:${firstEp}`;
+          if (playCacheRef.current.has(pKey)) return;
+          void api.play(nextVid, firstEp, false)
+            .then((info) => {
+              const streams = extractStreamsFromPlayInfo(info);
+              if (streams.fallbackUrl) {
+                playCacheRef.current.set(pKey, streams);
+              }
+            })
+            .catch(() => {});
+        };
+        if (existingDetail) {
+          prefetchPlay(existingDetail);
+        } else {
+          void api.video(nextVid)
+            .then((d) => {
+              detailCacheRef.current.set(dKey, d);
+              prefetchPlay(d);
+            })
+            .catch(() => {});
+        }
+      }
+    }
   }, []);
 
   const handleTime = useCallback((t: number) => {
@@ -610,6 +753,302 @@ export default function ExtPlayerWindow() {
     clock.publish(clamped);
     syncStateToHost(true, { timeSec: clamped });
   }, [clock, syncStateToHost]);
+
+  /** Optimistic, cancellable drama switcher used by wheel, arrows, next button, and main-window click redirect. */
+  const loadVideoById = useCallback((
+    videoId: number,
+    requestedEp = 1,
+    opts?: {
+      startTime?: number;
+      title?: string;
+      feedVideoIds?: number[];
+      originKind?: "home" | "detail";
+      reveal?: boolean;
+      showToast?: boolean;
+      forceFetch?: boolean;
+    },
+  ) => {
+    const s = sessionRef.current;
+    if (!s || videoId <= 0) return;
+
+    reportHistoryToHost(liveTimeRef.current, durationRef.current, s.ep);
+    const reqSeq = ++videoReqSeqRef.current;
+    epReqSeqRef.current += 1;
+
+    const nextOriginKind = opts?.originKind ?? s.originKind;
+    const nextDeck = opts?.feedVideoIds && opts.feedVideoIds.length > 0
+      ? opts.feedVideoIds.filter((id) => Number.isFinite(id) && id > 0)
+      : (feedVideoIdsRef.current.includes(videoId) ? feedVideoIdsRef.current : [videoId]);
+    feedVideoIdsRef.current = nextDeck;
+    setFeedVideoIds(nextDeck);
+
+    const startSec = Math.max(0, opts?.startTime ?? 0);
+    const detailKey = `${s.lineEpoch}:${videoId}`;
+    const cachedDetail = opts?.forceFetch ? undefined : detailCacheRef.current.get(detailKey);
+    const cachedEpisodes = cachedDetail && Array.isArray(cachedDetail.episodes) ? cachedDetail.episodes : [];
+    const resolvedEp = cachedEpisodes.length > 0
+      ? (cachedEpisodes.some((e) => e.ep_num === requestedEp) ? requestedEp : cachedEpisodes[0].ep_num)
+      : Math.max(1, requestedEp || 1);
+    const playKey = `${s.lineEpoch}:${videoId}:${resolvedEp}`;
+    const cachedStreams = opts?.forceFetch ? undefined : playCacheRef.current.get(playKey);
+
+    const immediateTitle = cachedDetail?.title?.trim() || opts?.title?.trim() || "";
+    const immediateWinTitle = formatExtWindowTitle(immediateTitle || String(videoId), resolvedEp, cachedEpisodes.length);
+
+    seekedInitialKeyRef.current = "";
+    liveTimeRef.current = startSec;
+    durationRef.current = 0;
+    clock.publish(startSec);
+    setDuration(0);
+    setErr("");
+    setPaused(false);
+    pausedRef.current = false;
+    setWaiting(!cachedStreams);
+    setSelectedQualityId(null);
+    setLikePending(false);
+    setCollectPending(false);
+
+    const nextLiked = Boolean(cachedDetail?.interaction?.liked);
+    const nextCollected = Boolean(cachedDetail?.interaction?.collected);
+    likedRef.current = nextLiked;
+    setLiked(nextLiked);
+    collectedRef.current = nextCollected;
+    setCollected(nextCollected);
+    setLikeCount(Math.max(0, Number(cachedDetail?.counts?.like) || 0));
+    setCollectCount(Math.max(0, Number(cachedDetail?.counts?.collect) || 0));
+
+    const immediateSession: ExtPlayerSessionPayload = {
+      ...s,
+      videoId,
+      kind: "video",
+      title: immediateTitle || s.title,
+      author: cachedDetail?.author?.name,
+      desc: cachedDetail?.description,
+      score: cachedDetail?.score,
+      coverUrl: cachedDetail?.cover,
+      ep: resolvedEp,
+      episodes: cachedEpisodes,
+      ...(cachedStreams ? {
+        rawPlayUrl: cachedStreams.fallbackUrl,
+        playUrl: cachedStreams.fallbackUrl,
+        mainUrl: cachedStreams.mainUrl,
+        hevcUrl: cachedStreams.hevcUrl || undefined,
+        qualities: cachedStreams.qualities.length ? cachedStreams.qualities : undefined,
+      } : {
+        rawPlayUrl: "",
+        playUrl: "",
+        mainUrl: "",
+        hevcUrl: undefined,
+        qualities: undefined,
+      }),
+      selectedQualityId: null,
+      liked: nextLiked,
+      collected: nextCollected,
+      likeCount: Math.max(0, Number(cachedDetail?.counts?.like) || 0),
+      collectCount: Math.max(0, Number(cachedDetail?.counts?.collect) || 0),
+      startTime: startSec,
+      paused: false,
+      duration: 0,
+      originKind: nextOriginKind,
+      feedVideoIds: nextDeck,
+      windowTitle: immediateWinTitle,
+    };
+    sessionRef.current = immediateSession;
+    setSession(immediateSession);
+
+    syncStateToHost(true, {
+      videoId,
+      ep: resolvedEp,
+      timeSec: startSec,
+      duration: 0,
+      paused: false,
+      title: immediateTitle || undefined,
+      originKind: nextOriginKind,
+      windowTitle: immediateWinTitle,
+      reveal: opts?.reveal,
+    });
+    void emit("hg:ext-player-video-changed", {
+      videoId,
+      ep: resolvedEp,
+      title: immediateTitle || undefined,
+      originKind: nextOriginKind,
+      feedVideoIds: nextDeck,
+    }).catch(() => {});
+    requestMoreHomeDeckIfNeeded(nextOriginKind, nextDeck, videoId);
+
+    const finalizeWithDetailAndStreams = (detail: Detail | undefined, targetEp: number, streams: ExtractedStreams) => {
+      if (videoReqSeqRef.current !== reqSeq) return;
+      const finalEpisodes = detail && Array.isArray(detail.episodes) ? detail.episodes : [];
+      const finalTitle = detail?.title?.trim() || opts?.title?.trim() || String(videoId);
+      const finalWinTitle = formatExtWindowTitle(finalTitle, targetEp, finalEpisodes.length);
+      const finalLiked = Boolean(detail?.interaction?.liked);
+      const finalCollected = Boolean(detail?.interaction?.collected);
+      const finalLikeCount = Math.max(0, Number(detail?.counts?.like) || 0);
+      const finalCollectCount = Math.max(0, Number(detail?.counts?.collect) || 0);
+
+      likedRef.current = finalLiked;
+      setLiked(finalLiked);
+      collectedRef.current = finalCollected;
+      setCollected(finalCollected);
+      setLikeCount(finalLikeCount);
+      setCollectCount(finalCollectCount);
+
+      setSession((prev) => {
+        if (!prev || prev.videoId !== videoId) return prev;
+        const updated: ExtPlayerSessionPayload = {
+          ...prev,
+          title: finalTitle,
+          author: detail?.author?.name,
+          desc: detail?.description,
+          score: detail?.score,
+          coverUrl: detail?.cover,
+          ep: targetEp,
+          episodes: finalEpisodes,
+          rawPlayUrl: streams.fallbackUrl,
+          playUrl: streams.fallbackUrl,
+          mainUrl: streams.mainUrl,
+          hevcUrl: streams.hevcUrl || undefined,
+          qualities: streams.qualities.length ? streams.qualities : undefined,
+          liked: finalLiked,
+          collected: finalCollected,
+          likeCount: finalLikeCount,
+          collectCount: finalCollectCount,
+          windowTitle: finalWinTitle,
+        };
+        sessionRef.current = updated;
+        return updated;
+      });
+      syncStateToHost(true, {
+        videoId,
+        ep: targetEp,
+        timeSec: startSec,
+        duration: 0,
+        paused: false,
+        title: finalTitle,
+        originKind: nextOriginKind,
+        windowTitle: finalWinTitle,
+      });
+      void emit("hg:ext-player-video-changed", {
+        videoId,
+        ep: targetEp,
+        title: finalTitle,
+        originKind: nextOriginKind,
+        feedVideoIds: nextDeck,
+      }).catch(() => {});
+      void emit("hg:ext-player-interact", {
+        action: "query",
+        kind: "video",
+        videoId,
+        ep: targetEp,
+      }).catch(() => {});
+      if (opts?.showToast !== false && finalTitle) {
+        showToast(finalTitle);
+      }
+    };
+
+    if (cachedDetail && cachedStreams) {
+      void emit("hg:ext-player-interact", {
+        action: "query",
+        kind: "video",
+        videoId,
+        ep: resolvedEp,
+      }).catch(() => {});
+      if (opts?.showToast !== false && immediateTitle) {
+        showToast(immediateTitle);
+      }
+      return;
+    }
+
+    void (async () => {
+      let detail = cachedDetail;
+      if (!detail) {
+        detail = await api.video(videoId);
+        if (videoReqSeqRef.current !== reqSeq) return;
+        detailCacheRef.current.set(detailKey, detail);
+      }
+      const eps = Array.isArray(detail.episodes) ? detail.episodes : [];
+      const targetEp = eps.length > 0
+        ? (eps.some((e) => e.ep_num === requestedEp) ? requestedEp : eps[0].ep_num)
+        : Math.max(1, requestedEp || 1);
+      const targetPlayKey = `${s.lineEpoch}:${videoId}:${targetEp}`;
+      let streams = opts?.forceFetch ? undefined : playCacheRef.current.get(targetPlayKey);
+      if (!streams) {
+        try {
+          const info = await api.play(videoId, targetEp, true);
+          if (videoReqSeqRef.current !== reqSeq) return;
+          const extracted = extractStreamsFromPlayInfo(info);
+          if (extracted.fallbackUrl) {
+            streams = extracted;
+            playCacheRef.current.set(targetPlayKey, extracted);
+          }
+        } catch (playErr) {
+          if (videoReqSeqRef.current !== reqSeq) return;
+          const directMain = typeof detail.video_url === "string" ? detail.video_url.trim() : "";
+          const directHevc = typeof detail.video_url_hevc === "string" ? detail.video_url_hevc.trim() : "";
+          if (directMain || directHevc) {
+            streams = {
+              mainUrl: directMain || directHevc,
+              hevcUrl: directHevc,
+              qualities: [],
+              fallbackUrl: directMain || directHevc,
+            };
+          } else {
+            throw playErr;
+          }
+        }
+      }
+      if (!streams && (detail.video_url || detail.video_url_hevc)) {
+        const directMain = (detail.video_url || "").trim();
+        const directHevc = (detail.video_url_hevc || "").trim();
+        if (directMain || directHevc) {
+          streams = {
+            mainUrl: directMain || directHevc,
+            hevcUrl: directHevc,
+            qualities: [],
+            fallbackUrl: directMain || directHevc,
+          };
+        }
+      }
+      if (videoReqSeqRef.current !== reqSeq) return;
+      if (streams?.fallbackUrl) {
+        finalizeWithDetailAndStreams(detail, targetEp, streams);
+      } else {
+        setWaiting(false);
+        setErr(tr("feed.videoTemporarilyUnavailable"));
+      }
+    })().catch((error) => {
+      if (videoReqSeqRef.current !== reqSeq) return;
+      setWaiting(false);
+      setErr(error instanceof Error ? error.message : tr("feed.videoTemporarilyUnavailable"));
+    });
+  }, [clock, reportHistoryToHost, requestMoreHomeDeckIfNeeded, showToast, syncStateToHost]);
+
+  loadVideoByIdRef.current = loadVideoById;
+
+  const switchVideo = useCallback((delta: -1 | 1) => {
+    const s = sessionRef.current;
+    if (!s) return;
+    const deck = feedVideoIdsRef.current;
+    const curIdx = deck.indexOf(s.videoId);
+    const targetId = curIdx >= 0 ? deck[curIdx + delta] : undefined;
+    if (!targetId) {
+      if (delta > 0 && s.originKind === "home") {
+        const now = Date.now();
+        if (now - lastNeedMoreMsRef.current > 1500) {
+          lastNeedMoreMsRef.current = now;
+          void emit("hg:ext-player-need-more", {}).catch(() => {});
+        }
+      }
+      showToast(delta < 0 ? tr("feed.atTheStart") : tr("feed.atTheEnd"));
+      return;
+    }
+    loadVideoById(targetId, 1, {
+      startTime: 0,
+      originKind: s.originKind,
+      feedVideoIds: deck,
+      showToast: true,
+    });
+  }, [loadVideoById, showToast]);
 
   /** Optimistic, non-blocking episode switch matching upstream Feed responsiveness. */
   const switchEpisode = useCallback((delta: -1 | 1) => {
@@ -671,6 +1110,13 @@ export default function ExtPlayerWindow() {
       paused: false,
       windowTitle: nextTitle,
     });
+    void emit("hg:ext-player-video-changed", {
+      videoId: s.videoId,
+      ep: nextEp,
+      title: s.title,
+      originKind: s.originKind,
+      feedVideoIds: feedVideoIdsRef.current,
+    }).catch(() => {});
     void emit("hg:ext-player-interact", {
       action: "query",
       kind: s.kind,
@@ -707,13 +1153,44 @@ export default function ExtPlayerWindow() {
       });
   }, [clock, reportHistoryToHost, showToast, syncStateToHost]);
 
-  const switchEpisodeRef = useRef(switchEpisode);
-  switchEpisodeRef.current = switchEpisode;
+  /** Unified desktop step matching upstream useFeedViewport.ts (resolveDesktopStep). */
+  const stepDirection = useCallback((delta: -1 | 1) => {
+    const s = sessionRef.current;
+    if (!s) return;
+    const episodeMode = swipeEpRef.current || (fullscreenRef.current && s.episodes.length > 1);
+    if (episodeMode && s.episodes.length > 1) {
+      const epIdx = s.episodes.findIndex((e) => e.ep_num === s.ep);
+      if (epIdx >= 0 && s.episodes[epIdx + delta]) {
+        switchEpisode(delta);
+        return;
+      }
+      if (!fullscreenRef.current && feedVideoIdsRef.current.length > 1) {
+        const feedIdx = feedVideoIdsRef.current.indexOf(s.videoId);
+        if (feedIdx >= 0 && feedVideoIdsRef.current[feedIdx + delta] !== undefined) {
+          switchVideo(delta);
+          return;
+        }
+      }
+      showToast(delta < 0 ? tr("feed.alreadyAtTheFirstEpisode") : tr("feed.alreadyAtTheLastEpisode"));
+      return;
+    }
+    if (feedVideoIdsRef.current.length > 1) {
+      switchVideo(delta);
+      return;
+    }
+    if (s.episodes.length > 1) {
+      switchEpisode(delta);
+    }
+  }, [showToast, switchEpisode, switchVideo]);
+
+  const stepDirectionRef = useRef(stepDirection);
+  stepDirectionRef.current = stepDirection;
 
   const hasSession = Boolean(session);
 
-  // Native { passive: false } wheel episode switcher copied directly from upstream useFeedViewport.ts.
-  // Mouse wheel switches episodes when swipeEp is enabled and never hijacks volume.
+  // Native { passive: false } wheel switcher matching upstream useFeedViewport.ts:
+  // swipeEp ON switches episodes (crossing into prev/next drama at boundary outside fullscreen);
+  // swipeEp OFF switches dramas directly; never hijacks volume.
   useEffect(() => {
     const el = surfaceRef.current;
     if (!el || !hasSession) return undefined;
@@ -721,7 +1198,10 @@ export default function ExtPlayerWindow() {
       if (e.ctrlKey || e.metaKey) return;
       if (controlsLockedRef.current || menuOpenRef.current || shortcutsOpenRef.current) return;
       const cur = sessionRef.current;
-      if (!cur || !swipeEpRef.current || cur.episodes.length <= 1) return;
+      if (!cur) return;
+      const canWheelEp = (swipeEpRef.current || fullscreenRef.current) && cur.episodes.length > 1;
+      const canWheelVideo = feedVideoIdsRef.current.length > 1;
+      if (!canWheelEp && !canWheelVideo) return;
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * (el.clientHeight || 600) : e.deltaY;
       const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaMode === 2 ? e.deltaX * (el.clientWidth || 800) : e.deltaX;
       if (Math.abs(dy) <= Math.abs(dx)) return;
@@ -741,7 +1221,7 @@ export default function ExtPlayerWindow() {
       ws.acc = 0;
       ws.lockedUntil = now + 260;
       ws.lockDir = dir;
-      switchEpisodeRef.current(dir);
+      stepDirectionRef.current(dir);
       wakeFromUserActivity();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -815,6 +1295,9 @@ export default function ExtPlayerWindow() {
         muted: mutedRef.current,
         volume: volumeRef.current,
         windowTitle: null,
+        title: s.title,
+        originKind: s.originKind,
+        reveal: false,
       },
     }).catch(() => {
       handbackSentRef.current = false;
@@ -840,6 +1323,9 @@ export default function ExtPlayerWindow() {
           muted: mutedRef.current,
           volume: volumeRef.current,
           windowTitle: null,
+          title: s.title,
+          originKind: s.originKind,
+          reveal: false,
         },
       }).catch(() => {});
     }
@@ -980,16 +1466,16 @@ export default function ExtPlayerWindow() {
         e.preventDefault();
         if (e.shiftKey) {
           changeVolume(volumeRef.current + VOLUME_KEY_STEP, true);
-        } else if ((sessionRef.current?.episodes.length ?? 0) > 1) {
-          switchEpisodeRef.current(-1);
+        } else {
+          stepDirectionRef.current(-1);
         }
         wakeFromUserActivity();
       } else if (key === "ArrowDown") {
         e.preventDefault();
         if (e.shiftKey) {
           changeVolume(volumeRef.current - VOLUME_KEY_STEP, true);
-        } else if ((sessionRef.current?.episodes.length ?? 0) > 1) {
-          switchEpisodeRef.current(1);
+        } else {
+          stepDirectionRef.current(1);
         }
         wakeFromUserActivity();
       } else if (key === "m" || key === "M") {
@@ -1085,8 +1571,50 @@ export default function ExtPlayerWindow() {
   }
 
   const epIdx = session.episodes.findIndex((e) => e.ep_num === session.ep);
-  const canPrev = session.episodes.length > 1 && epIdx > 0;
-  const canNext = session.episodes.length > 1 && epIdx >= 0 && epIdx < session.episodes.length - 1;
+  const feedIdx = feedVideoIds.indexOf(session.videoId);
+  const canPrevEp = session.episodes.length > 1 && epIdx > 0;
+  const canNextEp = session.episodes.length > 1 && epIdx >= 0 && epIdx < session.episodes.length - 1;
+  const canPrevVideo = feedVideoIds.length > 1 && feedIdx > 0;
+  const canNextVideo = feedVideoIds.length > 1 && feedIdx >= 0 && feedIdx < feedVideoIds.length - 1;
+  const episodeStepMode = (swipeEp || fullscreen) && session.episodes.length > 1;
+  const canStepPrev = episodeStepMode
+    ? canPrevEp || (!fullscreen && canPrevVideo)
+    : feedVideoIds.length > 1
+      ? canPrevVideo
+      : canPrevEp;
+  const canStepNext = episodeStepMode
+    ? canNextEp || (!fullscreen && canNextVideo)
+    : feedVideoIds.length > 1
+      ? canNextVideo
+      : canNextEp;
+  const showBrowseInline = session.episodes.length > 1 || feedVideoIds.length > 1;
+  const browseCounterText = episodeStepMode && epIdx >= 0
+    ? `${String(epIdx + 1).padStart(2, "0")} / ${String(session.episodes.length).padStart(2, "0")}`
+    : feedVideoIds.length > 1 && feedIdx >= 0
+      ? `${String(feedIdx + 1).padStart(2, "0")} / ${String(feedVideoIds.length).padStart(2, "0")}`
+      : session.episodes.length > 1 && epIdx >= 0
+        ? `${String(epIdx + 1).padStart(2, "0")} / ${String(session.episodes.length).padStart(2, "0")}`
+        : "";
+  const bottomNextIsEp = episodeStepMode
+    ? canNextEp || (!canNextVideo && session.episodes.length > 1)
+    : !canNextVideo && canNextEp;
+  const bottomNextTitle = bottomNextIsEp ? tr("feed.nextEp") : tr("feed.nextVideo");
+  const bottomNextHandler = showBrowseInline
+    ? () => {
+        if (episodeStepMode) {
+          stepDirection(1);
+        } else if (canNextVideo) {
+          switchVideo(1);
+        } else if (canNextEp) {
+          switchEpisode(1);
+        } else if (feedVideoIds.length > 1) {
+          switchVideo(1);
+        }
+      }
+    : undefined;
+  const bottomNextDisabled = episodeStepMode
+    ? !canStepNext
+    : !canNextVideo && !canNextEp;
   const streamKey = `ext-popout:${session.openSeq ?? 0}:${session.lineEpoch}:${session.videoId}:${session.ep}:${retrySeq}`;
   const pinShortcutLabel = platform === "macos" ? "⌘+Shift+P" : "Ctrl+Shift+P";
   const rootStyle: CSSProperties = {
@@ -1191,7 +1719,7 @@ export default function ExtPlayerWindow() {
               setWaiting(false);
               setErr("");
               syncStateToHost(true, { paused: false });
-              prefetchNextEpisode();
+              prefetchNextMedia();
             }}
             onPause={() => {
               pausedRef.current = true;
@@ -1215,7 +1743,8 @@ export default function ExtPlayerWindow() {
               }
             }}
             onEnded={() => {
-              if (canNext) switchEpisode(1);
+              if (canNextEp) switchEpisode(1);
+              else if (canNextVideo) switchVideo(1);
             }}
           />
         </div>
@@ -1263,31 +1792,27 @@ export default function ExtPlayerWindow() {
           </div>
         </div>
 
-        {/* 右侧操作栏：完整复用原版 .desktop-social（选集箭头、复制地址、下载、点赞、收藏） */}
+        {/* 右侧操作栏：完整复用原版 .desktop-social（切集/切剧箭头、复制地址、下载、点赞、收藏） */}
         <div className="absolute z-20 flex flex-col items-center desktop-social">
-          {session.episodes.length > 1 && (
+          {showBrowseInline && (
             <div className="desktop-browse-inline">
               <Button
-                onClick={() => switchEpisode(-1)}
-                disabled={!canPrev}
-                aria-label={tr("ext.miniPrevEp")}
-                data-tooltip={tr("ext.miniPrevEp")}
+                onClick={() => stepDirection(-1)}
+                disabled={!canStepPrev}
+                aria-label={tr("feed.previous")}
+                data-tooltip={tr("feed.previous2")}
               >
                 <IChevronUp size={19} strokeWidth={1.8} />
               </Button>
               <Button
-                onClick={() => switchEpisode(1)}
-                disabled={!canNext}
-                aria-label={tr("ext.miniNextEp")}
-                data-tooltip={tr("ext.miniNextEp")}
+                onClick={() => stepDirection(1)}
+                disabled={!canStepNext}
+                aria-label={tr("feed.next")}
+                data-tooltip={tr("feed.next2")}
               >
                 <IChevronDown size={19} strokeWidth={1.8} />
               </Button>
-              {epIdx >= 0 && (
-                <small>
-                  {String(epIdx + 1).padStart(2, "0")} / {String(session.episodes.length).padStart(2, "0")}
-                </small>
-              )}
+              {browseCounterText && <small>{browseCounterText}</small>}
             </div>
           )}
 
@@ -1409,7 +1934,16 @@ export default function ExtPlayerWindow() {
                 onClick={() => {
                   setErr("");
                   setWaiting(true);
-                  setRetrySeq((n) => n + 1);
+                  if (!effectivePlayUrl && session.videoId > 0) {
+                    loadVideoById(session.videoId, session.ep, {
+                      originKind: session.originKind,
+                      feedVideoIds: feedVideoIdsRef.current,
+                      showToast: false,
+                      forceFetch: true,
+                    });
+                  } else {
+                    setRetrySeq((n) => n + 1);
+                  }
                 }}
               >
                 {tr("common.retry")}
@@ -1418,7 +1952,7 @@ export default function ExtPlayerWindow() {
           </div>
         )}
 
-        {/* 直接复用原版桌面控制条 PlayerControls（单行不换行，完整支持滚轮切集、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
+        {/* 直接复用原版桌面控制条 PlayerControls（单行不换行，完整支持滚轮切集/切剧、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
         <PlayerControls
           paused={paused}
           clock={clock}
@@ -1430,8 +1964,8 @@ export default function ExtPlayerWindow() {
           visible={!chromeIdle}
           seekEnabled={!controlsLocked}
           seekKey={streamKey}
-          nextDisabled={!canNext}
-          nextTitle={tr("ext.miniNextEp")}
+          nextDisabled={bottomNextDisabled}
+          nextTitle={bottomNextTitle}
           swipeEp={swipeEp}
           preferHevc={preferHevc}
           qualityOptions={quality.plan.options}
@@ -1457,7 +1991,7 @@ export default function ExtPlayerWindow() {
           onLock={() => setControlsLocked(true)}
           onFullscreen={() => void handleToggleFullscreen()}
           onReplay={handleReplay}
-          onNext={session.episodes.length > 1 ? () => switchEpisode(1) : undefined}
+          onNext={bottomNextHandler}
           leftExtraControls={(
             <DesktopSeekStepButtons
               clock={clock}

@@ -43,12 +43,14 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
 .ext-home-popout-overlay {
   position: absolute;
   inset: 0;
-  z-index: 30;
+  z-index: 60;
   display: grid;
   place-items: center;
   padding: 24px;
   background: radial-gradient(circle at 50% 42%, rgba(20, 24, 34, 0.86), rgba(8, 10, 14, 0.94));
   pointer-events: auto;
+  overscroll-behavior: contain;
+  touch-action: none;
 }
 
 .ext-home-popout-card {

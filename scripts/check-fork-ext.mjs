@@ -67,6 +67,10 @@ const hookChecks = [
     ],
   },
   {
+    file: "src/features/feed/Home.tsx",
+    needles: ["registerHomeFeedDeck", "[fork-ext]"],
+  },
+  {
     file: "src/features/playback/Player.tsx",
     needles: ["DesktopInlineCopyUrlButton", "DesktopInlineSeekButtons", "<DesktopInlineCopyUrlButton url={src} />", "[fork-ext]"],
   },
