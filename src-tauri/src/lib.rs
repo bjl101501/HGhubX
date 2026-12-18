@@ -37,6 +37,7 @@ mod media_unwrap;
 mod net;
 mod net_diag;
 mod net_pool;
+mod downloads; // [fork-ext]
 mod network_policy;
 #[cfg(target_env = "ohos")]
 mod ohos_haptic;
@@ -786,6 +787,7 @@ pub fn run() {
                 playback_log::bind(&dir);
                 source::bind(&dir);
                 i18n_packs::bind(&dir);
+                downloads::bind(&dir); // [fork-ext]
                 let state: tauri::State<Api> = app.state();
                 state.session.bind_with_migration(
                     dir,
@@ -1099,6 +1101,14 @@ pub fn run() {
             i18n_packs::commands::i18n_list_installed,
             i18n_packs::commands::i18n_read_pack,
             i18n_packs::commands::i18n_remove_pack,
+            // [fork-ext] download commands
+            downloads::download_start,
+            downloads::download_cancel,
+            downloads::download_list,
+            downloads::download_remove,
+            downloads::download_reveal,
+            downloads::download_settings_get,
+            downloads::download_settings_set,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1123,6 +1133,7 @@ pub fn run() {
             source::flush_kv();
             playback_log::flush();
             logging::flush();
+            downloads::cancel_all(); // [fork-ext]
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = event {

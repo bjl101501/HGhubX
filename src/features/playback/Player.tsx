@@ -14,6 +14,7 @@ import { nextQuickRate, stepPlaybackRate } from "./playbackRates";
 import "../../styles/post-player.css";
 import { ICompress, IExpand, ILockF, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
+import { DesktopInlineCopyUrlButton } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 import { tr } from "../../shared/i18n";
 
 type Props = {
@@ -374,6 +375,7 @@ export default function Player({
                 <Button onClick={() => onToggleMute?.()} aria-label={muted ? tr("feed.unmute") : tr("common.mute")} className="pressable">
                   {muted ? <IVolMute size={16} /> : <IVol size={16} />}
                 </Button>
+                <DesktopInlineCopyUrlButton url={src} /> {/* [fork-ext] */}
                 <Button onClick={() => setControlsLocked(true)} aria-label={tr("player.lockPlaybackControls")} title={tr("player.lockPlaybackControls")} aria-pressed={false} className="pressable">
                   <ILockF size={16} />
                 </Button>

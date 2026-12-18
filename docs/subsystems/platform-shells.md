@@ -335,6 +335,9 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
      - **标准版无源引导页与桌面端主壳**：[`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 在全端首次无源引导（`SourceOnboarding`）底部展示浮岛；进入有源主壳后，仅桌面端 [`App.tsx`](../../src/app/App.tsx) 保留底部浮岛直至用户收起（写入 `hghubx_locale_bar_dismissed_v1`，处于首页根播放页 `tab === "home" && stack.length === 0`、进入「设置」页、全屏/清屏/锁屏播放、详情播放或打开模态弹层时自动隐藏），移动端（Android/iOS/HarmonyOS）主壳不叠加该浮岛以避免遮挡 `TabBar` 与播放 HUD，用户可在「设置 → 语言」随时切换。应用更新浮窗 [`AppUpdatePrompt`](../../src/features/settings/AppUpdatePrompt.tsx) 在桌面端停靠右上角、移动端锚定于底栏上方安全区，更新详情 [`UpdateDialog`](../../src/features/settings/UpdateDialog.tsx) 在移动端以底部 `Sheet` 展示。
      - **Android TV 端**：底部胶囊收敛于首启使用协议页与无源引导页（`needsSource` `SourceGate`），已启用视频源进入内容页后不再浮盖首页/浏览/搜索/片库（常规语言切换在「设置 → 通用与安全」完成）；展开语言列表时通过 `data-tv-modal="locale-picker"`、`aria-modal="true"` 与 `useRemoteScope` 建立独立遥控器焦点作用域，方向键在列表内移动，按返回键优先收起弹层并将焦点归还胶囊而非退出外层页面。
 
+5. **桌面端分叉扩展接入边界（Windows / macOS / Linux 对等）**：
+   - `DesktopShell` 仅通过 [`DesktopExtHost`](../../src/ext/DesktopExtHost.tsx) 挂载浮窗小窗播放器与下载队列模态层，侧栏通过 [`DesktopDownloadRailItem`](../../src/ext/DesktopPlayerExtControls.tsx) 提供「下载管理」入口；Rust 宿主仅在 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 通过 `[fork-ext]` 挂钩点绑定 [`downloads`](../../src-tauri/src/downloads/mod.rs) 生命周期与 7 个下载 command，全部实现与上游主链路解耦，详见 [桌面端分叉扩展模块](../fork-extensions.md)。
+
 ## 状态转换
 
 - iOS 页面加载：`Started` → 应用布局；`Finished` → 再应用布局并关闭文本交互 → 80ms/350ms

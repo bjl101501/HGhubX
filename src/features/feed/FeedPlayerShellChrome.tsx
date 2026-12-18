@@ -33,6 +33,7 @@ import {
   QuickQualityMenuContent,
   useQuickLines,
 } from "../playback/LandscapeGestureHud";
+import { useDesktopFeedExt } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 const VideoDetailsPanel = lazy(() => import("./VideoDetailsPanel"));
@@ -169,6 +170,10 @@ export function FeedPlayerShellChrome({
     toast,
   });
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
+  const desktopExtControls = useDesktopFeedExt({ // [fork-ext]
+    isDesktop, active, paused, duration, rate, muted, volume, preferHevc, qualityPlan, activeQuality,
+    curId, curEp, kind, meta, episodes, post, landscapeVideo, videoRef, playbackClock, pickEp,
+  });
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {
     if (
@@ -345,6 +350,7 @@ export function FeedPlayerShellChrome({
           onPortraitDock={portraitDockSupported ? () => { void togglePortraitDock(); } : undefined}
           onFullscreen={toggleFull}
           onNext={onNext}
+          extraControls={desktopExtControls}
         />
       )}
 
