@@ -22,6 +22,9 @@ export type LiveFeedPlayback = {
   videoId: number;
   kind: "video" | "post";
   title: string;
+  author?: string;
+  desc?: string;
+  score?: number;
   coverUrl?: string;
   ep: number;
   episodes: Episode[];
@@ -50,6 +53,9 @@ export type MiniPlayerSession = {
   videoId: number;
   kind: "video" | "post";
   title: string;
+  author?: string;
+  desc?: string;
+  score?: number;
   coverUrl?: string;
   ep: number;
   episodes: Episode[];
@@ -139,6 +145,7 @@ let miniScale = (() => {
 const sessionListeners = new Set<() => void>();
 const prefListeners = new Set<() => void>();
 const restoreListeners = new Set<() => void>();
+const liveListeners = new Set<() => void>();
 
 function notifySession(): void {
   for (const fn of sessionListeners) fn();
@@ -150,6 +157,10 @@ function notifyPrefs(): void {
 
 function notifyRestore(): void {
   for (const fn of restoreListeners) fn();
+}
+
+function notifyLive(): void {
+  for (const fn of liveListeners) fn();
 }
 
 if (typeof window !== "undefined") {
@@ -233,9 +244,21 @@ export function computeMiniPlayerSize(
 let recentlyUnmounted: { snap: LiveFeedPlayback; frozenTime: number; frozenDur: number; frozenPlaying: boolean; at: number } | null = null;
 
 export function registerLiveFeed(snapshot: LiveFeedPlayback): void {
+  const prev = livePlayback;
   livePlayback = snapshot;
   if (recentlyUnmounted?.snap.videoId === snapshot.videoId) {
     recentlyUnmounted = null;
+  }
+  if (
+    !prev
+    || prev.videoId !== snapshot.videoId
+    || prev.ep !== snapshot.ep
+    || prev.playUrl !== snapshot.playUrl
+    || prev.rawPlayUrl !== snapshot.rawPlayUrl
+    || prev.title !== snapshot.title
+    || prev.episodes.length !== snapshot.episodes.length
+  ) {
+    notifyLive();
   }
 }
 
@@ -250,6 +273,7 @@ export function unregisterLiveFeed(instanceId: string): void {
       at: Date.now(),
     };
     livePlayback = null;
+    notifyLive();
   }
 }
 
@@ -320,6 +344,9 @@ export function startMiniFromLive(
     videoId: src.videoId,
     kind: src.kind,
     title: src.title,
+    author: src.author,
+    desc: src.desc,
+    score: src.score,
     coverUrl: src.coverUrl,
     ep: src.ep,
     episodes: src.episodes,
@@ -620,6 +647,17 @@ export function useMiniScale(): number {
 
 export function useMiniPos(): MiniPlayerPos | null {
   return useSyncExternalStore(subscribePrefs, getMiniPos, getMiniPos);
+}
+
+function subscribeLivePlayback(fn: () => void): () => void {
+  liveListeners.add(fn);
+  return () => {
+    liveListeners.delete(fn);
+  };
+}
+
+export function useLivePlayback(): LiveFeedPlayback | null {
+  return useSyncExternalStore(subscribeLivePlayback, () => livePlayback, () => null);
 }
 
 export function usePendingRestoreSeq(): number {

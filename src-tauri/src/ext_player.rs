@@ -1,9 +1,10 @@
 //! Independent desktop playback window controller (`ext-player`).
 //!
-//! Creates a top-level decorated Tauri `WebviewWindow` that shares `"main"`'s
+//! Creates a top-level borderless Tauri `WebviewWindow` that shares `"main"`'s
 //! origin, `localStorage`, and media protocol routes without being clipped or
-//! confined inside the main application frame. On mobile / OHOS targets, all
-//! Tauri commands compile cleanly as no-op stubs.
+//! confined inside the main application frame. Supports proportional aspect-ratio
+//! resizing and persistent remembered geometry per orientation. On mobile / OHOS
+//! targets, all Tauri commands compile cleanly as no-op stubs.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +19,12 @@ pub struct ExtPlayerSessionPayload {
     pub kind: String,
     pub title: String,
     pub window_title: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub desc: Option<String>,
+    #[serde(default)]
+    pub score: Option<f64>,
     pub cover_url: Option<String>,
     pub ep: u32,
     pub episodes: Vec<Value>,
@@ -87,13 +94,33 @@ mod imp {
         ExtPlayerLiveState, ExtPlayerSessionPayload, ExtPlayerStateSync, EXT_PLAYER_LABEL,
     };
     use once_cell::sync::Lazy;
+    use serde::{Deserialize, Serialize};
     use serde_json::Value;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     use tauri::window::Color;
     use tauri::{
         AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, Size, Theme,
         WebviewUrl, WebviewWindowBuilder, WindowEvent,
     };
+
+    const GEOMETRY_FILE_NAME: &str = "ext_player_state.json";
+
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PersistedGeometry {
+        #[serde(default)]
+        landscape_w: Option<f64>,
+        #[serde(default)]
+        portrait_h: Option<f64>,
+        #[serde(default)]
+        square_w: Option<f64>,
+        #[serde(default)]
+        last_pos_x: Option<i32>,
+        #[serde(default)]
+        last_pos_y: Option<i32>,
+    }
 
     #[derive(Default)]
     struct ExtPlayerRuntime {
@@ -104,12 +131,19 @@ mod imp {
         open_seq: u64,
         last_pos: Option<PhysicalPosition<i32>>,
         last_ratio: Option<f64>,
+        geometry: PersistedGeometry,
+        geometry_loaded: bool,
+        #[cfg(not(target_os = "windows"))]
+        resize_debounce_seq: u64,
+        #[cfg(not(target_os = "windows"))]
+        ignore_resize_once: bool,
     }
 
     static RUNTIME: Lazy<Mutex<ExtPlayerRuntime>> =
         Lazy::new(|| Mutex::new(ExtPlayerRuntime::default()));
     static WINDOW_OP_LOCK: Lazy<tokio::sync::Mutex<()>> =
         Lazy::new(|| tokio::sync::Mutex::new(()));
+    static ACTIVE_RATIO_BITS: AtomicU64 = AtomicU64::new((16.0_f64 / 9.0_f64).to_bits());
 
     #[derive(Clone, Copy)]
     struct WorkArea {
@@ -122,6 +156,489 @@ mod imp {
 
     fn lock_runtime() -> std::sync::MutexGuard<'static, ExtPlayerRuntime> {
         RUNTIME.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn geometry_file_path(app: &AppHandle) -> Option<PathBuf> {
+        app.path()
+            .app_data_dir()
+            .ok()
+            .map(|dir| dir.join(GEOMETRY_FILE_NAME))
+    }
+
+    fn ensure_geometry_loaded(app: &AppHandle) {
+        {
+            let st = lock_runtime();
+            if st.geometry_loaded {
+                return;
+            }
+        }
+        let loaded = geometry_file_path(app)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<PersistedGeometry>(&raw).ok());
+        let mut st = lock_runtime();
+        if !st.geometry_loaded {
+            if let Some(geo) = loaded {
+                if st.last_pos.is_none() {
+                    if let (Some(x), Some(y)) = (geo.last_pos_x, geo.last_pos_y) {
+                        if x > -10000 && y > -10000 {
+                            st.last_pos = Some(PhysicalPosition::new(x, y));
+                        }
+                    }
+                }
+                st.geometry = geo;
+            }
+            st.geometry_loaded = true;
+        }
+    }
+
+    fn persist_geometry_async(app: &AppHandle, geo: PersistedGeometry) {
+        let Some(path) = geometry_file_path(app) else {
+            return;
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string(&geo) {
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, json).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        });
+    }
+
+    fn record_user_geometry(
+        app: &AppHandle,
+        my_gen: u64,
+        logical_size: Option<(f64, f64)>,
+        outer_pos: Option<PhysicalPosition<i32>>,
+    ) {
+        let snapshot = {
+            let mut st = lock_runtime();
+            if st.active_gen != my_gen {
+                return;
+            }
+            let mut changed = false;
+            if let Some((lw, lh)) = logical_size {
+                if lw.is_finite() && lh.is_finite() && lw >= 240.0 && lh >= 180.0 {
+                    let ratio = st.last_ratio.unwrap_or_else(|| (lw / lh).clamp(0.42, 2.34));
+                    if ratio >= 1.05 {
+                        let w = lw.round();
+                        if st.geometry.landscape_w != Some(w) {
+                            st.geometry.landscape_w = Some(w);
+                            changed = true;
+                        }
+                    } else if ratio <= 0.95 {
+                        let h = lh.round();
+                        if st.geometry.portrait_h != Some(h) {
+                            st.geometry.portrait_h = Some(h);
+                            changed = true;
+                        }
+                    } else {
+                        let w = lw.round();
+                        if st.geometry.square_w != Some(w) {
+                            st.geometry.square_w = Some(w);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if let Some(pos) = outer_pos {
+                if pos.x > -10000 && pos.y > -10000 {
+                    st.last_pos = Some(pos);
+                    if st.geometry.last_pos_x != Some(pos.x)
+                        || st.geometry.last_pos_y != Some(pos.y)
+                    {
+                        st.geometry.last_pos_x = Some(pos.x);
+                        st.geometry.last_pos_y = Some(pos.y);
+                        changed = true;
+                    }
+                }
+            }
+            changed.then(|| st.geometry.clone())
+        };
+        if let Some(geo) = snapshot {
+            persist_geometry_async(app, geo);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    fn enforce_aspect_bounds(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        edge: usize,
+        ratio: f64,
+        nc_w: i32,
+        nc_h: i32,
+        min_cw: i32,
+        min_ch: i32,
+    ) -> (i32, i32, i32, i32) {
+        let r = ratio.clamp(9.0 / 21.0, 21.0 / 9.0);
+        let cur_cw = (right - left - nc_w).max(1) as f64;
+        let cur_ch = (bottom - top - nc_h).max(1) as f64;
+
+        let (mut cw, mut ch) = match edge {
+            1 | 2 => (cur_cw, cur_cw / r),
+            3 | 6 => (cur_ch * r, cur_ch),
+            _ => {
+                // Orthogonal projection of (cur_cw, cur_ch) onto aspect ray (t * r, t).
+                let t = (cur_cw * r + cur_ch) / (r * r + 1.0);
+                (t * r, t)
+            }
+        };
+
+        let min_w = min_cw.max(1) as f64;
+        let min_h = min_ch.max(1) as f64;
+        if cw < min_w {
+            cw = min_w;
+            ch = cw / r;
+        }
+        if ch < min_h {
+            ch = min_h;
+            cw = ch * r;
+        }
+
+        let new_w = (cw.round() as i32).max(min_cw) + nc_w;
+        let new_h = (ch.round() as i32).max(min_ch) + nc_h;
+
+        match edge {
+            1 => (right - new_w, top, right, top + new_h),
+            2 => (left, top, left + new_w, top + new_h),
+            3 => (left, bottom - new_h, left + new_w, bottom),
+            4 => (right - new_w, bottom - new_h, right, bottom),
+            5 => (left, bottom - new_h, left + new_w, bottom),
+            6 => (left, top, left + new_w, top + new_h),
+            7 => (right - new_w, top, right, top + new_h),
+            _ => (left, top, left + new_w, top + new_h),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod win_aspect {
+        use super::{enforce_aspect_bounds, record_user_geometry, ACTIVE_RATIO_BITS};
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tauri::{AppHandle, PhysicalPosition, WebviewWindow};
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+            Graphics::Gdi::{
+                RedrawWindow, ScreenToClient, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
+            },
+            UI::{
+                Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+                WindowsAndMessaging::{
+                    GetClientRect, GetParent, GetWindowRect, IsIconic, IsZoomed, SetWindowPos,
+                    NCCALCSIZE_PARAMS, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
+                    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_MOVE, WM_MOVING, WM_NCCALCSIZE,
+                    WM_NCDESTROY, WM_SIZE, WM_WINDOWPOSCHANGED,
+                },
+            },
+        };
+
+        const EXT_PLAYER_SUBCLASS_ID: usize = 0x4847_4550;
+        const WM_SIZING: u32 = 0x0214;
+
+        struct ExtPlayerSubclassState {
+            app: AppHandle,
+            my_gen: u64,
+            wv_hwnd: HWND,
+            controller: ICoreWebView2Controller,
+            scale_bits: AtomicU64,
+            syncing: Cell<bool>,
+        }
+
+        unsafe fn sync_bounds(parent_hwnd: HWND, state: &ExtPlayerSubclassState, force: bool) {
+            if state.syncing.replace(true) {
+                return;
+            }
+            if !parent_hwnd.is_invalid()
+                && !state.wv_hwnd.is_invalid()
+                && !IsIconic(parent_hwnd).as_bool()
+            {
+                let mut client = RECT::default();
+                if GetClientRect(parent_hwnd, &mut client).is_ok() {
+                    let width = client.right - client.left;
+                    let height = client.bottom - client.top;
+                    if width > 0 && height > 0 {
+                        let mut need_pos = force;
+                        if !need_pos {
+                            let mut wv_rect = RECT::default();
+                            if GetWindowRect(state.wv_hwnd, &mut wv_rect).is_ok() {
+                                let mut tl = POINT {
+                                    x: wv_rect.left,
+                                    y: wv_rect.top,
+                                };
+                                let mapped = ScreenToClient(parent_hwnd, &mut tl).as_bool();
+                                let cw = wv_rect.right - wv_rect.left;
+                                let ch = wv_rect.bottom - wv_rect.top;
+                                if !mapped || tl.x != 0 || tl.y != 0 || cw != width || ch != height
+                                {
+                                    need_pos = true;
+                                }
+                            } else {
+                                need_pos = true;
+                            }
+                        }
+                        if need_pos {
+                            let _ = SetWindowPos(
+                                state.wv_hwnd,
+                                None,
+                                0,
+                                0,
+                                width,
+                                height,
+                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                            );
+                        }
+                        let mut ctrl_bounds = RECT::default();
+                        let ctrl_dirty = force
+                            || need_pos
+                            || state.controller.Bounds(&mut ctrl_bounds).is_err()
+                            || ctrl_bounds.left != 0
+                            || ctrl_bounds.top != 0
+                            || ctrl_bounds.right != width
+                            || ctrl_bounds.bottom != height;
+                        if ctrl_dirty {
+                            let _ = state.controller.SetBounds(RECT {
+                                left: 0,
+                                top: 0,
+                                right: width,
+                                bottom: height,
+                            });
+                            let _ = state.controller.NotifyParentWindowPositionChanged();
+                            let _ = RedrawWindow(
+                                Some(state.wv_hwnd),
+                                None,
+                                None,
+                                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                            );
+                        }
+                    }
+                }
+            }
+            state.syncing.set(false);
+        }
+
+        unsafe extern "system" fn subclass_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            _uid: usize,
+            ref_data: usize,
+        ) -> LRESULT {
+            if ref_data == 0 {
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            }
+            match msg {
+                WM_NCDESTROY => {
+                    let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), EXT_PLAYER_SUBCLASS_ID);
+                    drop(Box::from_raw(ref_data as *mut ExtPlayerSubclassState));
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }
+
+                WM_NCCALCSIZE => {
+                    let proposed = if lparam.0 != 0 {
+                        Some(if wparam.0 == 0 {
+                            *(lparam.0 as *const RECT)
+                        } else {
+                            (*(lparam.0 as *const NCCALCSIZE_PARAMS)).rgrc[0]
+                        })
+                    } else {
+                        None
+                    };
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if res.0 == 0 {
+                        if let Some(prop) = proposed {
+                            if prop.right > prop.left && prop.bottom > prop.top {
+                                let target = if wparam.0 == 0 {
+                                    &mut *(lparam.0 as *mut RECT)
+                                } else {
+                                    &mut (*(lparam.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0]
+                                };
+                                let clamped = RECT {
+                                    left: target.left.max(prop.left),
+                                    top: target.top.max(prop.top),
+                                    right: target.right.min(prop.right),
+                                    bottom: target.bottom.min(prop.bottom),
+                                };
+                                if clamped.right > clamped.left && clamped.bottom > clamped.top {
+                                    *target = clamped;
+                                }
+                            }
+                        }
+                    }
+                    res
+                }
+
+                WM_SIZING => {
+                    if lparam.0 != 0 && !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                        let ratio = f64::from_bits(ACTIVE_RATIO_BITS.load(Ordering::Acquire));
+                        if ratio.is_finite() && ratio > 0.1 {
+                            let state = &*(ref_data as *const ExtPlayerSubclassState);
+                            let scale = f64::from_bits(state.scale_bits.load(Ordering::Acquire))
+                                .clamp(0.5, 4.0);
+                            let mut cur_win = RECT::default();
+                            let mut cur_cli = RECT::default();
+                            let (nc_w, nc_h) = if GetWindowRect(hwnd, &mut cur_win).is_ok()
+                                && GetClientRect(hwnd, &mut cur_cli).is_ok()
+                            {
+                                (
+                                    ((cur_win.right - cur_win.left)
+                                        - (cur_cli.right - cur_cli.left))
+                                        .max(0),
+                                    ((cur_win.bottom - cur_win.top)
+                                        - (cur_cli.bottom - cur_cli.top))
+                                        .max(0),
+                                )
+                            } else {
+                                (0, 0)
+                            };
+                            let min_cw = (260.0 * scale).round() as i32;
+                            let min_ch = (200.0 * scale).round() as i32;
+                            let rect = &mut *(lparam.0 as *mut RECT);
+                            let (nl, nt, nr, nb) = enforce_aspect_bounds(
+                                rect.left,
+                                rect.top,
+                                rect.right,
+                                rect.bottom,
+                                wparam.0,
+                                ratio,
+                                nc_w,
+                                nc_h,
+                                min_cw,
+                                min_ch,
+                            );
+                            rect.left = nl;
+                            rect.top = nt;
+                            rect.right = nr;
+                            rect.bottom = nb;
+                            return LRESULT(1);
+                        }
+                    }
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }
+
+                WM_SIZE => {
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if wparam.0 != SIZE_MINIMIZED as usize {
+                        let state = &*(ref_data as *const ExtPlayerSubclassState);
+                        sync_bounds(hwnd, state, false);
+                    }
+                    res
+                }
+
+                WM_WINDOWPOSCHANGED => {
+                    let flags = if lparam.0 != 0 {
+                        Some((*(lparam.0 as *const WINDOWPOS)).flags)
+                    } else {
+                        None
+                    };
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    let state = &*(ref_data as *const ExtPlayerSubclassState);
+                    if flags.is_none_or(|f| (f & SWP_NOSIZE).0 == 0 || (f & SWP_FRAMECHANGED).0 != 0)
+                    {
+                        sync_bounds(hwnd, state, false);
+                    } else if flags.is_some_and(|f| (f & SWP_NOMOVE).0 == 0) {
+                        let _ = state.controller.NotifyParentWindowPositionChanged();
+                    }
+                    res
+                }
+
+                WM_EXITSIZEMOVE => {
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    let state = &*(ref_data as *const ExtPlayerSubclassState);
+                    sync_bounds(hwnd, state, true);
+                    if !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                        let mut cli = RECT::default();
+                        let mut wr = RECT::default();
+                        let scale = f64::from_bits(state.scale_bits.load(Ordering::Acquire))
+                            .clamp(0.5, 4.0);
+                        let logical_size = if GetClientRect(hwnd, &mut cli).is_ok() {
+                            let cw = (cli.right - cli.left) as f64 / scale;
+                            let ch = (cli.bottom - cli.top) as f64 / scale;
+                            (cw >= 240.0 && ch >= 180.0).then_some((cw, ch))
+                        } else {
+                            None
+                        };
+                        let outer_pos = GetWindowRect(hwnd, &mut wr)
+                            .ok()
+                            .map(|_| PhysicalPosition::new(wr.left, wr.top));
+                        record_user_geometry(&state.app, state.my_gen, logical_size, outer_pos);
+                    }
+                    res
+                }
+
+                WM_DPICHANGED => {
+                    let state = &*(ref_data as *const ExtPlayerSubclassState);
+                    let dpi = (wparam.0 & 0xFFFF) as f64;
+                    if dpi >= 48.0 {
+                        state
+                            .scale_bits
+                            .store((dpi / 96.0).clamp(0.5, 4.0).to_bits(), Ordering::Release);
+                    }
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    sync_bounds(hwnd, state, true);
+                    res
+                }
+
+                WM_MOVE | WM_MOVING => {
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    let state = &*(ref_data as *const ExtPlayerSubclassState);
+                    let _ = state.controller.NotifyParentWindowPositionChanged();
+                    res
+                }
+
+                _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+            }
+        }
+
+        pub fn install(app: AppHandle, win: &WebviewWindow, my_gen: u64, initial_scale: f64) {
+            let scale = if initial_scale.is_finite() && initial_scale > 0.0 {
+                initial_scale
+            } else {
+                1.0
+            };
+            let _ = win.with_webview(move |platform| unsafe {
+                let controller = platform.controller();
+                let mut wv_hwnd = HWND::default();
+                if controller.ParentWindow(&mut wv_hwnd).is_err() || wv_hwnd.is_invalid() {
+                    return;
+                }
+                let Ok(parent_hwnd) = GetParent(wv_hwnd) else {
+                    return;
+                };
+                if parent_hwnd.is_invalid() {
+                    return;
+                }
+                let ptr = Box::into_raw(Box::new(ExtPlayerSubclassState {
+                    app,
+                    my_gen,
+                    wv_hwnd,
+                    controller,
+                    scale_bits: AtomicU64::new(scale.to_bits()),
+                    syncing: Cell::new(false),
+                }));
+                if !SetWindowSubclass(
+                    parent_hwnd,
+                    Some(subclass_proc),
+                    EXT_PLAYER_SUBCLASS_ID,
+                    ptr as usize,
+                )
+                .as_bool()
+                {
+                    drop(Box::from_raw(ptr));
+                } else {
+                    sync_bounds(parent_hwnd, &*ptr, false);
+                }
+            });
+        }
     }
 
     fn work_area_from_monitor(monitor: &Monitor) -> Option<WorkArea> {
@@ -196,17 +713,22 @@ mod imp {
         stage_width: Option<f64>,
         stage_height: Option<f64>,
         area: WorkArea,
+        geometry: &PersistedGeometry,
     ) -> (f64, f64, f64) {
         let ratio = compute_ratio(width, height, landscape_video);
-        let max_w = (area.width * 0.86).max(480.0);
-        let max_h = ((area.height - 40.0) * 0.88).max(420.0);
+        let max_w = (area.width * 0.90).max(480.0);
+        let max_h = (area.height * 0.90).max(400.0);
 
         let (mut w, mut h) = if ratio >= 1.05 {
-            let min_w = 760.0_f64.min(max_w);
-            let base_w = stage_width
-                .filter(|v| v.is_finite() && *v > 200.0)
-                .unwrap_or(area.width * 0.64)
-                .clamp(min_w, max_w);
+            let min_w = 360.0_f64.min(max_w);
+            let default_min_w = 680.0_f64.min(max_w);
+            let base_w = match geometry.landscape_w.filter(|v| v.is_finite() && *v >= 260.0) {
+                Some(saved) => saved.clamp(min_w, max_w),
+                None => stage_width
+                    .filter(|v| v.is_finite() && *v > 200.0)
+                    .unwrap_or(area.width * 0.64)
+                    .clamp(default_min_w, max_w),
+            };
             let mut calc_w = base_w.round();
             let mut calc_h = (calc_w / ratio).round();
             if calc_h > max_h {
@@ -215,34 +737,45 @@ mod imp {
             }
             (calc_w, calc_h)
         } else if ratio <= 0.95 {
-            let min_h = 620.0_f64.min(max_h);
-            let base_h = stage_height
-                .filter(|v| v.is_finite() && *v > 240.0)
-                .unwrap_or(area.height * 0.82)
-                .clamp(min_h, max_h);
+            let min_h = 340.0_f64.min(max_h);
+            let default_min_h = 580.0_f64.min(max_h);
+            let base_h = match geometry.portrait_h.filter(|v| v.is_finite() && *v >= 240.0) {
+                Some(saved) => saved.clamp(min_h, max_h),
+                None => stage_height
+                    .filter(|v| v.is_finite() && *v > 240.0)
+                    .unwrap_or(area.height * 0.82)
+                    .clamp(default_min_h, max_h),
+            };
             let mut calc_h = base_h.round();
-            let calc_w = (calc_h * ratio)
-                .round()
-                .clamp(380.0_f64.min(max_w), max_w);
-            let expected_h = (calc_w / ratio).round();
-            if expected_h <= max_h && expected_h >= min_h {
-                calc_h = expected_h;
+            let mut calc_w = (calc_h * ratio).round();
+            if calc_w > max_w {
+                calc_w = max_w.round();
+                calc_h = (calc_w / ratio).round();
+            }
+            let min_pw = 260.0_f64.min(max_w);
+            if calc_w < min_pw {
+                calc_w = min_pw.round();
+                calc_h = (calc_w / ratio).round().min(max_h);
             }
             (calc_w, calc_h)
         } else {
             let cap = max_w.min(max_h);
-            let min_sq = 560.0_f64.min(cap);
-            let base = stage_height
-                .filter(|v| v.is_finite() && *v > 240.0)
-                .unwrap_or(area.height * 0.72)
-                .clamp(min_sq, cap);
+            let min_sq = 300.0_f64.min(cap);
+            let default_min_sq = 520.0_f64.min(cap);
+            let base = match geometry.square_w.filter(|v| v.is_finite() && *v >= 240.0) {
+                Some(saved) => saved.clamp(min_sq, cap),
+                None => stage_height
+                    .filter(|v| v.is_finite() && *v > 240.0)
+                    .unwrap_or(area.height * 0.72)
+                    .clamp(default_min_sq, cap),
+            };
             let calc_w = base.round();
             let calc_h = (calc_w / ratio).round().min(max_h);
             (calc_w, calc_h)
         };
 
-        w = w.max(360.0).min(max_w).round();
-        h = h.max(260.0).min(max_h).round();
+        w = w.max(260.0).min(max_w).round();
+        h = h.max(200.0).min(max_h).round();
         (w, h, ratio)
     }
 
@@ -284,7 +817,7 @@ mod imp {
             }
         }
         let gap = 16.0;
-        let max_y = (area.y + area.height - win_h - 36.0).max(area.y);
+        let max_y = (area.y + area.height - win_h - 12.0).max(area.y);
         if let Some(main_win) = app.get_window("main") {
             if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
                 let scale = main_win
@@ -306,7 +839,7 @@ mod imp {
             }
         }
         let fallback_x = area.x + ((area.width - win_w) * 0.72).max(16.0);
-        let fallback_y = area.y + ((area.height - win_h - 36.0) * 0.46).max(16.0);
+        let fallback_y = area.y + ((area.height - win_h - 12.0) * 0.46).max(16.0);
         (fallback_x.round(), fallback_y.round())
     }
 
@@ -413,8 +946,70 @@ mod imp {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
+    fn schedule_non_win_resize_settle(app: AppHandle, my_gen: u64, seq: u64) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let ratio = {
+                    let st = lock_runtime();
+                    if st.active_gen != my_gen || st.resize_debounce_seq != seq {
+                        return;
+                    }
+                    st.last_ratio.unwrap_or(16.0 / 9.0)
+                };
+                let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) else {
+                    return;
+                };
+                if win.is_maximized().unwrap_or(false)
+                    || win.is_fullscreen().unwrap_or(false)
+                    || win.is_minimized().unwrap_or(false)
+                {
+                    return;
+                }
+                let Ok(inner) = win.inner_size() else {
+                    return;
+                };
+                let scale = win
+                    .scale_factor()
+                    .ok()
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .unwrap_or(1.0);
+                let lw = (inner.width as f64) / scale;
+                let lh = (inner.height as f64) / scale;
+                if lw < 240.0 || lh < 180.0 {
+                    return;
+                }
+                let cur_ratio = lw / lh;
+                let (final_w, final_h) = if (cur_ratio - ratio).abs() / ratio > 0.025 {
+                    let target_w = lw.max(260.0).round();
+                    let target_h = (target_w / ratio).max(200.0).round();
+                    let final_w = (target_h * ratio).max(260.0).round();
+                    {
+                        let mut st = lock_runtime();
+                        if st.active_gen == my_gen {
+                            st.ignore_resize_once = true;
+                        }
+                    }
+                    let _ = win.set_size(Size::Logical(LogicalSize::new(final_w, target_h)));
+                    (final_w, target_h)
+                } else {
+                    (lw, lh)
+                };
+                let pos = win.outer_position().ok();
+                record_user_geometry(&app, my_gen, Some((final_w, final_h)), pos);
+            })
+            .await;
+        });
+    }
+
     fn open_blocking(app: AppHandle, mut payload: ExtPlayerSessionPayload) -> Result<(), String> {
+        ensure_geometry_loaded(&app);
         let area = main_work_area(&app);
+        let saved_geo = {
+            let st = lock_runtime();
+            st.geometry.clone()
+        };
         let (win_w, win_h, new_ratio) = compute_target_size(
             payload.width,
             payload.height,
@@ -422,7 +1017,9 @@ mod imp {
             payload.stage_width,
             payload.stage_height,
             area,
+            &saved_geo,
         );
+        ACTIVE_RATIO_BITS.store(new_ratio.to_bits(), Ordering::Release);
 
         let (last_pos, prev_ratio) = {
             let mut st = lock_runtime();
@@ -441,7 +1038,12 @@ mod imp {
             let _ = existing.set_always_on_top(payload.always_on_top);
             let is_max = existing.is_maximized().unwrap_or(false);
             let is_fs = existing.is_fullscreen().unwrap_or(false);
-            if !is_max && !is_fs && prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.08) {
+            if !is_max && !is_fs && prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025) {
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let mut st = lock_runtime();
+                    st.ignore_resize_once = true;
+                }
                 let _ = existing.set_size(Size::Logical(LogicalSize::new(win_w, win_h)));
             }
             if existing.is_minimized().unwrap_or(false) {
@@ -473,10 +1075,11 @@ mod imp {
             WebviewWindowBuilder::new(&app, EXT_PLAYER_LABEL, WebviewUrl::App("index.html".into()))
                 .title(&title)
                 .inner_size(win_w, win_h)
-                .min_inner_size(360.0, 260.0)
+                .min_inner_size(240.0, 180.0)
                 .position(pos_x, pos_y)
                 .visible(true)
-                .decorations(true)
+                .decorations(false)
+                .shadow(true)
                 .resizable(true)
                 .minimizable(true)
                 .maximizable(true)
@@ -498,6 +1101,12 @@ mod imp {
             }
         };
 
+        #[cfg(target_os = "windows")]
+        {
+            let initial_scale = win.scale_factor().unwrap_or(area.scale);
+            win_aspect::install(app.clone(), &win, my_gen, initial_scale);
+        }
+
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if let Some(wv) = app.get_webview(EXT_PLAYER_LABEL) {
             crate::linux_webview::configure(&wv);
@@ -511,6 +1120,24 @@ mod imp {
                     if st.active_gen == my_gen {
                         st.last_pos = Some(*pos);
                     }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            WindowEvent::Resized(size) => {
+                if size.width > 0 && size.height > 0 {
+                    let next_seq = {
+                        let mut st = lock_runtime();
+                        if st.active_gen != my_gen {
+                            return;
+                        }
+                        if st.ignore_resize_once {
+                            st.ignore_resize_once = false;
+                            return;
+                        }
+                        st.resize_debounce_seq = st.resize_debounce_seq.wrapping_add(1);
+                        st.resize_debounce_seq
+                    };
+                    schedule_non_win_resize_settle(app_for_ev.clone(), my_gen, next_seq);
                 }
             }
             WindowEvent::Destroyed => {
@@ -640,27 +1267,28 @@ mod imp {
         let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) else {
             return;
         };
+        let new_ratio = compute_ratio(width, height, width >= height);
+        ACTIVE_RATIO_BITS.store(new_ratio.to_bits(), Ordering::Release);
         if win.is_maximized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
             return;
         }
-        let new_ratio = compute_ratio(width, height, width >= height);
-        let (should_resize, stage_w, stage_h) = {
+        let (should_resize, stage_w, stage_h, saved_geo) = {
             let mut st = lock_runtime();
             let changed = st
                 .last_ratio
-                .is_none_or(|prev| (prev - new_ratio).abs() > 0.08);
-            if !changed {
-                return;
-            }
+                .is_none_or(|prev| (prev - new_ratio).abs() > 0.025);
             st.last_ratio = Some(new_ratio);
             if let Some(ref mut s) = st.session {
                 s.width = width;
                 s.height = height;
                 s.landscape_video = width >= height;
             }
+            if !changed {
+                return;
+            }
             let sw = st.session.as_ref().and_then(|s| s.stage_width);
             let sh = st.session.as_ref().and_then(|s| s.stage_height);
-            (true, sw, sh)
+            (true, sw, sh, st.geometry.clone())
         };
         if !should_resize {
             return;
@@ -672,7 +1300,12 @@ mod imp {
             .and_then(|m| work_area_from_monitor(&m))
             .unwrap_or_else(|| main_work_area(app));
         let (target_w, target_h, _) =
-            compute_target_size(width, height, width >= height, stage_w, stage_h, area);
+            compute_target_size(width, height, width >= height, stage_w, stage_h, area, &saved_geo);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut st = lock_runtime();
+            st.ignore_resize_once = true;
+        }
         let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
     }
 

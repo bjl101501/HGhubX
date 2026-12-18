@@ -68,6 +68,7 @@ type Props = {
   onToggleQuality?: () => void;
   onOpenLines?: () => void;
   onOpenShortcuts?: () => void;
+  leftExtraControls?: ReactNode; // [fork-ext]
   extraControls?: ReactNode; // [fork-ext]
 };
 
@@ -199,7 +200,7 @@ export default function PlayerControls({
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onFullscreen,
-  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, extraControls,
+  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, leftExtraControls, extraControls,
 }: Props) {
   const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
   const speedOpen = openMenu === "speed";
@@ -297,6 +298,7 @@ export default function PlayerControls({
         <Button className="player-control primary-play" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} data-tooltip={paused ? tr("player.playSpace") : tr("player.pauseSpace")} onClick={onToggle}>
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
         </Button>
+        {leftExtraControls}
         {onReplay && (
           <Button className="player-control player-replay-btn" aria-label={tr("player.replay")} data-tooltip={`${tr("player.replay")} R`} onClick={onReplay}>
             <IRefresh size={17} strokeWidth={1.7} />
@@ -444,7 +446,6 @@ export default function PlayerControls({
               onChange={(e) => onVolume(Number(e.target.value))} />
           </div>
         </div>
-        {extraControls}
         <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
         {onOpenShortcuts && (
           <Button className="player-control player-shortcuts-btn" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
@@ -468,6 +469,7 @@ export default function PlayerControls({
             {portraitDocked ? <IPortraitDockExit size={19} strokeWidth={1.65} /> : <IPortraitDock size={19} strokeWidth={1.65} />}
           </Button>
         )}
+        {extraControls}
         <Button className="player-control player-fullscreen-btn" aria-label={fullscreen ? tr("feed.exitFullscreen") : tr("common.fullscreen")} data-tooltip={fullscreen ? tr("player.exitFullscreenEsc") : tr("player.fullscreenF")} onClick={onFullscreen}>
           {fullscreen ? <ICompress size={19} strokeWidth={1.6} /> : <IExpand size={19} strokeWidth={1.6} />}
         </Button>

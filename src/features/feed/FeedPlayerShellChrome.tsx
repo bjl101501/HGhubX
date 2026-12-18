@@ -172,7 +172,7 @@ export function FeedPlayerShellChrome({
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
   const desktopExtControls = useDesktopFeedExt({ // [fork-ext]
     isDesktop, active, paused, duration, rate, muted, volume, preferHevc, qualityPlan, activeQuality,
-    curId, curEp, kind, meta, episodes, post, landscapeVideo, videoRef, playbackClock, pickEp,
+    curId, curEp, kind, meta, episodes, post, landscapeVideo, videoRef, playbackClock, pickEp, toast,
   });
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {
@@ -350,7 +350,8 @@ export function FeedPlayerShellChrome({
           onPortraitDock={portraitDockSupported ? () => { void togglePortraitDock(); } : undefined}
           onFullscreen={toggleFull}
           onNext={onNext}
-          extraControls={desktopExtControls}
+          leftExtraControls={desktopExtControls.leftControls} // [fork-ext]
+          extraControls={desktopExtControls.rightControls} // [fork-ext]
         />
       )}
 

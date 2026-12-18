@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatUserError } from "../shared/api/errorFormat";
 import type { Episode } from "../shared/api/types";
 import { tr } from "../shared/i18n";
@@ -91,11 +91,14 @@ export function DownloadModal() {
   const [starting, setStarting] = useState(false);
   const [dirDraft, setDirDraft] = useState("");
   const [savingDir, setSavingDir] = useState(false);
+  const [dirSaved, setDirSaved] = useState(false);
+  const lastClickedEpRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!ctx) return;
     const defEp = ctx.currentEp || effectiveEpisodes[0]?.ep_num || 1;
     setSelectedEps([defEp]);
+    lastClickedEpRef.current = defEp;
     setMergeEpisodes(true);
     const idx = effectiveEpisodes.findIndex((e) => e.ep_num === defEp);
     setEpChunk(idx >= 0 ? Math.floor(idx / CHUNK_SIZE) : 0);
@@ -114,7 +117,19 @@ export function DownloadModal() {
     [effectiveEpisodes, epChunk],
   );
 
-  const toggleEp = (epNum: number) => {
+  const toggleEp = (epNum: number, shiftKey = false) => {
+    const anchor = lastClickedEpRef.current;
+    lastClickedEpRef.current = epNum;
+    if (shiftKey && anchor !== null) {
+      const aIdx = effectiveEpisodes.findIndex((e) => e.ep_num === anchor);
+      const bIdx = effectiveEpisodes.findIndex((e) => e.ep_num === epNum);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const [from, to] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+        const rangeNums = effectiveEpisodes.slice(from, to + 1).map((e) => e.ep_num);
+        setSelectedEps((prev) => Array.from(new Set([...prev, ...rangeNums])));
+        return;
+      }
+    }
     setSelectedEps((prev) =>
       prev.includes(epNum) ? prev.filter((x) => x !== epNum) : [...prev, epNum],
     );
@@ -157,6 +172,8 @@ export function DownloadModal() {
     setSavingDir(true);
     try {
       await updateDownloadDir(dirDraft.trim());
+      setDirSaved(true);
+      window.setTimeout(() => setDirSaved(false), 1800);
     } finally {
       setSavingDir(false);
     }
@@ -268,7 +285,7 @@ export function DownloadModal() {
                         aria-pressed={selected}
                         title={epLabel}
                         className={`ext-dl-ep-chip ${selected ? "is-selected" : ""}`}
-                        onClick={() => toggleEp(ep.ep_num)}
+                        onClick={(e) => toggleEp(ep.ep_num, e.shiftKey)}
                       >
                         {epLabel}
                       </button>
@@ -335,7 +352,7 @@ export function DownloadModal() {
                     disabled={savingDir || !dirDraft.trim()}
                     onClick={() => void handleSaveDir()}
                   >
-                    {tr("ext.downloadDirSave")}
+                    {dirSaved ? tr("ext.downloadDirSaved") : tr("ext.downloadDirSave")}
                   </Button>
                 </div>
                 {settings && !settings.ffmpegAvailable && (
@@ -375,6 +392,7 @@ export function DownloadModal() {
                             <div className="text-[13px] font-semibold truncate">{task.title}</div>
                             <div className="text-[11px] text-mut mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
                               <span className={statusTextClass(task.status)}>{statusLabel(task.status)}</span>
+                              {active && pct > 0 && <span>{`${pct}%`}</span>}
                               {task.episodeRangeLabel && <span>{task.episodeRangeLabel}</span>}
                               {epProgress && <span>{epProgress}</span>}
                               {segInfo && <span>{segInfo}</span>}

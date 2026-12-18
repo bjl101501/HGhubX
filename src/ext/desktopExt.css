@@ -1,4 +1,4 @@
-/* Desktop Fork Extensions: video-info toggle, standalone popout / mini-player, and download manager */
+/* Desktop Fork Extensions: video-info toggle, reused borderless standalone player, social rail, and downloads */
 
 html[data-ext-video-info="hidden"] .desktop-video-meta {
   opacity: 0 !important;
@@ -35,266 +35,257 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
   background: rgba(255, 255, 255, 0.16) !important;
 }
 
-.ext-player-btn.is-copied {
+.ext-player-btn.is-copied,
+.ext-social-btn.is-copied {
   color: #4ade80 !important;
 }
 
-/* Standalone Desktop Popout Player Window (ext-player) */
-.ext-popout-root {
-  position: fixed;
-  inset: 0;
-  background: #000;
-  color: #fff;
-  overflow: hidden;
+/* Keep right-edge tooltips inside viewport on both control bar and right action rail */
+@media (hover: hover) and (pointer: fine) {
+  .desktop-control-row .ext-player-btn[data-tooltip]:hover::after,
+  .desktop-control-row .ext-player-btn[data-tooltip]:focus-visible::after {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+
+  .desktop-social .ext-social-btn[data-tooltip]:hover::after,
+  .desktop-social .ext-social-btn[data-tooltip]:focus-visible::after {
+    left: auto;
+    right: calc(100% + 10px);
+    bottom: 50%;
+    transform: translateY(50%);
+  }
+
+  .ext-popout-header > button[data-tooltip]:hover::after,
+  .ext-popout-header > button[data-tooltip]:focus-visible::after {
+    top: calc(100% + 8px);
+    bottom: auto;
+    left: 0;
+    right: auto;
+    transform: none;
+  }
+
+  .ext-popout-win-tools > button[data-tooltip]:hover::after,
+  .ext-popout-win-tools > button[data-tooltip]:focus-visible::after {
+    top: calc(100% + 8px);
+    bottom: auto;
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}
+
+/* Tighten right rail spacing on shorter desktop windows so Copy + Download above Like never clip */
+@media (max-height: 720px) {
+  .desktop-social {
+    gap: 11px;
+    bottom: 76px;
+  }
+
+  .desktop-browse-inline {
+    gap: 6px;
+    padding-bottom: 10px;
+    margin-bottom: 2px;
+  }
+}
+
+/* Reused Original Desktop Player inside Borderless Standalone Window (ext-player) */
+.ext-popout-surface {
+  border-radius: 0 !important;
+  background: #000 !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
   user-select: none;
 }
 
-.ext-popout-video-stage {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  background: #000;
+html[data-desktop-fs="true"] .ext-popout-surface {
+  box-shadow: none !important;
 }
 
-.ext-popout-center-play {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  z-index: 3;
+.ext-popout-header {
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  gap: 10px;
 }
 
-.ext-popout-center-play > button {
-  pointer-events: auto;
-  width: 60px;
-  height: 60px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.64);
-  color: #fff;
-  display: grid;
-  place-items: center;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
-  cursor: pointer;
-  transition: transform 0.15s ease, background 0.15s ease;
+.ext-popout-header > button {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
 }
 
-.ext-popout-center-play > button:hover {
-  background: rgba(0, 0, 0, 0.8);
-  transform: scale(1.05);
-}
-
-.ext-popout-chrome {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-  background: linear-gradient(
-    to bottom,
-    rgba(0, 0, 0, 0.62) 0%,
-    rgba(0, 0, 0, 0) 22%,
-    rgba(0, 0, 0, 0) 68%,
-    rgba(0, 0, 0, 0.8) 100%
-  );
-}
-
-.ext-popout-root.is-chrome-visible .ext-popout-chrome,
-.ext-popout-root.is-paused .ext-popout-chrome,
-.ext-popout-root.is-scrubbing .ext-popout-chrome {
-  opacity: 1;
-}
-
-.ext-popout-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px 8px;
-  pointer-events: auto;
-}
-
-.ext-popout-top-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+.ext-popout-header > span {
   flex: 1;
+  min-width: 0;
+  max-width: none;
+  font-size: 13.5px;
 }
 
-.ext-popout-ep-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  background: rgba(18, 20, 26, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(10px);
-  white-space: nowrap;
+.ext-popout-header > small {
+  margin-left: 0;
+  flex-shrink: 0;
 }
 
-.ext-popout-top-actions {
+.ext-popout-win-tools {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
 }
 
-.ext-popout-bottom {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 16px 14px;
-  pointer-events: auto;
-}
-
-.ext-popout-scrub {
-  position: relative;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-  touch-action: none;
-}
-
-.ext-popout-scrub-track {
-  position: relative;
-  width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.28);
-  overflow: visible;
-  transition: height 0.12s ease;
-}
-
-.ext-popout-scrub:hover .ext-popout-scrub-track,
-.ext-popout-root.is-scrubbing .ext-popout-scrub-track {
-  height: 6px;
-}
-
-.ext-popout-controls-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-
-.ext-popout-controls-left,
-.ext-popout-controls-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ext-popout-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+.ext-popout-win-tools > button {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  color: rgba(255, 255, 255, 0.92);
-  background: rgba(18, 20, 26, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(10px);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(32 34 40 / 0.86);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  color: #e8ecf2;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-.ext-popout-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.28);
+.ext-popout-win-tools > button:hover {
+  background: rgb(56 58 66 / 0.92);
+  border-color: rgb(255 255 255 / 0.28);
   color: #fff;
 }
 
-.ext-popout-btn:disabled {
-  opacity: 0.36;
-  cursor: default;
-}
-
-.ext-popout-btn.is-active {
+.ext-popout-win-tools > button.is-active {
   color: var(--accent, #ff3b5c);
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 59, 92, 0.45);
+  border-color: rgb(255 59 92 / 0.48);
+  background: rgb(42 26 32 / 0.9);
 }
 
-.ext-popout-btn.is-copied {
-  color: #4ade80;
-  border-color: rgba(74, 222, 128, 0.45);
+.ext-popout-win-tools > button.is-close:hover {
+  background: rgba(232, 17, 35, 0.9);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
 }
 
-.ext-popout-restore-btn {
-  width: auto;
-  padding: 0 12px;
-  font-size: 12px;
+.ext-popout-toast {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 65;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(18, 20, 26, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12.5px;
   font-weight: 600;
-}
-
-.ext-popout-rate-btn {
-  width: auto;
-  min-width: 42px;
-  padding: 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.ext-popout-vol-slider {
-  width: 68px;
-  height: 4px;
-  accent-color: var(--accent, #ff3b5c);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.ext-popout-time {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.88);
-  font-variant-numeric: tabular-nums;
-  margin-left: 2px;
+  line-height: 1.25;
   white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-@media (max-width: 500px) {
-  .ext-popout-vol-slider,
-  .ext-popout-rate-btn {
-    display: none;
+/* Responsive compaction for resized standalone player (mirrors upstream portrait-dock rules) */
+@media (max-width: 680px) {
+  .ext-popout-surface .desktop-controls {
+    padding: 0 10px 8px;
   }
 
-  .ext-popout-restore-btn {
-    width: 34px;
+  .ext-popout-surface .desktop-control-row {
+    gap: 2px;
+    min-height: 38px;
+  }
+
+  .ext-popout-surface .player-control {
+    min-width: 30px;
+    min-height: 32px;
+    height: 32px;
+    padding: 0 5px;
+  }
+
+  .ext-popout-surface .player-timecode {
+    font-size: 11px;
+    gap: 2px;
+    margin-left: 3px;
+    white-space: nowrap;
+  }
+
+  .ext-popout-surface .player-volume {
+    position: relative;
+  }
+
+  .ext-popout-surface .player-volume-slider {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 0;
+    width: 0;
     padding: 0;
+    border-radius: 999px;
+    background: rgb(22 25 32 / 0.96);
+    border: 1px solid transparent;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 55;
   }
 
-  .ext-popout-restore-label {
+  .ext-popout-surface .player-volume:hover .player-volume-slider,
+  .ext-popout-surface .player-volume:focus-within .player-volume-slider {
+    width: 92px;
+    padding: 4px 10px;
+    border-color: rgb(255 255 255 / 0.16);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .ext-popout-surface .player-speed-menu {
+    left: auto;
+    right: 0;
+    transform: none;
+    max-width: calc(100vw - 20px);
+  }
+
+  .ext-popout-surface .desktop-social {
+    right: 10px;
+    bottom: 78px;
+    gap: 10px;
+  }
+
+  .ext-popout-surface .desktop-social button {
+    width: 40px;
+  }
+
+  .ext-popout-surface .desktop-browse-inline button {
+    width: 34px;
+    height: 34px;
+  }
+
+  .ext-popout-surface .desktop-video-meta {
+    left: 14px;
+    right: 64px;
+    bottom: 78px;
+  }
+}
+
+@media (max-width: 460px) {
+  .ext-popout-surface .player-replay-btn,
+  .ext-popout-surface .player-lock-btn {
     display: none;
   }
 
-  .ext-popout-topbar {
-    padding: 10px 12px 6px;
+  .ext-popout-surface .desktop-control-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
 
-  .ext-popout-bottom {
-    padding: 8px 12px 10px;
+  .ext-popout-surface .player-timecode {
+    order: -1;
+    flex: 0 0 100%;
+    margin: -2px 0 2px 4px;
+    line-height: 1.2;
   }
 
-  .ext-popout-controls-left,
-  .ext-popout-controls-right,
-  .ext-popout-top-actions {
-    gap: 6px;
+  .ext-popout-surface .desktop-social,
+  .ext-popout-surface .desktop-video-meta {
+    bottom: 94px;
   }
 }
 
@@ -499,27 +490,6 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
   z-index: 4;
 }
 
-.ext-mini-center-play {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-}
-
-.ext-mini-center-play > button {
-  pointer-events: auto;
-  width: 44px;
-  height: 44px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.62);
-  color: #fff;
-  display: grid;
-  place-items: center;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  cursor: pointer;
-}
-
 /* Download Modal */
 .ext-dl-modal {
   display: flex;
@@ -527,81 +497,90 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
   max-height: min(82vh, 720px);
 }
 
-.ext-dl-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 0 20px 20px;
-  overflow-y: auto;
-  min-height: 0;
-}
-
 .ext-dl-tabs-wrap {
-  padding: 0 20px 10px;
+  padding: 12px 20px 0;
 }
 
-.ext-dl-card {
-  border-radius: 12px;
-  padding: 12px 14px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.05));
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+.ext-dl-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
 
 .ext-dl-ep-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
   gap: 8px;
-  max-height: 220px;
-  overflow-y: auto;
-  padding: 2px;
 }
 
 .ext-dl-ep-chip {
-  height: 34px;
-  padding: 0 8px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
-  background: var(--surface-1, rgba(255, 255, 255, 0.04));
-  color: var(--ink, inherit);
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--s2, rgba(255, 255, 255, 0.06));
+  color: var(--ink, #f5f5f7);
+  border: 1px solid var(--edge, rgba(255, 255, 255, 0.1));
   cursor: pointer;
-  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  white-space: nowrap;
+}
+
+.ext-dl-ep-chip:hover {
+  border-color: var(--accent, #ff3b5c);
 }
 
 .ext-dl-ep-chip.is-selected {
-  border-color: var(--accent, #ff3b5c);
   background: rgba(255, 59, 92, 0.16);
+  border-color: var(--accent, #ff3b5c);
   color: var(--accent, #ff3b5c);
+  font-weight: 600;
+}
+
+.ext-dl-card {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--s2, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--edge, rgba(255, 255, 255, 0.09));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .ext-dl-progress-bar {
   width: 100%;
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
 }
 
 .ext-dl-progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: #3b82f6;
-  transition: width 0.18s linear, background-color 0.2s ease;
+  background: var(--p-accent, #3b82f6);
+  transition: width 0.2s ease, background-color 0.2s ease;
 }
 
-.ext-dl-progress-fill.is-completed {
-  background: #22c55e;
+.ext-dl-progress-fill.is-queued,
+.ext-dl-progress-fill.is-downloading {
+  background: #3b82f6;
 }
 
 .ext-dl-progress-fill.is-merging {
   background: #f59e0b;
+}
+
+.ext-dl-progress-fill.is-completed {
+  background: #22c55e;
 }
 
 .ext-dl-progress-fill.is-failed {
@@ -609,5 +588,5 @@ html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
 }
 
 .ext-dl-progress-fill.is-cancelled {
-  background: rgba(255, 255, 255, 0.35);
+  background: #6b7280;
 }

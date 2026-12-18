@@ -2,7 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { isMobile } from "../shared/api/api";
 import {
-  useAccount, useNavigation, useSourceState, type Page,
+  useAccount, useNavigation, usePlaybackAudio, useSourceState, type Page,
 } from "../shared/model/store";
 import {
   disposeDownloadBridge, ensureDownloadBridgeReady, openDownloadPicker,
@@ -44,17 +44,19 @@ export function DesktopExtHost() {
   const { tab, stack, setTab, push, pop } = useNavigation();
   const { activeSource, lineEpoch } = useSourceState();
   const { accountScope, addHistory } = useAccount();
+  const { setMuted, setVolume } = usePlaybackAudio();
   const infoVisible = useVideoInfoVisible();
   const downloadModal = useDownloadModalState();
 
   const nativeWindowMode = isNativeExtPlayerSupported();
   const sourceId = activeSource?.id ?? "";
   const inPlayback = isPlaybackRoute(tab, stack);
-  const prevRouteRef = useRef({ tab, stackLen: stack.length, inPlayback });
+  const stackKeys = stack.map((p) => p.key);
+  const prevRouteRef = useRef({ tab, stackLen: stack.length, stackKeys, inPlayback });
   const prevScopeRef = useRef({ sourceId, accountScope, lineEpoch });
 
-  const hostRef = useRef({ stack, setTab, push, pop, addHistory });
-  hostRef.current = { stack, setTab, push, pop, addHistory };
+  const hostRef = useRef({ stack, setTab, push, pop, addHistory, setMuted, setVolume });
+  hostRef.current = { stack, setTab, push, pop, addHistory, setMuted, setVolume };
 
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
@@ -81,9 +83,16 @@ export function DesktopExtHost() {
     };
 
     bind<ExtPlayerLiveState>("hg:ext-player-handback", (state) => {
-      const { stack: curStack, setTab: goTab, push: pushPage, pop: popPage, addHistory: saveHist } = hostRef.current;
+      const {
+        stack: curStack, setTab: goTab, push: pushPage, pop: popPage,
+        addHistory: saveHist, setMuted: syncMuted, setVolume: syncVolume,
+      } = hostRef.current;
       if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
         saveHist(state.videoId, state.ep, state.timeSec, state.duration);
+      }
+      syncMuted(Boolean(state.muted));
+      if (Number.isFinite(state.volume) && state.volume >= 0 && state.volume <= 1) {
+        syncVolume(state.volume);
       }
       clearMiniSessionFromExternal();
       queuePendingRestore({
@@ -193,9 +202,18 @@ export function DesktopExtHost() {
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const prev = prevRouteRef.current;
-    prevRouteRef.current = { tab, stackLen: stack.length, inPlayback };
+    const nextStackKeys = stack.map((p) => p.key);
+    prevRouteRef.current = { tab, stackLen: stack.length, stackKeys: nextStackKeys, inPlayback };
 
     if (prev.inPlayback && !inPlayback) {
+      // Pressing Back / popping a stacked playback page exits playback explicitly:
+      // do not auto-open the standalone player window.
+      const isBackExit = prev.stackKeys.length > 0
+        && tab === prev.tab
+        && nextStackKeys.length < prev.stackKeys.length
+        && nextStackKeys.every((key, idx) => key === prev.stackKeys[idx]);
+      if (isBackExit) return;
+
       if (!getMiniSession() && getAutoMiniEnabled() && canAutoPromoteLiveToMini()) {
         startMiniFromLive("auto", prev.tab, prev.stackLen);
       }

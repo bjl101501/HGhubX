@@ -18,6 +18,17 @@ function notify(): void {
   }
 }
 
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (ev) => {
+    if (ev.key !== STORAGE_KEY) return;
+    const next = ev.newValue === "1";
+    if (visibleState !== next) {
+      visibleState = next;
+      notify();
+    }
+  });
+}
+
 export function getVideoInfoVisible(): boolean {
   return visibleState;
 }

@@ -41,15 +41,19 @@ const hookChecks = [
   },
   {
     file: "src/features/playback/PlayerControls.tsx",
-    needles: ["extraControls?: ReactNode;", "{extraControls}", "[fork-ext]"],
+    needles: ["leftExtraControls?: ReactNode;", "extraControls?: ReactNode;", "{leftExtraControls}", "{extraControls}", "[fork-ext]"],
+  },
+  {
+    file: "src/features/feed/FeedItemChrome.tsx",
+    needles: ["DesktopSocialExtButtons", "<DesktopSocialExtButtons", "[fork-ext]"],
   },
   {
     file: "src/features/feed/FeedPlayerShellChrome.tsx",
-    needles: ["useDesktopFeedExt", "extraControls={desktopExtControls}", "[fork-ext]"],
+    needles: ["useDesktopFeedExt", "leftExtraControls={desktopExtControls.leftControls}", "extraControls={desktopExtControls.rightControls}", "[fork-ext]"],
   },
   {
     file: "src/features/playback/Player.tsx",
-    needles: ["DesktopInlineCopyUrlButton", "<DesktopInlineCopyUrlButton url={src} />", "[fork-ext]"],
+    needles: ["DesktopInlineCopyUrlButton", "DesktopInlineSeekButtons", "<DesktopInlineCopyUrlButton url={src} />", "[fork-ext]"],
   },
   {
     file: "src-tauri/src/lib.rs",

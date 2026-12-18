@@ -20,6 +20,7 @@ import { tr } from "../../shared/i18n";
 import { hasPlaybackCapability, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
+import { DesktopSocialExtButtons } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 
 const FEED_BUFFERING_INDICATOR_DELAY_MS = 750;
 
@@ -260,6 +261,8 @@ const FeedItemChrome = memo(function FeedItemChrome({
             </Button>
             <small>{String(index + 1).padStart(2, "0")} / {String(effectiveLength).padStart(2, "0")}</small>
           </div>
+
+          <DesktopSocialExtButtons hasVideo={kind === "video" || Boolean(post?.video_url)} /> {/* [fork-ext] */}
 
           <Button onClick={() => void onLike()} disabled={likePending} aria-busy={likePending} aria-label={tr("common.likes")} data-tooltip={`${tr("common.likes")} L`} className="flex flex-col items-center gap-1 pressable" aria-pressed={liked}>
             <span key={heartBurst} className={heartBurst ? "a-pop" : ""}>
