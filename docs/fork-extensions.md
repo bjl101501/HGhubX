@@ -6,12 +6,12 @@
 
 ### 前端（`src/ext/`）
 
-- [`src/ext/DesktopExtHost.tsx`](../src/ext/DesktopExtHost.tsx)：随桌面壳懒加载，统一同步页面路由与独立播放窗打开/返回（显式后退退出详情播放页不触发自动开窗；仅在切换侧栏/进入其他浏览页时自动切出；从详情播放页手动切出时记忆原播放页并在归还时恢复原播放列表、静音与音量）、Tauri 跨窗事件、全局 `I` 快捷键、视频信息显示状态与下载事件桥；非 Tauri 浏览器环境回退挂载页内浮窗。
-- [`src/ext/ExtPlayerWindow.tsx`](../src/ext/ExtPlayerWindow.tsx) 与 [`src/ext/miniPlayerStore.ts`](../src/ext/miniPlayerStore.ts)：桌面端使用无系统标题栏的独立顶层窗口（label `ext-player`，`decorations(false)` + `<ResizeHandles />`，可从顶部覆盖层或画面任意拖拽移动），直接复用原版 `<VideoSurface>`、`<PlayerControls>`、`<PlaybackLock>`、`<BufferingIndicator>`、`useFsIdle` 以及原版 `.desktop-context-header` / `.desktop-video-meta` / `.desktop-social` 视觉与标题展示方式；移出窗口自动隐藏控件并在移入、移动或按键时立即恢复；支持滚轮调音量、键盘快捷键与回到主窗口无痛续播。[`src/ext/MiniPlayerOverlay.tsx`](../src/ext/MiniPlayerOverlay.tsx) 仅作为非 Tauri 浏览器测试环境的回退实现。
-- [`src/ext/videoInfoStore.ts`](../src/ext/videoInfoStore.ts) 与 [`src/ext/desktopExt.css`](../src/ext/desktopExt.css)：把底部控制条与视频文字信息层（`.desktop-video-meta`）解耦并跨窗同步，默认显示文字信息，可通过快捷键按钮旁的视频信息按钮（启用态沿用原版浅蓝 `.is-on`）或 `I` 键独立切换显隐。
+- [`src/ext/DesktopExtHost.tsx`](../src/ext/DesktopExtHost.tsx)：随桌面壳懒加载，统一同步页面路由与独立播放窗打开/返回（显式后退退出详情播放页不触发自动开窗；仅在切换侧栏/进入其他浏览页时自动切出；从详情播放页手动切出时记忆原播放页并在归还时恢复原播放列表、静音与音量）、跨窗点赞/收藏与偏好（`swipeEp`/`preferHevc`/线路切换）双向同步、Tauri 跨窗事件、全局 `I` 快捷键、视频信息显示状态与下载事件桥；非 Tauri 浏览器环境回退挂载页内浮窗。
+- [`src/ext/ExtPlayerWindow.tsx`](../src/ext/ExtPlayerWindow.tsx) 与 [`src/ext/miniPlayerStore.ts`](../src/ext/miniPlayerStore.ts)：桌面端使用无系统标题栏的独立顶层窗口（label `ext-player`，`decorations(false)` + `<ResizeHandles />`，可从顶部覆盖层或画面任意拖拽移动），完整复用原版 `<VideoSurface>`、`<PlayerControls>`、`<PlaybackLock>`、`<BufferingIndicator>`、`useFsIdle`、`usePlaybackQuality`、`useQuickLines`、`KeyboardShortcutsModal` 以及原版 `.desktop-context-header` / `.desktop-video-meta` / `.desktop-social`（含选集上下箭头、复制地址、下载、点赞/计数、收藏/计数、滚轮切集开关、画质切换、内联线路测速切换与快捷键帮助）；所有播控栏、右侧栏、顶栏、信息层与弹层随窗口宽高经 `--ext-ui-scale` 等比例自适应缩放；移出窗口自动隐藏控件并在移入、移动或按键时立即恢复；支持滚轮切集/调音量、全套原版快捷键与回到主窗口无痛续播。[`src/ext/MiniPlayerOverlay.tsx`](../src/ext/MiniPlayerOverlay.tsx) 仅作为非 Tauri 浏览器测试环境的回退实现。
+- [`src/ext/videoInfoStore.ts`](../src/ext/videoInfoStore.ts) 与 [`src/ext/desktopExt.css`](../src/ext/desktopExt.css)：把底部控制条与视频文字信息层（`.desktop-video-meta`）解耦并跨窗同步，默认显示文字信息，可通过快捷键按钮旁的视频信息按钮（启用态沿用原版浅蓝 `.is-on`）或 `I` 键独立切换显隐；并为独立播放窗提供基于 `--ext-ui-scale` 的全套控件等比例缩放样式。
 - [`src/ext/videoUrl.ts`](../src/ext/videoUrl.ts)：解析并还原本地媒体路由包裹的原始播放地址，提供一键复制视频地址动作与反馈提示。
 - [`src/ext/DownloadModal.tsx`](../src/ext/DownloadModal.tsx) 与 [`src/ext/downloadStore.ts`](../src/ext/downloadStore.ts)：多集选择（支持 `Shift` 连选区间）、合并开关、状态分色进度条（进行中蓝色与百分比、合并琥珀色、完成绿色、失败红色）、分集范围提示、保存目录配置与定位文件夹弹窗。
-- [`src/ext/DesktopPlayerExtControls.tsx`](../src/ext/DesktopPlayerExtControls.tsx)：在播放/暂停后提供快退/快进 5 秒按钮（同时复用于独立播放窗与帖子播放器）；在右侧操作栏「点赞」上方提供纯图标「复制视频地址」「下载视频」按钮（悬停显示提示，与点赞收藏保持视觉统一）；在「快捷键」按钮旁提供「视频信息开关」、在「全屏」按钮旁提供「小窗播放」按钮（均采用原版 `.is-on` 启用态配色）；非首页播放页点击小窗后自动返回进入播放前的上一页，首页轮播点击小窗后在原舞台显示「正在使用小窗播放」占位卡片并提供「回到主窗口」按钮；同时向侧栏提供「下载管理」入口。
+- [`src/ext/DesktopPlayerExtControls.tsx`](../src/ext/DesktopPlayerExtControls.tsx)：在播放/暂停后提供双三角快退/快进 5 秒按钮（同时复用于独立播放窗与帖子播放器）；在右侧操作栏「点赞」上方提供纯图标「复制视频地址」「下载视频」按钮（悬停显示提示，与点赞收藏保持视觉统一）；在「快捷键」按钮旁提供「视频信息开关」、在「全屏」按钮旁提供「小窗播放」按钮（均采用原版 `.is-on` 启用态配色）；非首页播放页点击小窗后自动返回进入播放前的上一页，首页轮播点击小窗后在原舞台显示「正在使用小窗播放」占位卡片并提供「回到主窗口」按钮；同时向侧栏提供「下载管理」入口。
 
 ### 后端（`src-tauri/src/downloads/`、`src-tauri/src/ext_player.rs` 与 `src-tauri/capabilities/ext-player.json`）
 

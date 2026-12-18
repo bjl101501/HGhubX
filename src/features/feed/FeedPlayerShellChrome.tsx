@@ -172,8 +172,11 @@ export function FeedPlayerShellChrome({
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
   const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const desktopExtControls = useDesktopFeedExt({ // [fork-ext]
-    isDesktop, active, paused, duration, rate, muted, volume, preferHevc, qualityPlan, activeQuality,
-    curId, curEp, kind, meta, episodes, post, landscapeVideo, desktopPanelOpen, videoRef, playbackClock, pickEp, toast,
+    isDesktop, active, paused, duration, rate, muted, volume, swipeEp, preferHevc, qualityPlan, activeQuality,
+    curId, curEp, kind, meta, liked, collected, likeCount, collectCount, episodes, post, landscapeVideo,
+    desktopPanelOpen, canLines: capabilities.lines, sourceRev, canEpisodes: capabilities.detail.episodes,
+    canComments: capabilities.detail.comments, canSearch: capabilities.search,
+    videoRef, playbackClock, pickEp, toast,
   });
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {

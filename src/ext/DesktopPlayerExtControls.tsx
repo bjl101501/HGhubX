@@ -189,6 +189,7 @@ type UseDesktopFeedExtParams = {
   rate: number;
   muted: boolean;
   volume: number;
+  swipeEp: boolean;
   preferHevc: boolean;
   qualityPlan?: ResolvedQualityPlan;
   activeQuality?: ResolvedQualityOption | null;
@@ -196,10 +197,19 @@ type UseDesktopFeedExtParams = {
   curEp: number;
   kind: "video" | "post";
   meta: { title: string; cover?: string; author?: string; desc?: string; score?: number };
+  liked: boolean;
+  collected: boolean;
+  likeCount: number;
+  collectCount: number;
   episodes: Episode[];
   post?: Post;
   landscapeVideo: boolean;
   desktopPanelOpen?: boolean;
+  canLines: boolean;
+  sourceRev: string;
+  canEpisodes: boolean;
+  canComments: boolean;
+  canSearch: boolean;
   videoRef: RefObject<VideoHandle | null>;
   playbackClock: PlaybackClock;
   pickEp: (ep: number) => void;
@@ -214,6 +224,7 @@ export function useDesktopFeedExt({
   rate,
   muted,
   volume,
+  swipeEp,
   preferHevc,
   qualityPlan,
   activeQuality,
@@ -221,10 +232,19 @@ export function useDesktopFeedExt({
   curEp,
   kind,
   meta,
+  liked,
+  collected,
+  likeCount,
+  collectCount,
   episodes,
   post,
   landscapeVideo,
   desktopPanelOpen = false,
+  canLines,
+  sourceRev,
+  canEpisodes,
+  canComments,
+  canSearch,
   videoRef,
   playbackClock,
   pickEp,
@@ -394,6 +414,27 @@ export function useDesktopFeedExt({
     const width = el?.videoWidth && el.videoWidth > 0 ? el.videoWidth : (landscapeVideo ? 16 : 9);
     const height = el?.videoHeight && el.videoHeight > 0 ? el.videoHeight : (landscapeVideo ? 9 : 16);
 
+    const declaredQualities = qualityPlan?.mode === "declared"
+      ? qualityPlan.options
+        .filter((o) => o.kind === "stream" && o.url)
+        .map((o) => ({
+          id: o.id,
+          label: o.label,
+          url: o.url!,
+          ...(o.badge ? { badge: o.badge } : undefined),
+          ...(o.isAuto ? { isAuto: true } : undefined),
+          ...(o.width ? { width: o.width } : undefined),
+          ...(o.height ? { height: o.height } : undefined),
+          ...(o.bandwidth ? { bandwidth: o.bandwidth } : undefined),
+        }))
+      : undefined;
+    const legacyMain = qualityPlan?.mode === "legacy"
+      ? qualityPlan.options.find((o) => o.id === "main")?.url
+      : undefined;
+    const legacyHevc = qualityPlan?.mode === "legacy"
+      ? qualityPlan.options.find((o) => o.id === "hevc")?.url
+      : undefined;
+
     registerLiveFeed({
       instanceId,
       videoId: curId,
@@ -407,9 +448,22 @@ export function useDesktopFeedExt({
       episodes,
       rawPlayUrl: rawPlayUrl || resolveCopyableVideoUrl(elSrc),
       playUrl,
-      hevcUrl: undefined,
+      mainUrl: legacyMain || qualityPlan?.url || playUrl,
+      hevcUrl: legacyHevc,
+      qualities: declaredQualities,
+      selectedQualityId: activeQuality?.id ?? qualityPlan?.active?.id ?? null,
       preferHevc,
       qualityLabel: activeQuality?.label,
+      swipeEp,
+      canLines,
+      sourceRev,
+      liked,
+      collected,
+      likeCount,
+      collectCount,
+      canEpisodes,
+      canComments,
+      canSearch,
       width,
       height,
       stageWidth,

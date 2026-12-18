@@ -1,22 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
-  type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent,
+  lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState,
+  type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent,
 } from "react";
 import ResizeHandles from "../app/shell/ResizeHandles";
-import { api, platform } from "../shared/api/api";
+import { api, fmt, platform } from "../shared/api/api";
+import type { PlayInfo, PlayQuality } from "../shared/api/types";
 import { tr, useLocale } from "../shared/i18n";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
-import type { EnhanceStrength } from "../shared/model/store";
+import type { EnhanceStrength, Toast } from "../shared/model/store";
 import { Button } from "../shared/ui/ios/controls";
 import {
-  IBack, ICheck, IChevronDown, IChevronUp, IClose, IInfo, ILink, IMinus, IPlayF,
+  IBack, ICheck, IChevronDown, IChevronUp, IClose, IHeart, IHeartF, IInfo, ILink, IMinus, IPlayF, IStar, IStarF,
 } from "../shared/ui/icons";
 import {
   BufferingIndicator, createPlaybackClock, PlaybackLock, PlayerControls, VideoSurface, type VideoHandle,
 } from "../features/playback";
+import { usePlaybackQuality, useQuickLines } from "../features/playback/LandscapeGestureHud";
 import { stepPlaybackRate } from "../features/playback/playbackRates";
 import { useFsIdle } from "../features/feed/fsIdle";
 import { DesktopSeekStepButtons } from "./DesktopPlayerExtControls";
@@ -31,9 +33,12 @@ import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import { copyVideoUrl } from "./videoUrl";
 import "./desktopExt.css";
 
+const KeyboardShortcutsModal = lazy(() => import("../features/feed/KeyboardShortcutsModal"));
+
 const KEY_SEEK_STEP_SECS = 5;
 const VOLUME_WHEEL_STEP = 0.05;
 const VOLUME_KEY_STEP = 0.1;
+const WHEEL_EP_DEBOUNCE_MS = 280;
 
 type PopoutPrefs = {
   ambientGlow: boolean;
@@ -42,7 +47,25 @@ type PopoutPrefs = {
   idleControlsTransparency: number;
   enhanceMode: "off" | "detail";
   enhanceStrength: EnhanceStrength;
+  swipeEp: boolean;
+  preferHevc: boolean;
 };
+
+type InteractSyncPayload = {
+  videoId: number;
+  ep: number;
+  liked: boolean;
+  collected: boolean;
+  error?: string;
+};
+
+function computeExtUiScale(vw: number, vh: number): number {
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return 1;
+  const raw = vw >= vh
+    ? Math.min(vw / 920, vh / 520)
+    : Math.min(vw / 500, vh / 640);
+  return Math.round(Math.max(0.68, Math.min(1.42, raw)) * 1000) / 1000;
+}
 
 function readPopoutPrefs(): PopoutPrefs {
   const defaults: PopoutPrefs = {
@@ -52,6 +75,8 @@ function readPopoutPrefs(): PopoutPrefs {
     idleControlsTransparency: 60,
     enhanceMode: "off",
     enhanceStrength: "standard",
+    swipeEp: true,
+    preferHevc: true,
   };
   try {
     const raw = readStorage(STORAGE_KEYS.app);
@@ -76,31 +101,31 @@ function readPopoutPrefs(): PopoutPrefs {
       idleControlsTransparency: transparency,
       enhanceMode,
       enhanceStrength,
+      swipeEp: parsed.swipeEp !== false,
+      preferHevc: parsed.preferHevc !== false,
     };
   } catch {
     return defaults;
   }
 }
 
-function pickUrlFromPlayInfo(info: Record<string, unknown>, preferHevc: boolean): string {
-  const streams = (info.streams && typeof info.streams === "object"
-    ? info.streams
-    : {}) as Record<string, unknown>;
+function extractStreamsFromPlayInfo(info: PlayInfo): {
+  mainUrl: string;
+  hevcUrl: string;
+  qualities: PlayQuality[];
+  fallbackUrl: string;
+} {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-  if (preferHevc) {
-    const hevc = str(streams.hevc) || str(info.video_url_hevc);
-    if (hevc) return hevc;
-  }
-  const main = str(streams.main) || str(info.video_url) || str(streams.hevc) || str(info.video_url_hevc);
-  if (main) return main;
+  const mainUrl = str(info.streams?.main) || str(info.video_url);
+  const hevcUrl = str(info.streams?.hevc) || str(info.video_url_hevc);
   const qualities = Array.isArray(info.qualities) ? info.qualities : [];
-  for (const item of qualities) {
-    if (item && typeof item === "object") {
-      const u = str((item as Record<string, unknown>).url);
-      if (u) return u;
-    }
-  }
-  return "";
+  const firstQualityUrl = qualities.find((q) => typeof q?.url === "string" && q.url.trim())?.url?.trim() || "";
+  return {
+    mainUrl: mainUrl || firstQualityUrl,
+    hevcUrl,
+    qualities,
+    fallbackUrl: mainUrl || hevcUrl || firstQualityUrl,
+  };
 }
 
 export default function ExtPlayerWindow() {
@@ -118,13 +143,27 @@ export default function ExtPlayerWindow() {
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [rate, setRate] = useState(1);
+  const [swipeEp, setSwipeEp] = useState<boolean>(() => readPopoutPrefs().swipeEp);
+  const [preferHevc, setPreferHevc] = useState<boolean>(() => readPopoutPrefs().preferHevc);
+  const [selectedQualityId, setSelectedQualityId] = useState<string | null>(null);
+  const [liked, setLiked] = useState(false);
+  const [collected, setCollected] = useState(false);
+  const [likeCount, setLikeCount] = useState(0);
+  const [collectCount, setCollectCount] = useState(0);
+  const [likePending, setLikePending] = useState(false);
+  const [collectPending, setCollectPending] = useState(false);
+  const [heartBurst, setHeartBurst] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [desktopScrubbing, setDesktopScrubbing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [epLoading, setEpLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
+  const [uiScale, setUiScale] = useState<number>(() =>
+    typeof window !== "undefined" ? computeExtUiScale(window.innerWidth, window.innerHeight) : 1,
+  );
 
   const playerRootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<VideoHandle | null>(null);
@@ -132,6 +171,7 @@ export default function ExtPlayerWindow() {
   const toastTimerRef = useRef(0);
   const dragOriginRef = useRef<{ x: number; y: number; started: boolean } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const wheelSwitchAtRef = useRef(0);
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -146,6 +186,12 @@ export default function ExtPlayerWindow() {
   volumeRef.current = volume;
   const rateRef = useRef(rate);
   rateRef.current = rate;
+  const swipeEpRef = useRef(swipeEp);
+  swipeEpRef.current = swipeEp;
+  const likedRef = useRef(liked);
+  likedRef.current = liked;
+  const collectedRef = useRef(collected);
+  collectedRef.current = collected;
   const lastSyncMsRef = useRef(0);
   const lastHistoryMsRef = useRef(0);
   const handbackSentRef = useRef(false);
@@ -157,7 +203,31 @@ export default function ExtPlayerWindow() {
     toastTimerRef.current = window.setTimeout(() => setToastMsg(""), 1400);
   }, []);
 
+  const toastAdapter = useCallback((msg: string, _icon?: Toast["icon"], _tag?: string) => {
+    showToast(msg);
+  }, [showToast]);
+
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+
+  // Dynamically scale controls, icons, metadata, and header proportionally to window size.
+  useEffect(() => {
+    let rafId = 0;
+    const update = () => {
+      rafId = 0;
+      const next = computeExtUiScale(window.innerWidth, window.innerHeight);
+      setUiScale((prev) => (Math.abs(prev - next) >= 0.004 ? next : prev));
+    };
+    const onResize = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("resize", onResize);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.extVideoInfo = infoVisible ? "visible" : "hidden";
@@ -176,7 +246,10 @@ export default function ExtPlayerWindow() {
   useEffect(() => {
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === STORAGE_KEYS.app) {
-        setPrefs(readPopoutPrefs());
+        const next = readPopoutPrefs();
+        setPrefs(next);
+        setSwipeEp(next.swipeEp);
+        setPreferHevc(next.preferHevc);
       }
     };
     window.addEventListener("storage", onStorage);
@@ -186,7 +259,7 @@ export default function ExtPlayerWindow() {
   const [mouseLeft, setMouseLeft] = useState(false);
   const mouseLeftRef = useRef(false);
   mouseLeftRef.current = mouseLeft;
-  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen;
+  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen || shortcutsOpen;
   const { idle, wake, phase, stageProps } = useFsIdle(
     true,
     fullscreen,
@@ -223,6 +296,17 @@ export default function ExtPlayerWindow() {
     volumeRef.current = next.volume;
     setRate(next.rate > 0 ? next.rate : 1);
     rateRef.current = next.rate > 0 ? next.rate : 1;
+    setSwipeEp(next.swipeEp !== false);
+    setPreferHevc(Boolean(next.preferHevc));
+    setSelectedQualityId(next.selectedQualityId ?? null);
+    setLiked(Boolean(next.liked));
+    likedRef.current = Boolean(next.liked);
+    setCollected(Boolean(next.collected));
+    collectedRef.current = Boolean(next.collected);
+    setLikeCount(Math.max(0, Number(next.likeCount) || 0));
+    setCollectCount(Math.max(0, Number(next.collectCount) || 0));
+    setLikePending(false);
+    setCollectPending(false);
     clock.publish(Math.max(0, next.startTime || 0));
     wakeFromUserActivity();
   }, [clock, wakeFromUserActivity]);
@@ -231,6 +315,7 @@ export default function ExtPlayerWindow() {
     let alive = true;
     let unlistenSession: UnlistenFn | null = null;
     let unlistenResize: UnlistenFn | null = null;
+    let unlistenInteract: UnlistenFn | null = null;
 
     void invoke<ExtPlayerSessionPayload | null>("ext_player_get_session")
       .then((initial) => {
@@ -243,6 +328,36 @@ export default function ExtPlayerWindow() {
     })
       .then((fn) => {
         if (alive) unlistenSession = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    void listen<InteractSyncPayload>("hg:ext-player-interact-state", (ev) => {
+      const p = ev.payload;
+      const cur = sessionRef.current;
+      if (!alive || !p || !cur || p.videoId !== cur.videoId) return;
+      if (p.ep === cur.ep) {
+        if (likedRef.current !== Boolean(p.liked)) {
+          const delta = Boolean(p.liked) ? 1 : -1;
+          setLikeCount((c) => Math.max(0, c + delta));
+          likedRef.current = Boolean(p.liked);
+          setLiked(Boolean(p.liked));
+        }
+        setLikePending(false);
+      }
+      if (collectedRef.current !== Boolean(p.collected)) {
+        const delta = Boolean(p.collected) ? 1 : -1;
+        setCollectCount((c) => Math.max(0, c + delta));
+        collectedRef.current = Boolean(p.collected);
+        setCollected(Boolean(p.collected));
+      }
+      setCollectPending(false);
+      if (p.error) {
+        showToast(p.error);
+      }
+    })
+      .then((fn) => {
+        if (alive) unlistenInteract = fn;
         else fn();
       })
       .catch(() => {});
@@ -262,8 +377,9 @@ export default function ExtPlayerWindow() {
       alive = false;
       unlistenSession?.();
       unlistenResize?.();
+      unlistenInteract?.();
     };
-  }, [applyIncomingSession]);
+  }, [applyIncomingSession, showToast]);
 
   const syncStateToHost = useCallback((
     force: boolean,
@@ -310,6 +426,83 @@ export default function ExtPlayerWindow() {
       },
     }).catch(() => {});
   }, []);
+
+  const handlePreferHevcChange = useCallback((next: boolean) => {
+    setPreferHevc(next);
+    void emit("hg:ext-player-pref", { preferHevc: next }).catch(() => {});
+  }, []);
+
+  const handleToggleSwipe = useCallback(() => {
+    const next = !swipeEpRef.current;
+    swipeEpRef.current = next;
+    setSwipeEp(next);
+    void emit("hg:ext-player-pref", { swipeEp: next }).catch(() => {});
+    showToast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"));
+  }, [showToast]);
+
+  const qualityScopeKey = session
+    ? `ext-q:${session.openSeq ?? 0}:${session.lineEpoch}:${session.videoId}:${session.ep}:${retrySeq}`
+    : "ext-q:none";
+
+  const quality = usePlaybackQuality({
+    kind: session?.kind ?? "video",
+    scopeKey: qualityScopeKey,
+    qualities: session?.qualities,
+    mainUrl: session?.mainUrl || session?.playUrl || "",
+    hevcUrl: session?.hevcUrl || "",
+    preferHevc,
+    setPreferHevc: handlePreferHevcChange,
+    selectedQualityId,
+    setSelectedQualityId,
+    videoRef,
+    toast: toastAdapter,
+  });
+
+  const effectivePlayUrl = quality.plan.url || session?.playUrl || "";
+
+  const reloadCurrentAfterLineSwitch = useCallback(async () => {
+    const s = sessionRef.current;
+    if (!s) return;
+    void emit("hg:ext-player-line-switched", {}).catch(() => {});
+    if (s.kind !== "video" || s.videoId <= 0) return;
+    const elTime = videoRef.current?.el()?.currentTime;
+    const resumeTime = elTime !== undefined && Number.isFinite(elTime) && elTime >= 0
+      ? elTime
+      : liveTimeRef.current;
+    const wasPaused = pausedRef.current;
+    setWaiting(true);
+    setErr("");
+    try {
+      const info = await api.play(s.videoId, s.ep, true);
+      const streams = extractStreamsFromPlayInfo(info);
+      if (streams.fallbackUrl) {
+        seekedInitialKeyRef.current = "";
+        setSession((prev) => (prev ? {
+          ...prev,
+          lineEpoch: prev.lineEpoch + 1,
+          rawPlayUrl: streams.fallbackUrl,
+          playUrl: streams.fallbackUrl,
+          mainUrl: streams.mainUrl,
+          hevcUrl: streams.hevcUrl || undefined,
+          qualities: streams.qualities.length ? streams.qualities : undefined,
+          startTime: resumeTime,
+          paused: wasPaused,
+        } : prev));
+        setRetrySeq((n) => n + 1);
+      }
+    } catch {
+      setRetrySeq((n) => n + 1);
+    }
+  }, []);
+
+  const quickLines = useQuickLines({
+    enabled: Boolean(session && session.canLines !== false),
+    capabilitiesLines: Boolean(session && session.canLines !== false),
+    sourceRev: session?.sourceRev ?? "",
+    lineEpoch: session?.lineEpoch ?? 0,
+    onSwitched: () => { void reloadCurrentAfterLineSwitch(); },
+    toast: toastAdapter,
+  });
 
   const handleTime = useCallback((t: number) => {
     if (!Number.isFinite(t) || t < 0) return;
@@ -360,7 +553,10 @@ export default function ExtPlayerWindow() {
     const curIdx = s.episodes.findIndex((e) => e.ep_num === s.ep);
     if (curIdx < 0) return;
     const nextEpItem = s.episodes[curIdx + delta];
-    if (!nextEpItem) return;
+    if (!nextEpItem) {
+      showToast(delta < 0 ? tr("feed.alreadyAtTheFirstEpisode") : tr("feed.alreadyAtTheLastEpisode"));
+      return;
+    }
 
     reportHistoryToHost(liveTimeRef.current, durationRef.current, s.ep);
     setEpLoading(true);
@@ -368,8 +564,8 @@ export default function ExtPlayerWindow() {
     setWaiting(true);
     try {
       const info = await api.play(s.videoId, nextEpItem.ep_num, true);
-      const url = pickUrlFromPlayInfo(info as unknown as Record<string, unknown>, s.preferHevc);
-      if (url) {
+      const streams = extractStreamsFromPlayInfo(info);
+      if (streams.fallbackUrl) {
         const nextTitle = formatExtWindowTitle(s.title, nextEpItem.ep_num, s.episodes.length);
         liveTimeRef.current = 0;
         durationRef.current = 0;
@@ -380,8 +576,11 @@ export default function ExtPlayerWindow() {
         setSession((prev) => (prev ? {
           ...prev,
           ep: nextEpItem.ep_num,
-          rawPlayUrl: url,
-          playUrl: url,
+          rawPlayUrl: streams.fallbackUrl,
+          playUrl: streams.fallbackUrl,
+          mainUrl: streams.mainUrl,
+          hevcUrl: streams.hevcUrl || undefined,
+          qualities: streams.qualities.length ? streams.qualities : undefined,
           startTime: 0,
           paused: false,
           duration: 0,
@@ -394,12 +593,60 @@ export default function ExtPlayerWindow() {
           paused: false,
           windowTitle: nextTitle,
         });
+        void emit("hg:ext-player-interact", {
+          action: "query",
+          kind: s.kind,
+          videoId: s.videoId,
+          ep: nextEpItem.ep_num,
+        }).catch(() => {});
         showToast(tr("ext.epShort", nextEpItem.ep_num));
       }
     } finally {
       setEpLoading(false);
     }
   }, [clock, epLoading, reportHistoryToHost, showToast, syncStateToHost]);
+
+  const handleLike = useCallback(() => {
+    const s = sessionRef.current;
+    if (!s || s.videoId <= 0 || likePending) return;
+    const next = !likedRef.current;
+    likedRef.current = next;
+    setLiked(next);
+    setLikeCount((c) => Math.max(0, c + (next ? 1 : -1)));
+    setLikePending(true);
+    if (next) setHeartBurst((n) => n + 1);
+    showToast(next ? tr("feed.addedToLikes") : tr("feed.removedFromLikes"));
+    void emit("hg:ext-player-interact", {
+      action: "like",
+      kind: s.kind,
+      videoId: s.videoId,
+      ep: s.ep,
+      on: next,
+    }).catch(() => {
+      setLikePending(false);
+    });
+  }, [likePending, showToast]);
+
+  const handleFav = useCallback(() => {
+    const s = sessionRef.current;
+    if (!s || s.videoId <= 0 || collectPending) return;
+    const next = !collectedRef.current;
+    collectedRef.current = next;
+    setCollected(next);
+    setCollectCount((c) => Math.max(0, c + (next ? 1 : -1)));
+    setCollectPending(true);
+    showToast(next ? tr("feed.savedToFavorites") : tr("common.removedFromFavorites"));
+    void emit("hg:ext-player-interact", {
+      action: "collect",
+      kind: s.kind,
+      videoId: s.videoId,
+      ep: s.ep,
+      on: next,
+      knownEpisodes: s.episodes.length,
+    }).catch(() => {
+      setCollectPending(false);
+    });
+  }, [collectPending, showToast]);
 
   const handleHandback = useCallback(() => {
     const s = sessionRef.current;
@@ -478,7 +725,7 @@ export default function ExtPlayerWindow() {
   const handleCopyUrl = useCallback(async () => {
     const s = sessionRef.current;
     if (!s) return;
-    const ok = await copyVideoUrl(s.rawPlayUrl, s.playUrl);
+    const ok = await copyVideoUrl(effectivePlayUrl || s.rawPlayUrl, s.playUrl);
     if (ok) {
       setCopiedUrl(true);
       showToast(tr("ext.videoUrlCopied"));
@@ -486,7 +733,7 @@ export default function ExtPlayerWindow() {
     } else {
       showToast(tr("ext.videoUrlCopyFailed"));
     }
-  }, [showToast]);
+  }, [effectivePlayUrl, showToast]);
 
   const handleOpenDownload = useCallback(() => {
     const s = sessionRef.current;
@@ -496,13 +743,13 @@ export default function ExtPlayerWindow() {
         videoId: s.videoId,
         title: s.title,
         currentEp: s.ep,
-        currentStreamUrl: s.rawPlayUrl || s.playUrl,
+        currentStreamUrl: effectivePlayUrl || s.rawPlayUrl || s.playUrl,
         episodes: s.episodes,
-        preferHevc: s.preferHevc,
-        preferQuality: s.qualityLabel,
+        preferHevc,
+        preferQuality: quality.plan.active?.label ?? s.qualityLabel,
       },
     }).catch(() => {});
-  }, []);
+  }, [effectivePlayUrl, preferHevc, quality.plan.active?.label]);
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current;
@@ -557,8 +804,14 @@ export default function ExtPlayerWindow() {
         void handleTogglePin();
         return;
       }
-      if (e.ctrlKey || e.metaKey || e.altKey || controlsLocked) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || controlsLocked || shortcutsOpen) return;
       const key = e.key;
+      if (key === "?" && !e.repeat) {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        wakeFromUserActivity();
+        return;
+      }
       if (key === " " || key === "k" || key === "K") {
         e.preventDefault();
         videoRef.current?.toggle();
@@ -575,11 +828,19 @@ export default function ExtPlayerWindow() {
         wakeFromUserActivity();
       } else if (key === "ArrowUp") {
         e.preventDefault();
-        changeVolume(volumeRef.current + VOLUME_KEY_STEP, true);
+        if (!e.shiftKey && (sessionRef.current?.episodes.length ?? 0) > 1 && swipeEpRef.current) {
+          void switchEpisode(-1);
+        } else {
+          changeVolume(volumeRef.current + VOLUME_KEY_STEP, true);
+        }
         wakeFromUserActivity();
       } else if (key === "ArrowDown") {
         e.preventDefault();
-        changeVolume(volumeRef.current - VOLUME_KEY_STEP, true);
+        if (!e.shiftKey && (sessionRef.current?.episodes.length ?? 0) > 1 && swipeEpRef.current) {
+          void switchEpisode(1);
+        } else {
+          changeVolume(volumeRef.current - VOLUME_KEY_STEP, true);
+        }
         wakeFromUserActivity();
       } else if (key === "m" || key === "M") {
         e.preventDefault();
@@ -596,9 +857,17 @@ export default function ExtPlayerWindow() {
         e.preventDefault();
         toggleVideoInfoVisible();
         wakeFromUserActivity();
-      } else if (key === "<" || key === ">") {
+      } else if ((key === "l" || key === "L") && !e.repeat) {
         e.preventDefault();
-        const next = stepPlaybackRate(rateRef.current, key === ">" ? 1 : -1);
+        handleLike();
+        wakeFromUserActivity();
+      } else if ((key === "s" || key === "S") && !e.repeat) {
+        e.preventDefault();
+        handleFav();
+        wakeFromUserActivity();
+      } else if (key === "[" || key === "]" || key === "<" || key === ">") {
+        e.preventDefault();
+        const next = stepPlaybackRate(rateRef.current, key === "]" || key === ">" ? 1 : -1);
         changeRate(next, true);
         wakeFromUserActivity();
       } else if (key === "Escape" && fullscreen) {
@@ -609,8 +878,9 @@ export default function ExtPlayerWindow() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    changeRate, changeVolume, controlsLocked, fullscreen, handleReplay,
-    handleSeek, handleToggleFullscreen, handleTogglePin, showToast, toggleMute, wakeFromUserActivity,
+    changeRate, changeVolume, controlsLocked, fullscreen, handleFav, handleLike, handleReplay,
+    handleSeek, handleToggleFullscreen, handleTogglePin, shortcutsOpen, showToast, switchEpisode,
+    toggleMute, wakeFromUserActivity,
   ]);
 
   const handleStagePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -642,12 +912,21 @@ export default function ExtPlayerWindow() {
   }, []);
 
   const handleStageWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
-    if (controlsLocked || menuOpen) return;
+    if (controlsLocked || menuOpen || shortcutsOpen) return;
     if (Math.abs(e.deltaY) < 4) return;
+    const s = sessionRef.current;
+    if (swipeEpRef.current && s && s.episodes.length > 1) {
+      const now = Date.now();
+      if (now - wheelSwitchAtRef.current < WHEEL_EP_DEBOUNCE_MS) return;
+      wheelSwitchAtRef.current = now;
+      void switchEpisode(e.deltaY > 0 ? 1 : -1);
+      wakeFromUserActivity();
+      return;
+    }
     const delta = e.deltaY < 0 ? VOLUME_WHEEL_STEP : -VOLUME_WHEEL_STEP;
     changeVolume((mutedRef.current ? 0 : volumeRef.current) + delta, true);
     wakeFromUserActivity();
-  }, [changeVolume, controlsLocked, menuOpen, wakeFromUserActivity]);
+  }, [changeVolume, controlsLocked, menuOpen, shortcutsOpen, switchEpisode, wakeFromUserActivity]);
 
   const pictureEnhancement = useMemo(
     () => ({ enabled: prefs.enhanceMode === "detail", strength: prefs.enhanceStrength }),
@@ -656,7 +935,10 @@ export default function ExtPlayerWindow() {
 
   if (!session) {
     return (
-      <div className="hg-player-ui fixed inset-0 overflow-hidden bg-black player-root player-surface ext-popout-surface">
+      <div
+        className="hg-player-ui fixed inset-0 overflow-hidden bg-black player-root player-surface ext-popout-surface"
+        style={{ "--ext-ui-scale": String(uiScale) } as CSSProperties}
+      >
         {platform !== "macos" && <ResizeHandles />}
       </div>
     );
@@ -667,6 +949,10 @@ export default function ExtPlayerWindow() {
   const canNext = session.episodes.length > 1 && epIdx >= 0 && epIdx < session.episodes.length - 1;
   const streamKey = `ext-popout:${session.openSeq ?? 0}:${session.lineEpoch}:${session.videoId}:${session.ep}:${retrySeq}`;
   const pinShortcutLabel = platform === "macos" ? "⌘+Shift+P" : "Ctrl+Shift+P";
+  const rootStyle: CSSProperties = {
+    ...(stageProps.style || {}),
+    "--ext-ui-scale": String(uiScale),
+  } as CSSProperties;
 
   return (
     <div
@@ -674,6 +960,7 @@ export default function ExtPlayerWindow() {
       className={`hg-player-ui fixed inset-0 overflow-hidden bg-black player-root player-surface ext-popout-surface ${controlsLocked ? "is-locked" : ""} ${chromeIdle && !controlsLocked ? "is-idle" : ""}`}
       data-scrubbing={desktopScrubbing ? "true" : undefined}
       {...stageProps}
+      style={rootStyle}
       onPointerEnter={() => {
         wakeFromUserActivity();
       }}
@@ -701,7 +988,7 @@ export default function ExtPlayerWindow() {
         stageProps.onPointerDownCapture?.(e);
       }}
       onMouseLeave={() => {
-        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !controlsLocked && !waiting && !err) {
+        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !shortcutsOpen && !controlsLocked && !waiting && !err) {
           mouseLeftRef.current = true;
           setMouseLeft(true);
         }
@@ -720,13 +1007,15 @@ export default function ExtPlayerWindow() {
         >
           <VideoSurface
             ref={videoRef}
-            src={session.playUrl}
+            src={effectivePlayUrl}
             poster={session.coverUrl}
             autoPlay={!session.paused}
             active
             reportPortraitDock={false}
             ambientGlow={prefs.ambientGlow}
             balanceVolume={prefs.balanceVolume}
+            hlsLevel={quality.plan.hlsLevel}
+            onHlsLevelsChange={quality.setHlsLevels}
             pictureEnhancement={pictureEnhancement}
             muted={muted}
             volume={volume}
@@ -772,6 +1061,7 @@ export default function ExtPlayerWindow() {
             onSeekWaitResolved={() => setWaiting(false)}
             onClearError={() => setErr("")}
             onError={(msg) => {
+              if (quality.tryFallback()) return;
               setErr(msg);
               setWaiting(false);
             }}
@@ -832,7 +1122,7 @@ export default function ExtPlayerWindow() {
           </div>
         </div>
 
-        {/* 右侧操作栏：复用原版 .desktop-social，复制地址与下载对齐主播放器 */}
+        {/* 右侧操作栏：完整复用原版 .desktop-social（选集箭头、复制地址、下载、点赞、收藏） */}
         <div className="absolute z-20 flex flex-col items-center desktop-social">
           {session.episodes.length > 1 && (
             <div className="desktop-browse-inline">
@@ -881,6 +1171,36 @@ export default function ExtPlayerWindow() {
           >
             <IDownload size={26} className="text-white tsh" />
           </Button>
+
+          <Button
+            type="button"
+            onClick={handleLike}
+            disabled={likePending}
+            aria-busy={likePending}
+            aria-label={tr("common.likes")}
+            aria-pressed={liked}
+            data-tooltip={`${tr("common.likes")} L`}
+            className="flex flex-col items-center gap-1 pressable ext-social-btn"
+          >
+            <span key={heartBurst} className={heartBurst ? "a-pop" : ""}>
+              {liked ? <IHeartF size={30} className="text-neon" /> : <IHeart size={30} className="text-white tsh" />}
+            </span>
+            <span className="text-[12px] text-white/90 tabular-nums">{fmt(likeCount)}</span>
+          </Button>
+
+          <Button
+            type="button"
+            onClick={handleFav}
+            disabled={collectPending}
+            aria-busy={collectPending}
+            aria-label={tr("common.favorites")}
+            aria-pressed={collected}
+            data-tooltip={`${tr("common.favorites")} S`}
+            className="flex flex-col items-center gap-1 pressable ext-social-btn"
+          >
+            {collected ? <IStarF size={27} className="hg-gold" /> : <IStar size={27} className="hg-ink hg-ov-shadow" />}
+            <span className="text-[12px] text-white/90 tabular-nums">{fmt(collectCount)}</span>
+          </Button>
         </div>
 
         {/* 左下角视频信息层：直接复用原版 .desktop-video-meta（受 I 键与信息按钮独立控制） */}
@@ -919,7 +1239,7 @@ export default function ExtPlayerWindow() {
               type="button"
               aria-label={tr("settings.group.playback")}
               onClick={() => videoRef.current?.play("ext_popout_center")}
-              className="w-[66px] h-[66px] rounded-full flex items-center justify-center pointer-events-auto pressable"
+              className="ext-popout-center-play rounded-full flex items-center justify-center pointer-events-auto pressable"
               style={{ background: "rgba(0,0,0,.64)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.14)" }}
             >
               <IPlayF size={28} className="hg-ink ml-0.5" />
@@ -957,7 +1277,7 @@ export default function ExtPlayerWindow() {
           </div>
         )}
 
-        {/* 直接复用原版桌面控制条 PlayerControls */}
+        {/* 直接复用原版桌面控制条 PlayerControls（含滚轮切集、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
         <PlayerControls
           paused={paused}
           clock={clock}
@@ -971,7 +1291,22 @@ export default function ExtPlayerWindow() {
           seekKey={streamKey}
           nextDisabled={!canNext || epLoading}
           nextTitle={tr("ext.miniNextEp")}
+          swipeEp={swipeEp}
+          preferHevc={preferHevc}
+          qualityOptions={quality.plan.options}
+          activeQuality={quality.plan.active}
+          qualityMode={quality.plan.mode}
+          qualityPillLabel={quality.plan.pillLabel}
+          onSelectQuality={quality.plan.canSwitch ? quality.onSelectQuality : undefined}
+          onToggleQuality={!quality.plan.options.length && Boolean(session.hevcUrl) ? () => {
+            const next = !preferHevc;
+            handlePreferHevcChange(next);
+            showToast(next ? tr("feed.switchedToHdHevc") : tr("feed.switchedBackToStandardQuality"));
+          } : undefined}
+          quickLines={quickLines}
           onMenuOpenChange={setMenuOpen}
+          onToggleSwipe={handleToggleSwipe}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           onToggle={() => videoRef.current?.toggle()}
           onSeek={handleSeek}
           onScrubbingChange={setDesktopScrubbing}
@@ -986,7 +1321,7 @@ export default function ExtPlayerWindow() {
             <DesktopSeekStepButtons
               clock={clock}
               duration={duration}
-              disabled={!session.playUrl}
+              disabled={!effectivePlayUrl}
               onSeek={handleSeek}
               onNotify={showToast}
             />
@@ -1014,6 +1349,23 @@ export default function ExtPlayerWindow() {
           )}
         />
       </div>
+
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+            isDesktop
+            mode="context"
+            kind={session.kind}
+            hasVideoUrl={Boolean(effectivePlayUrl)}
+            canPlay
+            canSearch={Boolean(session.canSearch)}
+            canComments={Boolean(session.canComments)}
+            canEpisodes={Boolean(session.canEpisodes)}
+          />
+        </Suspense>
+      )}
 
       {toastMsg && (
         <div className="ext-popout-toast" role="status" aria-live="polite">

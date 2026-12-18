@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { isMobile } from "../shared/api/api";
-import type { Episode } from "../shared/api/types";
+import type { Episode, PlayQuality } from "../shared/api/types";
 import type { Page } from "../shared/model/store";
 import { tr } from "../shared/i18n";
 
@@ -31,9 +31,22 @@ export type LiveFeedPlayback = {
   episodes: Episode[];
   rawPlayUrl: string;
   playUrl: string;
+  mainUrl?: string;
   hevcUrl?: string;
+  qualities?: PlayQuality[];
+  selectedQualityId?: string | null;
   preferHevc: boolean;
   qualityLabel?: string;
+  swipeEp: boolean;
+  canLines: boolean;
+  sourceRev: string;
+  liked: boolean;
+  collected: boolean;
+  likeCount: number;
+  collectCount: number;
+  canEpisodes: boolean;
+  canComments: boolean;
+  canSearch: boolean;
   width: number;
   height: number;
   stageWidth?: number;
@@ -62,9 +75,22 @@ export type MiniPlayerSession = {
   episodes: Episode[];
   rawPlayUrl: string;
   playUrl: string;
+  mainUrl?: string;
   hevcUrl?: string;
+  qualities?: PlayQuality[];
+  selectedQualityId?: string | null;
   preferHevc: boolean;
   qualityLabel?: string;
+  swipeEp: boolean;
+  canLines: boolean;
+  sourceRev: string;
+  liked: boolean;
+  collected: boolean;
+  likeCount: number;
+  collectCount: number;
+  canEpisodes: boolean;
+  canComments: boolean;
+  canSearch: boolean;
   width: number;
   height: number;
   stageWidth?: number;
@@ -363,9 +389,22 @@ export function startMiniFromLive(
     episodes: src.episodes,
     rawPlayUrl: src.rawPlayUrl,
     playUrl: src.playUrl,
+    mainUrl: src.mainUrl,
     hevcUrl: src.hevcUrl,
+    qualities: src.qualities,
+    selectedQualityId: src.selectedQualityId,
     preferHevc: src.preferHevc,
     qualityLabel: src.qualityLabel,
+    swipeEp: src.swipeEp,
+    canLines: src.canLines,
+    sourceRev: src.sourceRev,
+    liked: src.liked,
+    collected: src.collected,
+    likeCount: src.likeCount,
+    collectCount: src.collectCount,
+    canEpisodes: src.canEpisodes,
+    canComments: src.canComments,
+    canSearch: src.canSearch,
     width: src.width,
     height: src.height,
     stageWidth: src.stageWidth,

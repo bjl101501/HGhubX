@@ -30,10 +30,36 @@ pub struct ExtPlayerSessionPayload {
     pub episodes: Vec<Value>,
     pub raw_play_url: String,
     pub play_url: String,
+    #[serde(default)]
+    pub main_url: Option<String>,
     pub hevc_url: Option<String>,
+    #[serde(default)]
+    pub qualities: Vec<Value>,
+    #[serde(default)]
+    pub selected_quality_id: Option<String>,
     #[serde(default)]
     pub prefer_hevc: bool,
     pub quality_label: Option<String>,
+    #[serde(default = "default_true")]
+    pub swipe_ep: bool,
+    #[serde(default = "default_true")]
+    pub can_lines: bool,
+    #[serde(default)]
+    pub source_rev: String,
+    #[serde(default)]
+    pub liked: bool,
+    #[serde(default)]
+    pub collected: bool,
+    #[serde(default)]
+    pub like_count: i64,
+    #[serde(default)]
+    pub collect_count: i64,
+    #[serde(default)]
+    pub can_episodes: bool,
+    #[serde(default)]
+    pub can_comments: bool,
+    #[serde(default)]
+    pub can_search: bool,
     pub width: u32,
     pub height: u32,
     pub stage_width: Option<f64>,
@@ -53,6 +79,10 @@ pub struct ExtPlayerSessionPayload {
     pub always_on_top: bool,
     #[serde(default)]
     pub open_seq: u64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

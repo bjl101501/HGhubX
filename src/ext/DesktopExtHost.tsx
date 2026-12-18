@@ -1,8 +1,8 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { isMobile } from "../shared/api/api";
 import {
-  useAccount, useNavigation, usePlaybackAudio, useSourceState, type Page,
+  useAccount, useNavigation, usePlaybackAudio, usePreferences, useSourceState, type Page,
 } from "../shared/model/store";
 import {
   disposeDownloadBridge, ensureDownloadBridgeReady, openDownloadPicker,
@@ -40,11 +40,26 @@ type HistoryEventPayload = {
   duration: number;
 };
 
+type InteractEventPayload = {
+  action: "like" | "collect" | "query";
+  kind: "video" | "post";
+  videoId: number;
+  ep: number;
+  on?: boolean;
+  knownEpisodes?: number;
+};
+
+type PrefEventPayload = {
+  swipeEp?: boolean;
+  preferHevc?: boolean;
+};
+
 export function DesktopExtHost() {
   const { tab, stack, setTab, push, pop } = useNavigation();
   const { activeSource, lineEpoch } = useSourceState();
-  const { accountScope, addHistory } = useAccount();
+  const { accountScope, addHistory, isLiked, isFav, setLiked, setCollected } = useAccount();
   const { setMuted, setVolume } = usePlaybackAudio();
+  const { setSwipeEp, setPreferHevc } = usePreferences();
   const infoVisible = useVideoInfoVisible();
   const downloadModal = useDownloadModalState();
 
@@ -54,9 +69,16 @@ export function DesktopExtHost() {
   const stackKeys = stack.map((p) => p.key);
   const prevRouteRef = useRef({ tab, stackLen: stack.length, stackKeys, inPlayback });
   const prevScopeRef = useRef({ sourceId, accountScope, lineEpoch });
+  const selfLineSwitchUntilRef = useRef(0);
 
-  const hostRef = useRef({ stack, setTab, push, pop, addHistory, setMuted, setVolume });
-  hostRef.current = { stack, setTab, push, pop, addHistory, setMuted, setVolume };
+  const hostRef = useRef({
+    stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
+    setMuted, setVolume, setSwipeEp, setPreferHevc,
+  });
+  hostRef.current = {
+    stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
+    setMuted, setVolume, setSwipeEp, setPreferHevc,
+  };
 
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
@@ -162,6 +184,67 @@ export function DesktopExtHost() {
       openDownloadPicker(ctx);
     });
 
+    bind<InteractEventPayload>("hg:ext-player-interact", (req) => {
+      if (!req || req.videoId <= 0) return;
+      const emitState = (error?: string) => {
+        const latest = hostRef.current;
+        void emit("hg:ext-player-interact-state", {
+          videoId: req.videoId,
+          ep: req.ep,
+          liked: latest.isLiked(req.videoId, req.ep, req.kind),
+          collected: latest.isFav(req.videoId, req.kind),
+          ...(error ? { error } : undefined),
+        }).catch(() => {});
+      };
+      if (req.action === "query") {
+        emitState();
+        return;
+      }
+      if (req.action === "like") {
+        const next = Boolean(req.on);
+        void hostRef.current.setLiked(req.kind, req.videoId, req.ep, next)
+          .then(() => {
+            void emit("hg:ext-player-interact-state", {
+              videoId: req.videoId,
+              ep: req.ep,
+              liked: next,
+              collected: hostRef.current.isFav(req.videoId, req.kind),
+            }).catch(() => {});
+          })
+          .catch((err) => {
+            emitState(err instanceof Error ? err.message : String(err || ""));
+          });
+      } else if (req.action === "collect") {
+        const next = Boolean(req.on);
+        void hostRef.current.setCollected(req.kind, req.videoId, next, req.knownEpisodes)
+          .then(() => {
+            void emit("hg:ext-player-interact-state", {
+              videoId: req.videoId,
+              ep: req.ep,
+              liked: hostRef.current.isLiked(req.videoId, req.ep, req.kind),
+              collected: next,
+            }).catch(() => {});
+          })
+          .catch((err) => {
+            emitState(err instanceof Error ? err.message : String(err || ""));
+          });
+      }
+    });
+
+    bind<PrefEventPayload>("hg:ext-player-pref", (pref) => {
+      if (typeof pref.swipeEp === "boolean") {
+        hostRef.current.setSwipeEp(pref.swipeEp);
+      }
+      if (typeof pref.preferHevc === "boolean") {
+        hostRef.current.setPreferHevc(pref.preferHevc);
+      }
+    });
+
+    bind<{ url?: string }>("hg:ext-player-line-switched", () => {
+      selfLineSwitchUntilRef.current = Date.now() + 2500;
+      window.dispatchEvent(new Event("hg:line-changed"));
+    });
+
     return () => {
       disposed = true;
       for (const fn of unlisteners) fn();
@@ -193,12 +276,13 @@ export function DesktopExtHost() {
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const prevScope = prevScopeRef.current;
-    if (
-      prevScope.sourceId !== sourceId
-      || prevScope.accountScope !== accountScope
-      || prevScope.lineEpoch !== lineEpoch
-    ) {
+    const sourceOrAccountChanged = prevScope.sourceId !== sourceId || prevScope.accountScope !== accountScope;
+    const lineChanged = prevScope.lineEpoch !== lineEpoch;
+    if (sourceOrAccountChanged || lineChanged) {
       prevScopeRef.current = { sourceId, accountScope, lineEpoch };
+      if (!sourceOrAccountChanged && lineChanged && Date.now() < selfLineSwitchUntilRef.current) {
+        return;
+      }
       if (getMiniSession()) {
         void closeMiniPlayerAsync({
           handBackToLive: false,
