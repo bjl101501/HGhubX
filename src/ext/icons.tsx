@@ -66,7 +66,7 @@ export function IPin({ size = 18, strokeWidth = 1.9, ...rest }: IconProps) {
   );
 }
 
-export function IRewind10({ size = 18, strokeWidth = 1.75, ...rest }: IconProps) {
+export function IRewind5({ size = 18, strokeWidth = 1.75, ...rest }: IconProps) {
   return (
     <svg
       width={size}
@@ -83,13 +83,12 @@ export function IRewind10({ size = 18, strokeWidth = 1.75, ...rest }: IconProps)
       <path d="M12 5a7 7 0 1 1-6.7 9" />
       <path d="M12 5H7.2" />
       <path d="m9.4 2.8-2.4 2.2 2.4 2.2" />
-      <path d="M9.4 15.2v-4.4l-1.1.8" strokeWidth={1.55} />
-      <rect x="11.8" y="10.8" width="3.1" height="4.4" rx="1.4" strokeWidth={1.55} />
+      <path d="M14.2 10.6h-3.6l-.4 2.3a2.2 2.2 0 0 1 1.6-.5c1.3 0 2.3.8 2.3 1.9s-1 1.9-2.3 1.9c-1 0-1.8-.4-2.1-1.1" strokeWidth={1.55} />
     </svg>
   );
 }
 
-export function IForward10({ size = 18, strokeWidth = 1.75, ...rest }: IconProps) {
+export function IForward5({ size = 18, strokeWidth = 1.75, ...rest }: IconProps) {
   return (
     <svg
       width={size}
@@ -106,8 +105,7 @@ export function IForward10({ size = 18, strokeWidth = 1.75, ...rest }: IconProps
       <path d="M12 5a7 7 0 1 0 6.7 9" />
       <path d="M12 5h4.8" />
       <path d="m14.6 2.8 2.4 2.2-2.4 2.2" />
-      <path d="M9.4 15.2v-4.4l-1.1.8" strokeWidth={1.55} />
-      <rect x="11.8" y="10.8" width="3.1" height="4.4" rx="1.4" strokeWidth={1.55} />
+      <path d="M14.2 10.6h-3.6l-.4 2.3a2.2 2.2 0 0 1 1.6-.5c1.3 0 2.3.8 2.3 1.9s-1 1.9-2.3 1.9c-1 0-1.8-.4-2.1-1.1" strokeWidth={1.55} />
     </svg>
   );
 }

@@ -4,9 +4,9 @@ const STORAGE_KEY = "hghubx_ext_video_info_visible";
 
 let visibleState = (() => {
   try {
-    return window.localStorage.getItem(STORAGE_KEY) === "1";
+    return window.localStorage.getItem(STORAGE_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 })();
 
@@ -21,7 +21,7 @@ function notify(): void {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (ev) => {
     if (ev.key !== STORAGE_KEY) return;
-    const next = ev.newValue === "1";
+    const next = ev.newValue !== "0";
     if (visibleState !== next) {
       visibleState = next;
       notify();

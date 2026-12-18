@@ -41,7 +41,15 @@ const hookChecks = [
   },
   {
     file: "src/features/playback/PlayerControls.tsx",
-    needles: ["leftExtraControls?: ReactNode;", "extraControls?: ReactNode;", "{leftExtraControls}", "{extraControls}", "[fork-ext]"],
+    needles: [
+      "leftExtraControls?: ReactNode;",
+      "infoExtraControls?: ReactNode;",
+      "extraControls?: ReactNode;",
+      "{leftExtraControls}",
+      "{infoExtraControls}",
+      "{extraControls}",
+      "[fork-ext]",
+    ],
   },
   {
     file: "src/features/feed/FeedItemChrome.tsx",
@@ -49,7 +57,14 @@ const hookChecks = [
   },
   {
     file: "src/features/feed/FeedPlayerShellChrome.tsx",
-    needles: ["useDesktopFeedExt", "leftExtraControls={desktopExtControls.leftControls}", "extraControls={desktopExtControls.rightControls}", "[fork-ext]"],
+    needles: [
+      "useDesktopFeedExt",
+      "{desktopExtControls.stageOverlay}",
+      "leftExtraControls={desktopExtControls.leftControls}",
+      "infoExtraControls={desktopExtControls.infoControls}",
+      "extraControls={desktopExtControls.rightControls}",
+      "[fork-ext]",
+    ],
   },
   {
     file: "src/features/playback/Player.tsx",
@@ -76,6 +91,14 @@ const hookChecks = [
       "error.extDownloadCancelled",
       "error.extDownloadWriteFailed",
       "error.extPlayerUnavailable",
+      "[fork-ext]",
+    ],
+  },
+  {
+    file: ".github/workflows/release.yml",
+    needles: [
+      "HGhubX-extensions.exe",
+      "HGhubX-extensions_${v}_x64_portable.zip",
       "[fork-ext]",
     ],
   },

@@ -183,15 +183,27 @@ export default function ExtPlayerWindow() {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  const { idle, setIdle, wake, phase, stageProps } = useFsIdle(
+  const [mouseLeft, setMouseLeft] = useState(false);
+  const mouseLeftRef = useRef(false);
+  mouseLeftRef.current = mouseLeft;
+  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen;
+  const { idle, wake, phase, stageProps } = useFsIdle(
     true,
     fullscreen,
     prefs.fsIdleSecs,
     prefs.idleControlsTransparency,
     playerRootRef,
-    paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen,
+    idleSuspended,
   );
-  const chromeIdle = idle || phase === "hidden" || controlsLocked;
+  const chromeIdle = idle || phase === "hidden" || (mouseLeft && !idleSuspended) || controlsLocked;
+
+  const wakeFromUserActivity = useCallback(() => {
+    if (mouseLeftRef.current) {
+      mouseLeftRef.current = false;
+      setMouseLeft(false);
+    }
+    wake();
+  }, [wake]);
 
   const applyIncomingSession = useCallback((next: ExtPlayerSessionPayload | null) => {
     if (!next) return;
@@ -212,8 +224,8 @@ export default function ExtPlayerWindow() {
     setRate(next.rate > 0 ? next.rate : 1);
     rateRef.current = next.rate > 0 ? next.rate : 1;
     clock.publish(Math.max(0, next.startTime || 0));
-    wake();
-  }, [clock, wake]);
+    wakeFromUserActivity();
+  }, [clock, wakeFromUserActivity]);
 
   useEffect(() => {
     let alive = true;
@@ -550,45 +562,45 @@ export default function ExtPlayerWindow() {
       if (key === " " || key === "k" || key === "K") {
         e.preventDefault();
         videoRef.current?.toggle();
-        wake();
+        wakeFromUserActivity();
       } else if (key === "ArrowLeft") {
         e.preventDefault();
         handleSeek(liveTimeRef.current - KEY_SEEK_STEP_SECS, "ext_key");
         showToast(tr("feed.rewindS", KEY_SEEK_STEP_SECS));
-        wake();
+        wakeFromUserActivity();
       } else if (key === "ArrowRight") {
         e.preventDefault();
         handleSeek(liveTimeRef.current + KEY_SEEK_STEP_SECS, "ext_key");
         showToast(tr("feed.forwardS", KEY_SEEK_STEP_SECS));
-        wake();
+        wakeFromUserActivity();
       } else if (key === "ArrowUp") {
         e.preventDefault();
         changeVolume(volumeRef.current + VOLUME_KEY_STEP, true);
-        wake();
+        wakeFromUserActivity();
       } else if (key === "ArrowDown") {
         e.preventDefault();
         changeVolume(volumeRef.current - VOLUME_KEY_STEP, true);
-        wake();
+        wakeFromUserActivity();
       } else if (key === "m" || key === "M") {
         e.preventDefault();
         toggleMute();
-        wake();
+        wakeFromUserActivity();
       } else if (key === "f" || key === "F") {
         e.preventDefault();
         void handleToggleFullscreen();
       } else if (key === "r" || key === "R") {
         e.preventDefault();
         handleReplay();
-        wake();
+        wakeFromUserActivity();
       } else if (key === "i" || key === "I") {
         e.preventDefault();
         toggleVideoInfoVisible();
-        wake();
+        wakeFromUserActivity();
       } else if (key === "<" || key === ">") {
         e.preventDefault();
         const next = stepPlaybackRate(rateRef.current, key === ">" ? 1 : -1);
         changeRate(next, true);
-        wake();
+        wakeFromUserActivity();
       } else if (key === "Escape" && fullscreen) {
         e.preventDefault();
         void handleToggleFullscreen();
@@ -598,7 +610,7 @@ export default function ExtPlayerWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     changeRate, changeVolume, controlsLocked, fullscreen, handleReplay,
-    handleSeek, handleToggleFullscreen, handleTogglePin, showToast, toggleMute, wake,
+    handleSeek, handleToggleFullscreen, handleTogglePin, showToast, toggleMute, wakeFromUserActivity,
   ]);
 
   const handleStagePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -634,8 +646,8 @@ export default function ExtPlayerWindow() {
     if (Math.abs(e.deltaY) < 4) return;
     const delta = e.deltaY < 0 ? VOLUME_WHEEL_STEP : -VOLUME_WHEEL_STEP;
     changeVolume((mutedRef.current ? 0 : volumeRef.current) + delta, true);
-    wake();
-  }, [changeVolume, controlsLocked, menuOpen, wake]);
+    wakeFromUserActivity();
+  }, [changeVolume, controlsLocked, menuOpen, wakeFromUserActivity]);
 
   const pictureEnhancement = useMemo(
     () => ({ enabled: prefs.enhanceMode === "detail", strength: prefs.enhanceStrength }),
@@ -662,9 +674,36 @@ export default function ExtPlayerWindow() {
       className={`hg-player-ui fixed inset-0 overflow-hidden bg-black player-root player-surface ext-popout-surface ${controlsLocked ? "is-locked" : ""} ${chromeIdle && !controlsLocked ? "is-idle" : ""}`}
       data-scrubbing={desktopScrubbing ? "true" : undefined}
       {...stageProps}
+      onPointerEnter={() => {
+        wakeFromUserActivity();
+      }}
+      onMouseEnter={() => {
+        wakeFromUserActivity();
+      }}
+      onPointerMove={(e) => {
+        if (mouseLeftRef.current || idle || phase !== "visible") {
+          wakeFromUserActivity();
+        } else {
+          stageProps.onPointerMove?.(e);
+        }
+      }}
+      onMouseMove={() => {
+        if (chromeIdle && !controlsLocked) {
+          wakeFromUserActivity();
+        }
+      }}
+      onPointerDownCapture={(e) => {
+        if (mouseLeftRef.current || idle) {
+          mouseLeftRef.current = false;
+          setMouseLeft(false);
+          wake();
+        }
+        stageProps.onPointerDownCapture?.(e);
+      }}
       onMouseLeave={() => {
-        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !controlsLocked) {
-          setIdle(true);
+        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !controlsLocked && !waiting && !err) {
+          mouseLeftRef.current = true;
+          setMouseLeft(true);
         }
       }}
     >
@@ -823,28 +862,24 @@ export default function ExtPlayerWindow() {
 
           <Button
             type="button"
-            className={`flex flex-col items-center gap-1 pressable ext-social-btn ${copiedUrl ? "is-copied" : ""}`}
+            className={`flex flex-col items-center justify-center pressable ext-social-btn ${copiedUrl ? "is-copied" : ""}`}
             aria-label={tr("ext.copyVideoUrl")}
             data-tooltip={copiedUrl ? tr("ext.videoUrlCopied") : tr("ext.copyVideoUrl")}
             onClick={() => void handleCopyUrl()}
           >
             {copiedUrl
-              ? <ICheck size={25} className="text-emerald-400" />
-              : <ILink size={25} className="text-white tsh" />}
-            <span className="text-[12px] text-white/90">
-              {copiedUrl ? tr("ext.copiedShort") : tr("ext.copyUrlShort")}
-            </span>
+              ? <ICheck size={26} className="text-emerald-400" />
+              : <ILink size={26} className="text-white tsh" />}
           </Button>
 
           <Button
             type="button"
-            className="flex flex-col items-center gap-1 pressable ext-social-btn"
+            className="flex flex-col items-center justify-center pressable ext-social-btn"
             aria-label={tr("ext.downloadVideo")}
             data-tooltip={tr("ext.downloadVideo")}
             onClick={handleOpenDownload}
           >
-            <IDownload size={25} className="text-white tsh" />
-            <span className="text-[12px] text-white/90">{tr("ext.downloadShort")}</span>
+            <IDownload size={26} className="text-white tsh" />
           </Button>
         </div>
 
@@ -956,26 +991,26 @@ export default function ExtPlayerWindow() {
               onNotify={showToast}
             />
           )}
+          infoExtraControls={(
+            <Button
+              className={`player-control ext-player-btn ${infoVisible ? "is-on" : ""}`}
+              aria-label={tr("ext.toggleVideoInfo")}
+              aria-pressed={infoVisible}
+              data-tooltip={infoVisible ? tr("ext.hideVideoInfo") : tr("ext.showVideoInfo")}
+              onClick={() => toggleVideoInfoVisible()}
+            >
+              <IInfo size={18} />
+            </Button>
+          )}
           extraControls={(
-            <>
-              <Button
-                className={`player-control ext-player-btn ${infoVisible ? "is-active" : ""}`}
-                aria-label={tr("ext.toggleVideoInfo")}
-                aria-pressed={infoVisible}
-                data-tooltip={infoVisible ? tr("ext.hideVideoInfo") : tr("ext.showVideoInfo")}
-                onClick={() => toggleVideoInfoVisible()}
-              >
-                <IInfo size={18} />
-              </Button>
-              <Button
-                className="player-control ext-player-btn is-active"
-                aria-label={tr("ext.miniRestore")}
-                data-tooltip={tr("ext.miniRestore")}
-                onClick={handleHandback}
-              >
-                <IMiniPlayer size={18} />
-              </Button>
-            </>
+            <Button
+              className="player-control ext-player-btn ext-popout-trigger-btn is-on"
+              aria-label={tr("ext.miniRestore")}
+              data-tooltip={tr("ext.miniRestore")}
+              onClick={handleHandback}
+            >
+              <IMiniPlayer size={18} />
+            </Button>
           )}
         />
       </div>
@@ -991,7 +1026,7 @@ export default function ExtPlayerWindow() {
           active
           onUnlock={() => {
             setControlsLocked(false);
-            wake();
+            wakeFromUserActivity();
             showToast(tr("feed.unlocked"));
           }}
         />

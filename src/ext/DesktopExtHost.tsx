@@ -12,8 +12,8 @@ import { DownloadModal } from "./DownloadModal";
 import { MiniPlayerOverlay } from "./MiniPlayerOverlay";
 import {
   canAutoPromoteLiveToMini, clearMiniSessionFromExternal, closeMiniPlayerAsync,
-  getAutoMiniEnabled, getMiniSession, isNativeExtPlayerSupported, queuePendingRestore,
-  startMiniFromLive, type ExtPlayerLiveState,
+  consumePoppedOriginPage, getAutoMiniEnabled, getMiniSession, isNativeExtPlayerSupported,
+  queuePendingRestore, startMiniFromLive, type ExtPlayerLiveState,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import "./desktopExt.css";
@@ -94,6 +94,7 @@ export function DesktopExtHost() {
       if (Number.isFinite(state.volume) && state.volume >= 0 && state.volume <= 1) {
         syncVolume(state.volume);
       }
+      const originPage = consumePoppedOriginPage();
       clearMiniSessionFromExternal();
       queuePendingRestore({
         videoId: state.videoId,
@@ -120,6 +121,18 @@ export function DesktopExtHost() {
         for (let i = 0; i < toPop; i += 1) {
           popPage();
         }
+        return;
+      }
+      if (originPage?.kind === "feed" && originPage.videoIds.length > 0) {
+        const foundIdx = originPage.videoIds.indexOf(state.videoId);
+        pushPage({
+          kind: "feed",
+          videoIds: foundIdx >= 0 ? originPage.videoIds : [state.videoId],
+          index: foundIdx >= 0 ? foundIdx : 0,
+          title: originPage.title || state.title,
+          startEp: state.ep,
+          startTime: state.timeSec,
+        });
         return;
       }
       pushPage({

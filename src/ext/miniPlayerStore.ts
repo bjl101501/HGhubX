@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { isMobile } from "../shared/api/api";
 import type { Episode } from "../shared/api/types";
+import type { Page } from "../shared/model/store";
 import { tr } from "../shared/i18n";
 
 const AUTO_MINI_STORAGE_KEY = "hghubx_ext_auto_mini";
@@ -112,6 +113,7 @@ export type MiniPlayerPos = {
 
 let livePlayback: LiveFeedPlayback | null = null;
 let miniSession: MiniPlayerSession | null = null;
+let poppedOriginPage: Page | null = null;
 let miniLiveTime = 0;
 let miniPos: MiniPlayerPos | null = null;
 let extWindowOpSeq = 0;
@@ -310,8 +312,15 @@ export function setMiniLiveTime(t: number): void {
   }
 }
 
+export function consumePoppedOriginPage(): Page | null {
+  const page = poppedOriginPage;
+  poppedOriginPage = null;
+  return page;
+}
+
 export function clearMiniSessionFromExternal(): void {
   extWindowOpSeq += 1;
+  poppedOriginPage = null;
   if (!miniSession) return;
   miniSession = null;
   notifySession();
@@ -321,6 +330,7 @@ export function startMiniFromLive(
   enteredMode: "auto" | "manual",
   originTab: string,
   originStackLen: number,
+  originPage?: Page | null,
 ): boolean {
   const recent = !livePlayback && recentlyUnmounted && Date.now() - recentlyUnmounted.at < 800
     ? recentlyUnmounted
@@ -338,6 +348,7 @@ export function startMiniFromLive(
     src.pauseUnderlying();
   }
   recentlyUnmounted = null;
+  poppedOriginPage = originPage ?? null;
   miniLiveTime = curTime;
 
   const nextSession: MiniPlayerSession = {
@@ -461,6 +472,7 @@ export function closeMiniPlayer(opts?: { handBackToLive?: boolean }): {
     paused: cur.paused,
   };
   miniSession = null;
+  poppedOriginPage = null;
   notifySession();
 
   if (opts?.handBackToLive) {
@@ -489,6 +501,7 @@ export async function closeMiniPlayerAsync(opts?: {
   }
   extWindowOpSeq += 1;
   miniSession = null;
+  poppedOriginPage = null;
   notifySession();
 
   const closePromise = extWindowQueue

@@ -170,9 +170,10 @@ export function FeedPlayerShellChrome({
     toast,
   });
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
+  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const desktopExtControls = useDesktopFeedExt({ // [fork-ext]
     isDesktop, active, paused, duration, rate, muted, volume, preferHevc, qualityPlan, activeQuality,
-    curId, curEp, kind, meta, episodes, post, landscapeVideo, videoRef, playbackClock, pickEp, toast,
+    curId, curEp, kind, meta, episodes, post, landscapeVideo, desktopPanelOpen, videoRef, playbackClock, pickEp, toast,
   });
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {
@@ -262,7 +263,6 @@ export function FeedPlayerShellChrome({
     ...(kind === "video" && capabilities.detail.episodes ? ([["episodes", tr("common.episodes")]] as const) : []),
     ...(capabilities.detail.comments ? ([["comments", tr("common.comments")]] as const) : []),
   ];
-  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
   const useSideDrawer = landscapeStage || duo.sheetMode !== "bottom";
@@ -300,6 +300,7 @@ export function FeedPlayerShellChrome({
 
   return (
     <>
+      {desktopExtControls.stageOverlay} {/* [fork-ext] */}
       {/* 桌面控制条 */}
       {isDesktop && !playbackDisabled && (
         <PlayerControls
@@ -351,6 +352,7 @@ export function FeedPlayerShellChrome({
           onFullscreen={toggleFull}
           onNext={onNext}
           leftExtraControls={desktopExtControls.leftControls} // [fork-ext]
+          infoExtraControls={desktopExtControls.infoControls} // [fork-ext]
           extraControls={desktopExtControls.rightControls} // [fork-ext]
         />
       )}

@@ -69,6 +69,7 @@ type Props = {
   onOpenLines?: () => void;
   onOpenShortcuts?: () => void;
   leftExtraControls?: ReactNode; // [fork-ext]
+  infoExtraControls?: ReactNode; // [fork-ext]
   extraControls?: ReactNode; // [fork-ext]
 };
 
@@ -200,7 +201,7 @@ export default function PlayerControls({
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onFullscreen,
-  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, leftExtraControls, extraControls,
+  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, leftExtraControls, infoExtraControls, extraControls,
 }: Props) {
   const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
   const speedOpen = openMenu === "speed";
@@ -452,6 +453,7 @@ export default function PlayerControls({
             <IHelpCircle size={18} strokeWidth={1.7} />
           </Button>
         )}
+        {infoExtraControls}
         {!fullscreen && !portraitDocked && onTheater && (
           <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("feed.theaterMode")} aria-pressed={theater}
             data-tooltip={tr("player.theaterModeT")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>

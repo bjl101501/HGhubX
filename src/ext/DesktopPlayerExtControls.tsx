@@ -2,21 +2,24 @@ import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } fr
 import { isMobile } from "../shared/api/api";
 import type { Episode, Post } from "../shared/api/types";
 import { tr } from "../shared/i18n";
-import { ACTION_TOAST_SLOT, useNavigation, useSourceState, useToast, type Toast } from "../shared/model/store";
+import {
+  ACTION_TOAST_SLOT, useAccount, useNavigation, usePlaybackAudio, useSourceState, useToast, type Toast,
+} from "../shared/model/store";
 import { Button } from "../shared/ui/ios/controls";
 import { ICheck, IInfo, ILink } from "../shared/ui/icons";
 import type { PlaybackClock, VideoHandle } from "../features/playback";
 import type { ResolvedQualityOption, ResolvedQualityPlan } from "../features/playback/qualityPolicy";
 import { openDownloadPicker, openDownloadQueue, useActiveDownloadCount, useDownloadModalState } from "./downloadStore";
-import { IDownload, IForward10, IMiniPlayer, IRewind10 } from "./icons";
+import { IDownload, IForward5, IMiniPlayer, IRewind5 } from "./icons";
 import {
-  clearPendingHomeRestore, closeMiniPlayerAsync, peekPendingHomeRestore,
+  clearPendingHomeRestore, closeMiniPlayerAsync, consumePoppedOriginPage, peekPendingHomeRestore,
   registerLiveFeed, startMiniFromLive, unregisterLiveFeed, useLivePlayback, useMiniSession, usePendingRestoreSeq,
+  type ExtPlayerLiveState,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
 
-const SEEK_BUTTON_STEP_SECS = 10;
+const SEEK_BUTTON_STEP_SECS = 5;
 
 export function DesktopSeekStepButtons({
   clock,
@@ -42,25 +45,28 @@ export function DesktopSeekStepButtons({
     onNotify?.(delta < 0 ? tr("feed.rewindS", Math.abs(delta)) : tr("feed.forwardS", delta));
   };
 
+  const rewindLabel = tr("feed.rewindS", SEEK_BUTTON_STEP_SECS);
+  const forwardLabel = tr("feed.forwardS", SEEK_BUTTON_STEP_SECS);
+
   return (
     <>
       <Button
         className="player-control ext-seek-btn"
         disabled={disabled}
-        aria-label={tr("feed.rewind10Seconds")}
-        data-tooltip={tr("feed.rewind10Seconds")}
+        aria-label={rewindLabel}
+        data-tooltip={rewindLabel}
         onClick={() => stepBy(-SEEK_BUTTON_STEP_SECS)}
       >
-        <IRewind10 size={19} strokeWidth={1.7} />
+        <IRewind5 size={19} strokeWidth={1.7} />
       </Button>
       <Button
         className="player-control ext-seek-btn"
         disabled={disabled}
-        aria-label={tr("feed.forward10Seconds")}
-        data-tooltip={tr("feed.forward10Seconds")}
+        aria-label={forwardLabel}
+        data-tooltip={forwardLabel}
         onClick={() => stepBy(SEEK_BUTTON_STEP_SECS)}
       >
-        <IForward10 size={19} strokeWidth={1.7} />
+        <IForward5 size={19} strokeWidth={1.7} />
       </Button>
     </>
   );
@@ -86,23 +92,26 @@ export function DesktopInlineSeekButtons({
     onSeek(Math.max(0, Math.min(max, current + delta)));
   };
 
+  const rewindLabel = tr("feed.rewindS", SEEK_BUTTON_STEP_SECS);
+  const forwardLabel = tr("feed.forwardS", SEEK_BUTTON_STEP_SECS);
+
   return (
     <>
       <Button
         onClick={() => stepBy(-SEEK_BUTTON_STEP_SECS)}
-        aria-label={tr("feed.rewind10Seconds")}
-        title={tr("feed.rewind10Seconds")}
+        aria-label={rewindLabel}
+        title={rewindLabel}
         className="pressable"
       >
-        <IRewind10 size={16} strokeWidth={1.8} />
+        <IRewind5 size={16} strokeWidth={1.8} />
       </Button>
       <Button
         onClick={() => stepBy(SEEK_BUTTON_STEP_SECS)}
-        aria-label={tr("feed.forward10Seconds")}
-        title={tr("feed.forward10Seconds")}
+        aria-label={forwardLabel}
+        title={forwardLabel}
         className="pressable"
       >
-        <IForward10 size={16} strokeWidth={1.8} />
+        <IForward5 size={16} strokeWidth={1.8} />
       </Button>
     </>
   );
@@ -119,7 +128,7 @@ export function DesktopSocialExtButtons({ hasVideo = true }: { hasVideo?: boolea
     <>
       <Button
         type="button"
-        className={`flex flex-col items-center gap-1 pressable ext-social-btn ${copiedUrl ? "is-copied" : ""}`}
+        className={`flex flex-col items-center justify-center pressable ext-social-btn ${copiedUrl ? "is-copied" : ""}`}
         aria-label={tr("ext.copyVideoUrl")}
         data-tooltip={copiedUrl ? tr("ext.videoUrlCopied") : tr("ext.copyVideoUrl")}
         onClick={() => {
@@ -141,16 +150,13 @@ export function DesktopSocialExtButtons({ hasVideo = true }: { hasVideo?: boolea
         }}
       >
         {copiedUrl
-          ? <ICheck size={25} className="text-emerald-400" />
-          : <ILink size={25} className="text-white tsh" />}
-        <span className="text-[12px] text-white/90">
-          {copiedUrl ? tr("ext.copiedShort") : tr("ext.copyUrlShort")}
-        </span>
+          ? <ICheck size={26} className="text-emerald-400" />
+          : <ILink size={26} className="text-white tsh" />}
       </Button>
 
       <Button
         type="button"
-        className="flex flex-col items-center gap-1 pressable ext-social-btn"
+        className="flex flex-col items-center justify-center pressable ext-social-btn"
         aria-label={tr("ext.downloadVideo")}
         data-tooltip={tr("ext.downloadVideo")}
         onClick={() => {
@@ -169,8 +175,7 @@ export function DesktopSocialExtButtons({ hasVideo = true }: { hasVideo?: boolea
           });
         }}
       >
-        <IDownload size={25} className="text-white tsh" />
-        <span className="text-[12px] text-white/90">{tr("ext.downloadShort")}</span>
+        <IDownload size={26} className="text-white tsh" />
       </Button>
     </>
   );
@@ -194,6 +199,7 @@ type UseDesktopFeedExtParams = {
   episodes: Episode[];
   post?: Post;
   landscapeVideo: boolean;
+  desktopPanelOpen?: boolean;
   videoRef: RefObject<VideoHandle | null>;
   playbackClock: PlaybackClock;
   pickEp: (ep: number) => void;
@@ -218,13 +224,21 @@ export function useDesktopFeedExt({
   episodes,
   post,
   landscapeVideo,
+  desktopPanelOpen = false,
   videoRef,
   playbackClock,
   pickEp,
   toast,
-}: UseDesktopFeedExtParams): { leftControls: ReactNode; rightControls: ReactNode } {
+}: UseDesktopFeedExtParams): {
+  leftControls: ReactNode;
+  infoControls: ReactNode;
+  rightControls: ReactNode;
+  stageOverlay: ReactNode;
+} {
   const instanceId = useId();
-  const { tab, stack } = useNavigation();
+  const { tab, stack, pop, push } = useNavigation();
+  const { addHistory } = useAccount();
+  const { setMuted: syncMuted, setVolume: syncVolume } = usePlaybackAudio();
   const { lineEpoch } = useSourceState();
   const infoVisible = useVideoInfoVisible();
   const miniSession = useMiniSession();
@@ -241,11 +255,48 @@ export function useDesktopFeedExt({
   const rawPlayUrl = activeQuality?.url || qualityPlan?.url || post?.video_url || "";
   const playUrl = rawPlayUrl || resolveCopyableVideoUrl(elSrc);
 
+  const isHomeFeed = tab === "home" && stack.length === 0;
+  const miniActiveHere = Boolean(miniSession && miniSession.videoId === curId);
+  const homeMiniOverlayActive = enabled && active && isHomeFeed && Boolean(
+    miniSession && (miniSession.videoId === curId || miniSession.originKind === "detail"),
+  );
+
   useEffect(() => {
     if (active && !paused && playUrl) {
       lastPlayingTsRef.current = Date.now();
     }
   }, [active, paused, playUrl]);
+
+  // Keep the paused Home feed silent while its video (or a popped detail video) is playing in the standalone window.
+  useEffect(() => {
+    if (homeMiniOverlayActive && !paused) {
+      videoRef.current?.pause("ext_mini_handoff");
+    }
+  }, [homeMiniOverlayActive, paused, videoRef]);
+
+  // If the user scrolls Home feed to a different video while Home's previous video is in the mini window,
+  // close the old mini window so two videos never play audio simultaneously.
+  useEffect(() => {
+    if (
+      !enabled
+      || !active
+      || !isHomeFeed
+      || !miniSession
+      || miniSession.originKind !== "home"
+      || curId <= 0
+      || miniSession.videoId === curId
+    ) {
+      return;
+    }
+    void closeMiniPlayerAsync({
+      handBackToLive: false,
+      onSaveHistory: (s: ExtPlayerLiveState) => {
+        if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
+          addHistory(s.videoId, s.ep, s.timeSec, s.duration);
+        }
+      },
+    });
+  }, [enabled, active, isHomeFeed, miniSession, curId, addHistory]);
 
   // Event-driven restore when returning from the standalone player window or fallback overlay.
   useEffect(() => {
@@ -398,9 +449,63 @@ export function useDesktopFeedExt({
     };
   }, [instanceId]);
 
-  if (!enabled) return { leftControls: null, rightControls: null };
+  if (!enabled) return { leftControls: null, infoControls: null, rightControls: null, stageOverlay: null };
 
-  const miniActiveHere = Boolean(miniSession && miniSession.videoId === curId);
+  const handleReturnFromMini = () => {
+    const activeMini = miniSession;
+    const isForeignDetail = Boolean(activeMini && activeMini.originKind === "detail" && activeMini.videoId !== curId);
+    const originPage = isForeignDetail ? consumePoppedOriginPage() : null;
+    void closeMiniPlayerAsync({
+      handBackToLive: true,
+      onSaveHistory: (s: ExtPlayerLiveState) => {
+        if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
+          addHistory(s.videoId, s.ep, s.timeSec, s.duration);
+        }
+        syncMuted(Boolean(s.muted));
+        if (Number.isFinite(s.volume) && s.volume >= 0 && s.volume <= 1) {
+          syncVolume(s.volume);
+        }
+      },
+    }).then((res) => {
+      if (!isForeignDetail || !res) return;
+      if (originPage?.kind === "feed" && originPage.videoIds.length > 0) {
+        const foundIdx = originPage.videoIds.indexOf(res.videoId);
+        push({
+          kind: "feed",
+          videoIds: foundIdx >= 0 ? originPage.videoIds : [res.videoId],
+          index: foundIdx >= 0 ? foundIdx : 0,
+          title: originPage.title || activeMini?.title || "",
+          startEp: res.ep,
+          startTime: res.timeSec,
+        });
+      } else {
+        push({
+          kind: "feed",
+          videoIds: [res.videoId],
+          index: 0,
+          title: activeMini?.title || "",
+          startEp: res.ep,
+          startTime: res.timeSec,
+        });
+      }
+    });
+  };
+
+  const handlePopoutClick = () => {
+    if (miniActiveHere) {
+      handleReturnFromMini();
+      return;
+    }
+    if (stack.length > 0) {
+      const currentPage = stack[stack.length - 1] ?? null;
+      const started = startMiniFromLive("manual", tab, stack.length, currentPage);
+      if (started) {
+        pop();
+      }
+    } else {
+      startMiniFromLive("manual", tab, 0);
+    }
+  };
 
   return {
     leftControls: (
@@ -415,35 +520,53 @@ export function useDesktopFeedExt({
         onNotify={(msg) => toast?.(msg, "info", "playback-hint")}
       />
     ),
-    rightControls: (
-      <>
-        <Button
-          className={`player-control ext-player-btn ${infoVisible ? "is-active" : ""}`}
-          aria-label={tr("ext.toggleVideoInfo")}
-          aria-pressed={infoVisible}
-          data-tooltip={infoVisible ? tr("ext.hideVideoInfo") : tr("ext.showVideoInfo")}
-          onClick={() => toggleVideoInfoVisible()}
-        >
-          <IInfo size={18} />
-        </Button>
-
-        <Button
-          className={`player-control ext-player-btn ${miniActiveHere ? "is-active" : ""}`}
-          aria-label={tr("ext.miniPlayer")}
-          aria-pressed={miniActiveHere}
-          data-tooltip={tr("ext.miniPlayer")}
-          onClick={() => {
-            if (miniActiveHere) {
-              void closeMiniPlayerAsync({ handBackToLive: true });
-            } else {
-              startMiniFromLive("manual", tab, stack.length);
-            }
-          }}
-        >
-          <IMiniPlayer size={18} />
-        </Button>
-      </>
+    infoControls: (
+      <Button
+        className={`player-control ext-player-btn ${infoVisible ? "is-on" : ""}`}
+        aria-label={tr("ext.toggleVideoInfo")}
+        aria-pressed={infoVisible}
+        data-tooltip={infoVisible ? tr("ext.hideVideoInfo") : tr("ext.showVideoInfo")}
+        onClick={() => toggleVideoInfoVisible()}
+      >
+        <IInfo size={18} />
+      </Button>
     ),
+    rightControls: (
+      <Button
+        className={`player-control ext-player-btn ext-popout-trigger-btn ${miniActiveHere ? "is-on" : ""}`}
+        aria-label={tr("ext.miniPlayer")}
+        aria-pressed={miniActiveHere}
+        data-tooltip={tr("ext.miniPlayer")}
+        onClick={handlePopoutClick}
+      >
+        <IMiniPlayer size={18} />
+      </Button>
+    ),
+    stageOverlay: homeMiniOverlayActive && miniSession ? (
+      <div
+        className="ext-home-popout-overlay"
+        style={desktopPanelOpen ? { right: "var(--desktop-dock-w, 372px)" } : undefined}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        <div className="ext-home-popout-card">
+          <span className="ext-home-popout-icon" aria-hidden="true">
+            <IMiniPlayer size={30} />
+          </span>
+          <p className="ext-home-popout-title">{tr("ext.playingInMiniWindow")}</p>
+          {miniSession.title && (
+            <p className="ext-home-popout-sub clamp-1">{miniSession.title}</p>
+          )}
+          <Button
+            type="button"
+            className="ext-home-popout-btn pressable"
+            onClick={handleReturnFromMini}
+          >
+            {tr("ext.returnToMainWindow")}
+          </Button>
+        </div>
+      </div>
+    ) : null,
   };
 }
 
