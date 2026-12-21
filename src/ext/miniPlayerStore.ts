@@ -39,7 +39,9 @@ export type LiveFeedPlayback = {
   qualityLabel?: string;
   swipeEp: boolean;
   canLines: boolean;
+  sourceId?: string;
   sourceRev: string;
+  canDanmaku?: boolean;
   liked: boolean;
   collected: boolean;
   likeCount: number;
@@ -84,7 +86,9 @@ export type MiniPlayerSession = {
   qualityLabel?: string;
   swipeEp: boolean;
   canLines: boolean;
+  sourceId?: string;
   sourceRev: string;
+  canDanmaku?: boolean;
   liked: boolean;
   collected: boolean;
   likeCount: number;
@@ -445,7 +449,9 @@ export function startMiniFromLive(
     qualityLabel: src.qualityLabel,
     swipeEp: src.swipeEp,
     canLines: src.canLines,
+    sourceId: src.sourceId,
     sourceRev: src.sourceRev,
+    canDanmaku: src.canDanmaku,
     liked: src.liked,
     collected: src.collected,
     likeCount: src.likeCount,

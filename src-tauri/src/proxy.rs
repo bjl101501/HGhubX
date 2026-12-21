@@ -174,6 +174,11 @@ pub fn normalize_proxy(raw: &str) -> Result<String, String> {
     if parsed.port() == Some(0) {
         return Err(crate::i18n_err::key("error.proxyPortRangeInvalid"));
     }
+    if matches!(parsed.scheme(), "socks4" | "socks4a")
+        && (!parsed.username().is_empty() || parsed.password().is_some())
+    {
+        return Err(crate::i18n_err::key("error.proxySocks4AuthUnsupported"));
+    }
     if parsed.username().is_empty() && parsed.password().is_some() {
         return Err(crate::i18n_err::key("error.proxyAuthMissingUsername"));
     }

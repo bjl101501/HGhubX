@@ -46,8 +46,10 @@ impl Kind {
         let suffix = match self {
             #[cfg(target_os = "windows")]
             Self::Nsis => "x64-setup.exe",
-            #[cfg(target_os = "macos")]
-            Self::App => "universal.app.tar.gz",
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Self::App => "arm64.app.tar.gz",
+            #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+            Self::App => "x86_64.app.tar.gz",
             #[cfg(target_os = "linux")]
             Self::Deb => "amd64.deb",
             #[cfg(target_os = "linux")]

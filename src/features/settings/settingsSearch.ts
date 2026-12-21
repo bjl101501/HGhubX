@@ -67,8 +67,9 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.skipOutro"),
       N_("settings.autoHideIdlePlaybackControls"),
       N_("settings.fadeTransparency"),
+      N_("danmaku.title"),
     ],
-    raw: ["HEVC"],
+    raw: ["HEVC", "danmaku", "danmu", "弹幕", "彈幕"],
   },
   content: {
     localized: [
@@ -103,6 +104,8 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("network.proxyAccess"),
       N_("network.proxyMode"),
       N_("network.proxyUrl"),
+      N_("network.proxyUsername"),
+      N_("network.proxyPassword"),
       N_("network.customProxy"),
       N_("common.direct"),
       N_("settings.strictSecurityMode"),

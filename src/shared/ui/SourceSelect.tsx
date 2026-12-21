@@ -317,7 +317,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   };
 
   const mobileBody = (
-    <div className="source-select-panel">
+    <div className="source-select-panel" data-sheet-body="">
       <div className="source-select-header">
         <h2>{label}</h2>
         <Button type="button" className="ios-icon-button" onClick={() => close()} aria-label={tr("common.close")}><IClose size={18} /></Button>

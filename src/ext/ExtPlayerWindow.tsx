@@ -7,7 +7,7 @@ import {
 } from "react";
 import ResizeHandles from "../app/shell/ResizeHandles";
 import { api, fmt, platform } from "../shared/api/api";
-import type { Detail, PlayInfo, PlayQuality } from "../shared/api/types";
+import type { Detail, PlayDanmakuSource, PlayInfo, PlayQuality } from "../shared/api/types";
 import { tr, useLocale } from "../shared/i18n";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
 import {
@@ -15,7 +15,7 @@ import {
 } from "../shared/model/store";
 import { Button } from "../shared/ui/ios/controls";
 import {
-  IBack, ICheck, IChevronDown, IChevronUp, IClose, IHeart, IHeartF, IInfo, ILink, IMinus, IPlayF, IStar, IStarF,
+  IBack, ICheck, IChevronDown, IChevronUp, IClose, IHeart, IHeartF, IInfo, ILink, IMinus, IPin, IPinF, IPlayF, IStar, IStarF,
 } from "../shared/ui/icons";
 import { ToastHost } from "../shared/ui/ui";
 import {
@@ -23,9 +23,11 @@ import {
 } from "../features/playback";
 import { usePlaybackQuality, useQuickLines } from "../features/playback/LandscapeGestureHud";
 import { stepPlaybackRate } from "../features/playback/playbackRates";
+import { useDanmakuSession } from "../features/danmaku/useDanmakuSession";
+import { getDanmakuConfig, updateDanmakuConfig, type DanmakuConfig } from "../features/danmaku/danmakuStore";
 import { useFsIdle } from "../features/feed/fsIdle";
 import { DesktopSeekStepButtons } from "./DesktopPlayerExtControls";
-import { IDownload, IMiniPlayer, IPin } from "./icons";
+import { IDownload, IMiniPlayer } from "./icons";
 import {
   formatExtWindowTitle,
   setPopoutPinned,
@@ -37,6 +39,7 @@ import { copyVideoUrl } from "./videoUrl";
 import "./desktopExt.css";
 
 const KeyboardShortcutsModal = lazy(() => import("../features/feed/KeyboardShortcutsModal"));
+const DanmakuQuickPanel = lazy(() => import("../features/danmaku/DanmakuQuickPanel").then((m) => ({ default: m.DanmakuQuickPanel })));
 
 const KEY_SEEK_STEP_SECS = 5;
 const VOLUME_KEY_STEP = 0.1;
@@ -80,6 +83,7 @@ type ExtractedStreams = {
   hevcUrl: string;
   qualities: PlayQuality[];
   fallbackUrl: string;
+  danmaku?: PlayDanmakuSource;
 };
 
 /** Bounded proportional UI scale: always constrained horizontally by vw so portrait bars never overflow. */
@@ -142,6 +146,7 @@ function extractStreamsFromPlayInfo(info: PlayInfo): ExtractedStreams {
     hevcUrl,
     qualities,
     fallbackUrl: mainUrl || hevcUrl || firstQualityUrl,
+    danmaku: info.danmaku,
   };
 }
 
@@ -175,6 +180,9 @@ export default function ExtPlayerWindow() {
   const [desktopScrubbing, setDesktopScrubbing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [danmakuOpen, setDanmakuOpen] = useState(false);
+  const [playingKey, setPlayingKey] = useState("");
+  const [activePlayDanmaku, setActivePlayDanmaku] = useState<PlayDanmakuSource | undefined>(undefined);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [feedVideoIds, setFeedVideoIds] = useState<number[]>([]);
   const [uiScale, setUiScale] = useState<number>(() =>
@@ -225,6 +233,8 @@ export default function ExtPlayerWindow() {
   menuOpenRef.current = menuOpen;
   const shortcutsOpenRef = useRef(shortcutsOpen);
   shortcutsOpenRef.current = shortcutsOpen;
+  const danmakuOpenRef = useRef(danmakuOpen);
+  danmakuOpenRef.current = danmakuOpen;
   const lastSyncMsRef = useRef(0);
   const lastHistoryMsRef = useRef(0);
   const handbackSentRef = useRef(false);
@@ -282,6 +292,18 @@ export default function ExtPlayerWindow() {
           setSwipeEp(next.swipeEp);
           setPreferHevc(next.preferHevc);
         }
+      } else if (ev.key === STORAGE_KEYS.danmakuConfig && ev.newValue) {
+        try {
+          const currentRaw = JSON.stringify(getDanmakuConfig());
+          if (currentRaw !== ev.newValue) {
+            const parsed = JSON.parse(ev.newValue) as Partial<DanmakuConfig>;
+            if (parsed && typeof parsed === "object") {
+              updateDanmakuConfig(parsed);
+            }
+          }
+        } catch {
+          /* ignore malformed cross-window payload */
+        }
       }
     };
     window.addEventListener("storage", onStorage);
@@ -291,7 +313,7 @@ export default function ExtPlayerWindow() {
   const [mouseLeft, setMouseLeft] = useState(false);
   const mouseLeftRef = useRef(false);
   mouseLeftRef.current = mouseLeft;
-  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen || shortcutsOpen;
+  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen || shortcutsOpen || danmakuOpen;
   const { idle, wake, phase, stageProps } = useFsIdle(
     true,
     fullscreen,
@@ -342,6 +364,8 @@ export default function ExtPlayerWindow() {
     setFeedVideoIds(nextDeck);
     sessionRef.current = { ...next, feedVideoIds: nextDeck };
     setSession({ ...next, feedVideoIds: nextDeck });
+    setActivePlayDanmaku(undefined);
+    setPlayingKey("");
     setErr("");
     setWaiting(false);
     setPaused(next.paused);
@@ -629,6 +653,7 @@ export default function ExtPlayerWindow() {
         const nextEpoch = s.lineEpoch + 1;
         playCacheRef.current.set(`${nextEpoch}:${s.videoId}:${s.ep}`, streams);
         seekedInitialKeyRef.current = "";
+        setActivePlayDanmaku(streams.danmaku);
         setSession((prev) => (prev ? {
           ...prev,
           lineEpoch: nextEpoch,
@@ -654,6 +679,24 @@ export default function ExtPlayerWindow() {
     lineEpoch: session?.lineEpoch ?? 0,
     onSwitched: () => { void reloadCurrentAfterLineSwitch(); },
     toast: toastAdapter,
+  });
+
+  const streamKey = session
+    ? `ext-popout:${session.openSeq ?? 0}:${session.lineEpoch}:${session.videoId}:${session.ep}:${retrySeq}`
+    : "ext-popout:none";
+
+  const danmaku = useDanmakuSession({
+    active: Boolean(session && session.kind === "video"),
+    sourceId: session?.sourceId || (session?.sourceRev ? session.sourceRev.split("@")[0] : ""),
+    videoId: session?.videoId,
+    episodeNum: session?.ep ?? 1,
+    episodes: session?.episodes ?? [],
+    videoTitle: session?.title ?? "",
+    playKey: streamKey,
+    playingKey,
+    paused,
+    hasNativeCap: Boolean(session?.canDanmaku),
+    playDanmaku: activePlayDanmaku,
   });
 
   // Pre-fetch next episode (or next drama when on last episode / swipeEp off) for instant wheel switching.
@@ -855,6 +898,8 @@ export default function ExtPlayerWindow() {
     };
     sessionRef.current = immediateSession;
     setSession(immediateSession);
+    setActivePlayDanmaku(cachedStreams?.danmaku);
+    setPlayingKey("");
 
     syncStateToHost(true, {
       videoId,
@@ -892,6 +937,7 @@ export default function ExtPlayerWindow() {
       setCollected(finalCollected);
       setLikeCount(finalLikeCount);
       setCollectCount(finalCollectCount);
+      setActivePlayDanmaku(streams.danmaku);
 
       setSession((prev) => {
         if (!prev || prev.videoId !== videoId) return prev;
@@ -1102,6 +1148,8 @@ export default function ExtPlayerWindow() {
     };
     sessionRef.current = immediateNext;
     setSession(immediateNext);
+    setActivePlayDanmaku(cached?.danmaku);
+    setPlayingKey("");
 
     syncStateToHost(true, {
       ep: nextEp,
@@ -1133,6 +1181,7 @@ export default function ExtPlayerWindow() {
         const streams = extractStreamsFromPlayInfo(info);
         if (streams.fallbackUrl) {
           playCacheRef.current.set(cacheKey, streams);
+          setActivePlayDanmaku(streams.danmaku);
           setSession((prev) => (prev && prev.videoId === s.videoId && prev.ep === nextEp ? {
             ...prev,
             rawPlayUrl: streams.fallbackUrl,
@@ -1196,7 +1245,7 @@ export default function ExtPlayerWindow() {
     if (!el || !hasSession) return undefined;
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
-      if (controlsLockedRef.current || menuOpenRef.current || shortcutsOpenRef.current) return;
+      if (controlsLockedRef.current || menuOpenRef.current || shortcutsOpenRef.current || danmakuOpenRef.current) return;
       const cur = sessionRef.current;
       if (!cur) return;
       const canWheelEp = (swipeEpRef.current || fullscreenRef.current) && cur.episodes.length > 1;
@@ -1440,6 +1489,13 @@ export default function ExtPlayerWindow() {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey || controlsLocked || shortcutsOpen || menuOpen) return;
+      if (danmakuOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setDanmakuOpen(false);
+        }
+        return;
+      }
       if (target?.closest?.('[role="menu"], [role="dialog"]')) return;
       const key = e.key;
       if (key === "?" && !e.repeat) {
@@ -1485,6 +1541,9 @@ export default function ExtPlayerWindow() {
       } else if (key === "f" || key === "F") {
         e.preventDefault();
         void handleToggleFullscreen();
+      } else if ((key === "p" || key === "P") && !e.shiftKey && !e.repeat) {
+        e.preventDefault();
+        handleHandback();
       } else if (key === "r" || key === "R") {
         e.preventDefault();
         handleReplay();
@@ -1521,9 +1580,9 @@ export default function ExtPlayerWindow() {
       window.removeEventListener("blur", onBlur);
     };
   }, [
-    changeRate, changeVolume, controlsLocked, fullscreen, handleFav, handleLike, handleReplay,
-    handleSeek, handleToggleFullscreen, handleTogglePin, menuOpen, shortcutsOpen, showToast,
-    toggleMute, wakeFromUserActivity,
+    changeRate, changeVolume, controlsLocked, danmakuOpen, fullscreen, handleFav, handleHandback,
+    handleLike, handleReplay, handleSeek, handleToggleFullscreen, handleTogglePin, menuOpen,
+    shortcutsOpen, showToast, toggleMute, wakeFromUserActivity,
   ]);
 
   const handleStagePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1615,7 +1674,6 @@ export default function ExtPlayerWindow() {
   const bottomNextDisabled = episodeStepMode
     ? !canStepNext
     : !canNextVideo && !canNextEp;
-  const streamKey = `ext-popout:${session.openSeq ?? 0}:${session.lineEpoch}:${session.videoId}:${session.ep}:${retrySeq}`;
   const pinShortcutLabel = platform === "macos" ? "⌘+Shift+P" : "Ctrl+Shift+P";
   const rootStyle: CSSProperties = {
     ...(stageProps.style || {}),
@@ -1656,7 +1714,7 @@ export default function ExtPlayerWindow() {
         stageProps.onPointerDownCapture?.(e);
       }}
       onMouseLeave={() => {
-        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !shortcutsOpen && !controlsLocked && !waiting && !err) {
+        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !shortcutsOpen && !danmakuOpen && !controlsLocked && !waiting && !err) {
           mouseLeftRef.current = true;
           setMouseLeft(true);
         }
@@ -1685,6 +1743,7 @@ export default function ExtPlayerWindow() {
             hlsLevel={quality.plan.hlsLevel}
             onHlsLevelsChange={quality.setHlsLevels}
             pictureEnhancement={pictureEnhancement}
+            danmaku={danmaku.canvasProps}
             muted={muted}
             volume={volume}
             rate={rate}
@@ -1711,11 +1770,13 @@ export default function ExtPlayerWindow() {
             onPlay={() => {
               pausedRef.current = false;
               setPaused(false);
+              setPlayingKey(streamKey);
               syncStateToHost(true, { paused: false });
             }}
             onPlaying={() => {
               pausedRef.current = false;
               setPaused(false);
+              setPlayingKey(streamKey);
               setWaiting(false);
               setErr("");
               syncStateToHost(true, { paused: false });
@@ -1772,7 +1833,7 @@ export default function ExtPlayerWindow() {
               data-tooltip={`${pinned ? tr("app.unpinWindow") : tr("app.alwaysOnTop")} (${pinShortcutLabel})`}
               onClick={() => void handleTogglePin()}
             >
-              <IPin size={16} strokeWidth={1.7} />
+              {pinned ? <IPinF size={16} /> : <IPin size={16} strokeWidth={1.7} />}
             </Button>
             <Button
               aria-label={tr("app.minimize")}
@@ -1952,7 +2013,7 @@ export default function ExtPlayerWindow() {
           </div>
         )}
 
-        {/* 直接复用原版桌面控制条 PlayerControls（单行不换行，完整支持滚轮切集/切剧、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
+        {/* 直接复用原版桌面控制条 PlayerControls（单行不换行，完整支持弹幕、滚轮切集/切剧、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
         <PlayerControls
           paused={paused}
           clock={clock}
@@ -1968,6 +2029,8 @@ export default function ExtPlayerWindow() {
           nextTitle={bottomNextTitle}
           swipeEp={swipeEp}
           preferHevc={preferHevc}
+          danmakuOn={danmaku.enabled}
+          onOpenDanmaku={session.kind === "video" ? () => setDanmakuOpen(true) : undefined}
           qualityOptions={quality.plan.options}
           activeQuality={quality.plan.active}
           qualityMode={quality.plan.mode}
@@ -2016,7 +2079,8 @@ export default function ExtPlayerWindow() {
             <Button
               className="player-control ext-player-btn ext-popout-trigger-btn is-on"
               aria-label={tr("ext.miniRestore")}
-              data-tooltip={tr("ext.miniRestore")}
+              aria-keyshortcuts="P"
+              data-tooltip={`${tr("ext.miniRestore")} P`}
               onClick={handleHandback}
             >
               <IMiniPlayer size={18} />
@@ -2024,6 +2088,17 @@ export default function ExtPlayerWindow() {
           )}
         />
       </div>
+
+      {danmakuOpen && session.kind === "video" && (
+        <Suspense fallback={null}>
+          <DanmakuQuickPanel
+            open={danmakuOpen}
+            onClose={() => setDanmakuOpen(false)}
+            controller={danmaku}
+            useSideDrawer={false}
+          />
+        </Suspense>
+      )}
 
       {shortcutsOpen && (
         <Suspense fallback={null}>

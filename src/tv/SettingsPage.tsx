@@ -49,6 +49,7 @@ import { focusElement } from "./remote";
 import SettingsSourcesPanel from "./SettingsSourcesPanel";
 import TvLanInterconnect from "./TvLanInterconnect";
 import { TvPinSettingsModal, type TvPinModalMode } from "./TvPinGate";
+import { TvDanmakuSettingsModal } from "./TvDanmakuModal";
 import { useTvActions, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
 import {
@@ -195,6 +196,7 @@ export default memo(function SettingsPage({
   const [busy, setBusy] = useState(false);
   const [agreement, setAgreement] = useState(false);
   const [pinModal, setPinModal] = useState<TvPinModalMode | null>(null);
+  const [danmakuModal, setDanmakuModal] = useState(false);
   const [clearBlockedConfirm, setClearBlockedConfirm] = useState(false);
 
   const [lines, setLines] = useState<LineState | null>(null);
@@ -680,6 +682,20 @@ export default memo(function SettingsPage({
                   onClick={() => updatePlayback({ oledGuard: !playback.oledGuard })}
                 >
                   {playback.oledGuard ? tr("common.enabled") : tr("common.disabled")}
+                </button>
+              </div>
+
+              <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="danmaku-settings">
+                <div className="tv-pref-toggle-copy">
+                  <h3>{tr("danmaku.title")}</h3>
+                  <p className="tv-pref-effect">{tr("danmaku.noServersShort")}</p>
+                </div>
+                <button
+                  type="button"
+                  data-tv-focus="danmaku-manage"
+                  onClick={() => setDanmakuModal(true)}
+                >
+                  {tr("danmaku.manage")}
                 </button>
               </div>
 
@@ -1411,6 +1427,7 @@ export default memo(function SettingsPage({
           onDone={(msg) => { setPinModal(null); showInfo(msg); }}
         />
       )}
+      {danmakuModal && <TvDanmakuSettingsModal onClose={() => setDanmakuModal(false)} />}
 
       {clearBlockedConfirm && (
         <TvModal

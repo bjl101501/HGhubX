@@ -38,11 +38,13 @@ export default function LanHandoffModal({
   onClose,
   payload,
   onOpenLanInterconnect,
+  useSideDrawer = false,
 }: {
   open: boolean;
   onClose: () => void;
   payload: LanHandoffPayload | null;
   onOpenLanInterconnect?: () => void;
+  useSideDrawer?: boolean;
 }) {
   const toast = useToast();
   const [peers, setPeers] = useState<LanDiscoveredPeer[]>([]);
@@ -241,7 +243,7 @@ export default function LanHandoffModal({
 
   if (isMobile) {
     return (
-      <Sheet open={open} onClose={onClose} label={tr("lan.handoffTitle")} z="feed-panel-overlay">
+      <Sheet open={open} onClose={onClose} label={tr("lan.handoffTitle")} z={`feed-panel-overlay${useSideDrawer ? " is-landscape-drawer" : ""}`}>
         {content}
       </Sheet>
     );

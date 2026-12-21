@@ -6,6 +6,7 @@ import { IChevR, IEye, IEyeOff, ILink } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { tr, trDynamic, N_, type MessageKey } from "../../shared/i18n";
+import { composeProxyDraft, parseProxyDraft } from "./proxyUrl";
 
 const MODES: ProxyMode[] = ["system", "custom", "off"];
 const LABELS: Record<ProxyMode, MessageKey> = { system: N_("network.system"), custom: N_("common.custom"), off: N_("common.direct") };
@@ -31,7 +32,10 @@ export function ProxySettingsOverlay({
   const toast = useToast();
   const [mode, setMode] = useState<ProxyMode>("system");
   const [url, setUrl] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -50,8 +54,13 @@ export function ProxySettingsOverlay({
     try {
       const next = await api.proxyState();
       if (generation !== request.current) return;
+      const parsed = parseProxyDraft(next.url || "");
       setMode(next.mode);
-      setUrl(next.url || "");
+      setUrl(parsed.address);
+      setUsername(parsed.username);
+      setPassword(parsed.password);
+      setVisible(false);
+      setPasswordVisible(false);
       setReady(true);
     } catch (failure) {
       if (generation === request.current) setLoadError(message(failure, tr("network.failedToReadProxySettingsPlease")));
@@ -86,9 +95,14 @@ export function ProxySettingsOverlay({
   const change = () => { probeGeneration.current++; setProbe(null); setError(""); };
   const run = async (action: "test" | "save") => {
     if (pending.current || !ready) return;
-    if (mode === "custom" && !url.trim()) {
-      setError(tr("network.pleaseEnterAProxyUrl"));
-      return;
+    let targetUrl = "";
+    if (mode === "custom") {
+      const composed = composeProxyDraft(url, username, password);
+      if (!composed.ok) {
+        setError(tr(composed.errorKey));
+        return;
+      }
+      targetUrl = composed.url;
     }
     pending.current = true;
     setBusy(action);
@@ -97,13 +111,16 @@ export function ProxySettingsOverlay({
     const generation = ++probeGeneration.current;
     try {
       if (action === "test") {
-        const result = await api.proxyTest(mode, mode === "custom" ? url.trim() : "");
+        const result = await api.proxyTest(mode, targetUrl);
         if (generation === probeGeneration.current) setProbe(result);
         else setError(tr("network.lineUpdatedPleaseReTestThe"));
       } else {
-        const next = await api.proxySet(mode, mode === "custom" ? url.trim() : "");
+        const next = await api.proxySet(mode, targetUrl);
+        const parsed = parseProxyDraft(next.url || "");
         setMode(next.mode);
-        setUrl(next.url || "");
+        setUrl(parsed.address);
+        setUsername(parsed.username);
+        setPassword(parsed.password);
         setVisible(false);
         onSaved?.(next);
         onClose();
@@ -138,29 +155,77 @@ export function ProxySettingsOverlay({
         {MODES.map(value => <Button key={value} disabled={disabled} aria-pressed={mode === value}
           className={isMobile ? "min-h-12" : ""} onClick={() => { setMode(value); change(); }}>{tr(LABELS[value])}</Button>)}
       </SegmentedControl>
-      {mode === "custom" && <div>
-        <label htmlFor="proxy-address" className="block text-[14px] text-on mb-2">{tr("network.proxyUrl")}</label>
-        <div className="relative">
-          <Input id="proxy-address" aria-label={tr("network.proxyUrl")} type={visible ? "text" : "password"} value={url}
-            disabled={disabled} autoComplete="off" autoCapitalize="none" spellCheck={false}
-            placeholder="http://127.0.0.1:7890" aria-invalid={!!error} aria-describedby={`proxy-address-hint${error ? " proxy-form-error" : ""}`}
-            className={`w-full min-w-0 ${isMobile ? "min-h-12 text-[16px]" : "text-[14px]"}`} style={{ paddingRight: isMobile ? 52 : 42 }}
-            onChange={event => { setUrl(event.target.value); change(); }} />
-          <Button
-            type="button"
-            className={
-              isMobile
-                ? "absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-11 h-11 min-w-11 min-h-11 p-0 border-0 rounded-full bg-transparent shadow-none text-mut hover:text-on"
-                : "absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-8 h-8 min-w-8 min-h-8 rounded-lg border-0 bg-transparent shadow-none text-mut hover:bg-[var(--p-hover)] hover:text-on"
-            }
-            onClick={() => setVisible(value => !value)} aria-label={visible ? tr("network.hideUrl") : tr("network.showUrl")} aria-pressed={visible}>
-            {visible ? <IEyeOff size={isMobile ? 20 : 16} /> : <IEye size={isMobile ? 20 : 16} />}
-          </Button>
-        </div>
-        <p id="proxy-address-hint" className="mt-2 text-[12px] text-mut leading-relaxed">
-          {isMobile ? tr("network.supportsHttpHttpsAndSocksOn") : tr("settings.proxyDesktopHint")}
-        </p>
-      </div>}
+      {mode === "custom" && (() => {
+        const eyeBtnClass = isMobile
+          ? "absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-11 h-11 min-w-11 min-h-11 p-0 border-0 rounded-full bg-transparent shadow-none text-mut hover:text-on"
+          : "absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-8 h-8 min-w-8 min-h-8 rounded-lg border-0 bg-transparent shadow-none text-mut hover:bg-[var(--p-hover)] hover:text-on";
+        const hintId = `proxy-address-hint${error ? " proxy-form-error" : ""}`;
+        return (
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="proxy-address" className="block text-[14px] text-on mb-2">{tr("network.proxyUrl")}</label>
+              <div className="relative">
+                <Input id="proxy-address" aria-label={tr("network.proxyUrl")} type={visible ? "text" : "password"} value={url}
+                  disabled={disabled} autoComplete="off" autoCapitalize="none" spellCheck={false}
+                  placeholder="http://127.0.0.1:7890" aria-invalid={!!error} aria-describedby={hintId}
+                  className={`w-full min-w-0 ${isMobile ? "min-h-12 text-[16px]" : "text-[14px]"}`} style={{ paddingRight: isMobile ? 52 : 42 }}
+                  onChange={event => { setUrl(event.target.value); change(); }}
+                  onPaste={event => {
+                    if (username || password) return;
+                    const el = event.currentTarget;
+                    const fullReplace = el.value.length === 0 || (el.selectionStart === 0 && el.selectionEnd === el.value.length);
+                    if (!fullReplace) return;
+                    const pasted = event.clipboardData.getData("text");
+                    const parsed = parseProxyDraft(pasted);
+                    if (!parsed.hasAuth) return;
+                    event.preventDefault();
+                    setUrl(parsed.address);
+                    setUsername(parsed.username);
+                    setPassword(parsed.password);
+                    change();
+                  }} />
+                <Button
+                  type="button"
+                  disabled={disabled}
+                  className={eyeBtnClass}
+                  onClick={() => setVisible(value => !value)} aria-label={visible ? tr("network.hideUrl") : tr("network.showUrl")} aria-pressed={visible}>
+                  {visible ? <IEyeOff size={isMobile ? 20 : 16} /> : <IEye size={isMobile ? 20 : 16} />}
+                </Button>
+              </div>
+            </div>
+            <div className={isMobile ? "space-y-3" : "grid grid-cols-2 gap-3"}>
+              <div>
+                <label htmlFor="proxy-username" className="block text-[14px] text-on mb-2">{tr("network.proxyUsername")}</label>
+                <Input id="proxy-username" aria-label={tr("network.proxyUsername")} type="text" value={username}
+                  disabled={disabled} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  placeholder={tr("account.optional")} aria-describedby={hintId}
+                  className={`w-full min-w-0 ${isMobile ? "min-h-12 text-[16px]" : "text-[14px]"}`}
+                  onChange={event => { setUsername(event.target.value); change(); }} />
+              </div>
+              <div>
+                <label htmlFor="proxy-password" className="block text-[14px] text-on mb-2">{tr("network.proxyPassword")}</label>
+                <div className="relative">
+                  <Input id="proxy-password" aria-label={tr("network.proxyPassword")} type={passwordVisible ? "text" : "password"} value={password}
+                    disabled={disabled} autoComplete="off" autoCapitalize="none" spellCheck={false}
+                    placeholder={tr("account.optional")} aria-describedby={hintId}
+                    className={`w-full min-w-0 ${isMobile ? "min-h-12 text-[16px]" : "text-[14px]"}`} style={{ paddingRight: isMobile ? 52 : 42 }}
+                    onChange={event => { setPassword(event.target.value); change(); }} />
+                  <Button
+                    type="button"
+                    disabled={disabled}
+                    className={eyeBtnClass}
+                    onClick={() => setPasswordVisible(value => !value)} aria-label={passwordVisible ? tr("account.hidePassword") : tr("account.showPassword")} aria-pressed={passwordVisible}>
+                    {passwordVisible ? <IEyeOff size={isMobile ? 20 : 16} /> : <IEye size={isMobile ? 20 : 16} />}
+                  </Button>
+                </div>
+              </div>
+            </div>
+            <p id="proxy-address-hint" className="text-[12px] text-mut leading-relaxed">
+              {isMobile ? tr("network.supportsHttpHttpsAndSocksOn") : tr("settings.proxyDesktopHint")}
+            </p>
+          </div>
+        );
+      })()}
       {mode !== "custom" && <p className="text-[13px] text-mut leading-relaxed">{mode === "system" ? (isMobile ? tr("network.usesSystemProxy") : tr("network.usesSystemProxyAndEnvironmentVariables")) : (isMobile ? tr("network.connectsDirectlyIgnoringSystemProxy") : tr("network.connectsDirectlyIgnoringSystemProxyAnd"))}</p>}
       {error && <p id="proxy-form-error" role="alert" className="text-[13px] text-danger break-words">{error}</p>}
       <div role="status" aria-live="polite" className={`text-[13px] break-words ${probe && !probe.ok ? "text-danger" : "text-mut"}`}>

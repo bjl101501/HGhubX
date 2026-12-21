@@ -12,7 +12,9 @@ export const STORAGE_KEYS = {
   sourceLibrary: "hghubx_source_library_v1",
   sourceOrganization: "hghubx_source_organization_v1",
   sourceChecks: "hghubx_source_checks_v1",
+  recentSources: "hghubx_recent_sources_v1",
   favoriteDetails: "hghubx_favorite_details_v1",
+  favoriteOrder: "hghubx_favorite_order_v1",
   updateDismissed: UPDATE_DISMISSED_KEY,
   localeBarDismissed: "hghubx_locale_bar_dismissed_v1",
   lanBgSync: "hghubx_lan_bg_sync_v1",
@@ -23,8 +25,11 @@ export const STORAGE_KEYS = {
   dynamicColorCache: "hghubx_dynamic_color_cache_v1",
   backgroundPlay: "hghubx_bg_play_v1",
   autoPip: "hghubx_auto_pip_v1",
+  miniPip: "hghubx_mini_pip_v1",
   sourceCoverAspect: "hghubx_source_cover_aspect_v1",
   portraitDock: "hghubx_portrait_dock",
+  danmakuConfig: "hghubx_danmaku_config_v1",
+  danmakuBindings: "hghubx_danmaku_bindings_v1",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];
@@ -327,6 +332,66 @@ export function writePortraitDockPref(pref: PortraitDockPref): void {
   }
 }
 
+export type DesktopMiniPipPref = {
+  xRatio: number;
+  yRatio: number;
+  landscapeWidth?: number;
+  landscapeHeight?: number;
+  portraitWidth?: number;
+  portraitHeight?: number;
+};
+
+function sanitizePositiveDim(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 150 && value <= 4096
+    ? Math.round(value)
+    : undefined;
+}
+
+/** 读取桌面三端迷你悬浮小窗的位置与尺寸偏好；无记录或异常时返回 null。 */
+export function readDesktopMiniPipPref(): DesktopMiniPipPref | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.miniPip);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const xRatio = typeof record.xRatio === "number" && Number.isFinite(record.xRatio)
+      ? Math.max(0, Math.min(1, record.xRatio))
+      : 1;
+    const yRatio = typeof record.yRatio === "number" && Number.isFinite(record.yRatio)
+      ? Math.max(0, Math.min(1, record.yRatio))
+      : 1;
+    return {
+      xRatio,
+      yRatio,
+      landscapeWidth: sanitizePositiveDim(record.landscapeWidth),
+      landscapeHeight: sanitizePositiveDim(record.landscapeHeight),
+      portraitWidth: sanitizePositiveDim(record.portraitWidth),
+      portraitHeight: sanitizePositiveDim(record.portraitHeight),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 写入桌面三端迷你悬浮小窗的位置与尺寸偏好；存储异常时静默忽略。 */
+export function writeDesktopMiniPipPref(pref: DesktopMiniPipPref): void {
+  const safeRatio = (v: number) => (Number.isFinite(v) ? Math.round(Math.max(0, Math.min(1, v)) * 10000) / 10000 : 1);
+  const payload: DesktopMiniPipPref = {
+    xRatio: safeRatio(pref.xRatio),
+    yRatio: safeRatio(pref.yRatio),
+    landscapeWidth: sanitizePositiveDim(pref.landscapeWidth),
+    landscapeHeight: sanitizePositiveDim(pref.landscapeHeight),
+    portraitWidth: sanitizePositiveDim(pref.portraitWidth),
+    portraitHeight: sanitizePositiveDim(pref.portraitHeight),
+  };
+  try {
+    localStorage.setItem(STORAGE_KEYS.miniPip, JSON.stringify(payload));
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
 /** 清理指定视频源缓存的首页/标签总页数（同源更新、覆盖、回滚或移除后从第 1 页重新探索）。 */
 export function clearHomePagesForSource(sourceId: string): void {
   const sid = sourceId.trim();
@@ -352,4 +417,137 @@ export function clearHomePagesForSource(sourceId: string): void {
   } catch {
     /* 存储受限或内容损坏时保持原值 */
   }
+}
+
+const MAX_FAVORITE_ORDER_ENTRIES = 2000;
+
+export function favoriteOrderKey(sourceId: string, kind: "video" | "post", id: number): string {
+  return `${encodeURIComponent(sourceId.trim())}:${kind}:${id}`;
+}
+
+function readFavoriteOrderRecord(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.favoriteOrder);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { version?: unknown; byKey?: unknown } | null;
+    if (!parsed || parsed.version !== 1 || !parsed.byKey || typeof parsed.byKey !== "object" || Array.isArray(parsed.byKey)) {
+      return {};
+    }
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed.byKey as Record<string, unknown>)) {
+      if (k && typeof v === "number" && Number.isFinite(v) && v > 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeFavoriteOrderRecord(byKey: Record<string, number>): void {
+  try {
+    const entries = Object.entries(byKey);
+    if (entries.length === 0) {
+      localStorage.removeItem(STORAGE_KEYS.favoriteOrder);
+      return;
+    }
+    let next = byKey;
+    if (entries.length > MAX_FAVORITE_ORDER_ENTRIES) {
+      entries.sort((a, b) => b[1] - a[1]);
+      next = Object.fromEntries(entries.slice(0, MAX_FAVORITE_ORDER_ENTRIES));
+    }
+    localStorage.setItem(STORAGE_KEYS.favoriteOrder, JSON.stringify({ version: 1, byKey: next }));
+  } catch {
+    /* 存储受限时保留原有排序，不阻断收藏操作 */
+  }
+}
+
+export function readFavoriteOrderMap(): Readonly<Record<string, number>> {
+  return readFavoriteOrderRecord();
+}
+
+export function recordFavoriteAdded(
+  sourceId: string | null | undefined,
+  kind: "video" | "post",
+  id: number,
+  at: number = Date.now(),
+): void {
+  const sid = typeof sourceId === "string" ? sourceId.trim() : "";
+  if (!sid || !Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(at) || at <= 0) return;
+  const byKey = readFavoriteOrderRecord();
+  byKey[favoriteOrderKey(sid, kind, id)] = at;
+  writeFavoriteOrderRecord(byKey);
+}
+
+export function removeFavoriteOrderEntry(
+  sourceId: string | null | undefined,
+  kind: "video" | "post",
+  id: number,
+): void {
+  const sid = typeof sourceId === "string" ? sourceId.trim() : "";
+  if (!sid || !Number.isSafeInteger(id) || id <= 0) return;
+  const byKey = readFavoriteOrderRecord();
+  const key = favoriteOrderKey(sid, kind, id);
+  if (!(key in byKey)) return;
+  delete byKey[key];
+  writeFavoriteOrderRecord(byKey);
+}
+
+export const RECENT_SOURCES_CHANGED_EVENT = "hg:recent-sources-changed";
+const MAX_RECENT_SOURCES = 8;
+
+function writeRecentSourceIds(ids: readonly string[]): void {
+  try {
+    if (!ids.length) {
+      localStorage.removeItem(STORAGE_KEYS.recentSources);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.recentSources, JSON.stringify({ version: 1, ids: ids.slice(0, MAX_RECENT_SOURCES) }));
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(RECENT_SOURCES_CHANGED_EVENT));
+    }
+  } catch {
+    /* 存储受限时保持运行态正常 */
+  }
+}
+
+export function readRecentSourceIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.recentSources);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { version?: unknown; ids?: unknown } | null;
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.ids)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed.ids) {
+      if (typeof item !== "string") continue;
+      const id = item.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= MAX_RECENT_SOURCES) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentSourceId(sourceId: string | null | undefined): string[] {
+  const sid = typeof sourceId === "string" ? sourceId.trim() : "";
+  const current = readRecentSourceIds();
+  if (!sid) return current;
+  const next = [sid, ...current.filter((id) => id !== sid)].slice(0, MAX_RECENT_SOURCES);
+  if (next.length === current.length && next.every((id, idx) => id === current[idx])) return current;
+  writeRecentSourceIds(next);
+  return next;
+}
+
+export function pruneRecentSourceIds(installedIds: ReadonlySet<string>): void {
+  const current = readRecentSourceIds();
+  if (!current.length) return;
+  const next = current.filter((id) => installedIds.has(id));
+  if (next.length === current.length) return;
+  writeRecentSourceIds(next);
 }

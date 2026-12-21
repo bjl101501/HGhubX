@@ -246,7 +246,10 @@ export function SourceSiteAccessPanel({
             </span>
           ) : null}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div
+          className="src-site-access-actions"
+          data-count={activeLanSession && cookieCount > 0 ? 3 : 2}
+        >
           <Button
             type="button"
             variant="primary"

@@ -35,8 +35,8 @@ function parsePublicKey(value) {
 function fileNames(v) {
   return {
     "windows-x86_64-nsis": `HGhubX_${v}_x64-setup.exe`,
-    "darwin-aarch64-app": `HGhubX_${v}_universal.app.tar.gz`,
-    "darwin-x86_64-app": `HGhubX_${v}_universal.app.tar.gz`,
+    "darwin-aarch64-app": `HGhubX_${v}_arm64.app.tar.gz`,
+    "darwin-x86_64-app": `HGhubX_${v}_x86_64.app.tar.gz`,
     "linux-x86_64-deb": `HGhubX_${v}_amd64.deb`,
     "linux-x86_64-rpm": `HGhubX_${v}_x86_64.rpm`,
   };

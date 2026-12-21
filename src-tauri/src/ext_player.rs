@@ -45,7 +45,11 @@ pub struct ExtPlayerSessionPayload {
     #[serde(default = "default_true")]
     pub can_lines: bool,
     #[serde(default)]
+    pub source_id: String,
+    #[serde(default)]
     pub source_rev: String,
+    #[serde(default)]
+    pub can_danmaku: bool,
     #[serde(default)]
     pub liked: bool,
     #[serde(default)]
@@ -144,6 +148,7 @@ mod imp {
     };
 
     const GEOMETRY_FILE_NAME: &str = "ext_player_state.json";
+    const PROGRAMMATIC_SETTLE_MS: u64 = 380;
 
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -158,6 +163,10 @@ mod imp {
         last_pos_x: Option<i32>,
         #[serde(default)]
         last_pos_y: Option<i32>,
+        #[serde(default)]
+        last_x_ratio: Option<f64>,
+        #[serde(default)]
+        last_y_ratio: Option<f64>,
     }
 
     #[derive(Default)]
@@ -171,6 +180,7 @@ mod imp {
         last_ratio: Option<f64>,
         geometry: PersistedGeometry,
         geometry_loaded: bool,
+        settle_until: Option<std::time::Instant>,
         #[cfg(not(target_os = "windows"))]
         resize_debounce_seq: u64,
         #[cfg(not(target_os = "windows"))]
@@ -194,6 +204,57 @@ mod imp {
 
     fn lock_runtime() -> std::sync::MutexGuard<'static, ExtPlayerRuntime> {
         RUNTIME.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn arm_settle_grace(st: &mut ExtPlayerRuntime) {
+        st.settle_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(PROGRAMMATIC_SETTLE_MS));
+    }
+
+    fn compute_position_ratios(
+        app: &AppHandle,
+        outer_pos: PhysicalPosition<i32>,
+        logical_size: Option<(f64, f64)>,
+    ) -> Option<(f64, f64)> {
+        let (win_w, win_h) = logical_size?;
+        if !win_w.is_finite() || !win_h.is_finite() || win_w < 240.0 || win_h < 180.0 {
+            return None;
+        }
+        let monitors = app.available_monitors().ok()?;
+        let mut chosen: Option<WorkArea> = None;
+        for m in &monitors {
+            let Some(area) = work_area_from_monitor(m) else {
+                continue;
+            };
+            let lx = (outer_pos.x as f64) / area.scale;
+            let ly = (outer_pos.y as f64) / area.scale;
+            let cx = lx + win_w * 0.5;
+            let cy = ly + win_h * 0.5;
+            if cx >= area.x
+                && cx <= area.x + area.width
+                && cy >= area.y
+                && cy <= area.y + area.height
+            {
+                chosen = Some(area);
+                break;
+            }
+        }
+        let area = chosen?;
+        let lx = (outer_pos.x as f64) / area.scale;
+        let ly = (outer_pos.y as f64) / area.scale;
+        let span_x = area.width - win_w;
+        let span_y = area.height - win_h;
+        let rx = if span_x.is_finite() && span_x > 1.0 {
+            ((((lx - area.x) / span_x).clamp(0.0, 1.0)) * 10000.0).round() / 10000.0
+        } else {
+            0.5
+        };
+        let ry = if span_y.is_finite() && span_y > 1.0 {
+            ((((ly - area.y) / span_y).clamp(0.0, 1.0)) * 10000.0).round() / 10000.0
+        } else {
+            0.5
+        };
+        Some((rx, ry))
     }
 
     fn geometry_file_path(app: &AppHandle) -> Option<PathBuf> {
@@ -252,9 +313,16 @@ mod imp {
         logical_size: Option<(f64, f64)>,
         outer_pos: Option<PhysicalPosition<i32>>,
     ) {
+        let pos_ratios = outer_pos.and_then(|p| compute_position_ratios(app, p, logical_size));
         let snapshot = {
             let mut st = lock_runtime();
             if st.active_gen != my_gen {
+                return;
+            }
+            if st
+                .settle_until
+                .is_some_and(|until| std::time::Instant::now() < until)
+            {
                 return;
             }
             let mut changed = false;
@@ -291,6 +359,15 @@ mod imp {
                         st.geometry.last_pos_x = Some(pos.x);
                         st.geometry.last_pos_y = Some(pos.y);
                         changed = true;
+                    }
+                    if let Some((rx, ry)) = pos_ratios {
+                        if st.geometry.last_x_ratio != Some(rx)
+                            || st.geometry.last_y_ratio != Some(ry)
+                        {
+                            st.geometry.last_x_ratio = Some(rx);
+                            st.geometry.last_y_ratio = Some(ry);
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -845,10 +922,20 @@ mod imp {
         win_h: f64,
         area: WorkArea,
         last_pos: Option<PhysicalPosition<i32>>,
+        geometry: &PersistedGeometry,
     ) -> (f64, f64) {
         if let Some(saved) = last_pos {
             if let Some(pos) = resolve_saved_logical_pos(app, saved, win_w, win_h) {
                 return pos;
+            }
+        }
+        if let (Some(rx), Some(ry)) = (geometry.last_x_ratio, geometry.last_y_ratio) {
+            if rx.is_finite() && ry.is_finite() {
+                let span_x = (area.width.max(win_w) - win_w).max(0.0);
+                let span_y = (area.height.max(win_h) - win_h).max(0.0);
+                let x = area.x + (span_x * rx.clamp(0.0, 1.0)).round();
+                let y = area.y + (span_y * ry.clamp(0.0, 1.0)).round();
+                return (x.round(), y.round());
             }
         }
         let gap = 16.0;
@@ -1086,10 +1173,13 @@ mod imp {
             let is_max = existing.is_maximized().unwrap_or(false);
             let is_fs = existing.is_fullscreen().unwrap_or(false);
             if !is_max && !is_fs && prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025) {
-                #[cfg(not(target_os = "windows"))]
                 {
                     let mut st = lock_runtime();
-                    st.ignore_resize_once = true;
+                    arm_settle_grace(&mut st);
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        st.ignore_resize_once = true;
+                    }
                 }
                 let _ = existing.set_size(Size::Logical(LogicalSize::new(win_w, win_h)));
             }
@@ -1104,11 +1194,12 @@ mod imp {
             return Ok(());
         }
 
-        let (pos_x, pos_y) = compute_initial_position(&app, win_w, win_h, area, last_pos);
+        let (pos_x, pos_y) = compute_initial_position(&app, win_w, win_h, area, last_pos, &saved_geo);
         let my_gen = {
             let mut st = lock_runtime();
             st.active_gen = st.active_gen.wrapping_add(1);
             st.suppressed_destroy_gen = 0;
+            arm_settle_grace(&mut st);
             st.active_gen
         };
 
@@ -1386,10 +1477,13 @@ mod imp {
             .unwrap_or_else(|| main_work_area(app));
         let (target_w, target_h, _) =
             compute_target_size(width, height, width >= height, stage_w, stage_h, area, &saved_geo);
-        #[cfg(not(target_os = "windows"))]
         {
             let mut st = lock_runtime();
-            st.ignore_resize_once = true;
+            arm_settle_grace(&mut st);
+            #[cfg(not(target_os = "windows"))]
+            {
+                st.ignore_resize_once = true;
+            }
         }
         let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
     }

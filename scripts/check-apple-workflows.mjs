@@ -53,16 +53,6 @@ function findRustCacheKey(steps) {
   return findRustCacheSteps(steps)[0]?.key ?? null;
 }
 
-function normalizeNeeds(needs) {
-  if (Array.isArray(needs)) {
-    return needs;
-  }
-  if (typeof needs === "string") {
-    return [needs];
-  }
-  return [];
-}
-
 const SELECTOR_PATTERN = /^(?:\.\/)?scripts\/select-xcode-27\.sh$/;
 const BUILD_IOS_PATTERN = /^(?:\.\/)?scripts\/build-ios-unsigned\.sh$/;
 
@@ -479,23 +469,22 @@ function checkWorkflows(errors) {
     }
 
     const jobs = doc?.jobs ?? {};
-    const macosBuildJob = jobs["macos-build"];
-    if (!macosBuildJob) {
-      errors.push(`${relPath}: missing jobs.macos-build`);
-    } else {
-      const macBuildCacheKey = findRustCacheKey(macosBuildJob.steps);
-      if (macBuildCacheKey !== "macos-${{ matrix.target }}") {
-        errors.push(
-          `${relPath}: jobs.macos-build rust-cache with.key must be "macos-\${{ matrix.target }}", got ${JSON.stringify(macBuildCacheKey)}`
-        );
-      }
+    if (jobs["macos-build"]) {
+      errors.push(
+        `${relPath}: jobs.macos-build must stay merged into single-runner jobs.macos`
+      );
     }
 
     const macosJob = jobs.macos;
     if (!macosJob) {
       errors.push(`${relPath}: missing jobs.macos`);
-    } else if (!normalizeNeeds(macosJob.needs).includes("macos-build")) {
-      errors.push(`${relPath}: jobs.macos.needs must include "macos-build"`);
+    } else {
+      const macCacheKey = findRustCacheKey(macosJob.steps);
+      if (macCacheKey !== "macos") {
+        errors.push(
+          `${relPath}: jobs.macos rust-cache with.key must be "macos", got ${JSON.stringify(macCacheKey)}`
+        );
+      }
     }
 
     for (const [jobId, job] of Object.entries(jobs)) {

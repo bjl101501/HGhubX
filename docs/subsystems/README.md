@@ -1,8 +1,7 @@
 # 子系统参考
 
 这些页面描述**当前代码的实际行为**，不是提案、路线图或历史调查。开始改动前，先读
-你触碰的子系统页，再沿着“事实来源”去核对代码。历史排查记录在
-[`docs/investigations/`](../investigations/)，操作与复核记录在
+你触碰的子系统页，再沿着“事实来源”去核对代码。操作与复核记录在
 [`docs/operations/`](../operations/)。
 
 先按功能找文件时，读 [目录与依赖关系](../architecture.md)。前端已按 `app/features/shared`

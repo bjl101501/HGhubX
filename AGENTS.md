@@ -45,7 +45,7 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
 
 - `src/editionEntry.ts`、`src/legacyRuntime.ts`、`src/main.tsx`：加载旧版 WebView 垫片，按构建变体挂载标准版或 `src/tv/`（Android TV 版）；标准版由 `main.tsx` 挂载启动门并按需加载 `src/app/AcceptedApp.tsx`，在协议确认后装配 `AppProvider`、视频源引导门（`SourceGate`）、深链/更新监听与自动选线。
 - `src/app/`：`AcceptedApp.tsx` 与 `App.tsx` 负责应用装配、页面栈、桌面/移动布局和全局交互；`DemoSourceBanner.tsx` 展示离线示例源提示条，`SourceImportPrompt.tsx` 负责深链与本地文件导入预览；`shell/` 放窗口控件，`startup/` 放启动门与视频源引导。
-- `src/features/`：按 `account/authors/category/discover/feed/playback/posts/search/settings` 归组页面、
+- `src/features/`：按 `account/authors/category/danmaku/discover/feed/playback/posts/search/settings` 归组页面、
   专属组件与 hooks。Feed 的详情/评论/选集面板、设置页的线路/代理/视频源控件都随功能放置。
 - `src/tv/`：独立 Android TV 版页面、焦点导航、本地片库与播放界面。
 - `src/shared/`：`api`（IPC 与响应类型）、`model`（应用/账号/内容偏好状态）、`network`（自动选线）、
@@ -65,7 +65,8 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
 - `src-tauri/src/media/`：图片、HLS、分片、Range、响应整形和本地媒体协议入口；配套 DNS、预取、Range 流式传输、引用/改写、解包、解密（含 CENC）与统计位于顶层 `media_dns.rs`、`media_prefetch.rs`、`media_range.rs`、`media_referer.rs`、`media_unwrap.rs`、`media_decrypt.rs`、`media_cenc.rs`、`media_stats.rs`。
 - `src-tauri/src/lines/`：`mirror`、`probe` 负责源声明固定线路/镜像发现委托/自定义线路、探测与自动选线；由源插件 `discoverMirrors` 提供镜像，Rust 不内置发布页解析。
 - `src-tauri/src/source/`：QuickJS 视频源插件沙箱、加密原语（`crypto.rs`）、浏览器取页与挑战凭证（`browser_fetch*.rs`、`clearance.rs`）、manifest/capabilities、Ed25519 验签、存储、MacCMS/TVBox 站点订阅解析（`subscription.rs`）、跨平台局域网互联与旧版 TV 双向同步（`lan/`、`peer_store.rs`）；顶层 `src-tauri/src/authors.rs` 与 `src-tauri/src/categories.rs` 分别承载作者目录与分类命令。
-- `src-tauri/src/ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`ios_file_open.m`、`ios_media_session.*`、`ios_browser_fetch.*`、`apple_proxy.rs`、`macos_titlebar.rs`、`macos_browser_fetch.m`、`linux_http.rs`、`linux_webview.rs`、`linux_activation.rs`、`ohos_window.rs`、`ohos_media.rs`、`ohos_haptic.rs`：按 `cfg` 编译的平台壳；Windows/Android/HarmonyOS（`target_env = "ohos"`）的壳逻辑部分在 `lib.rs` 与前端。
+- `src-tauri/src/danmaku/`：弹幕服务器测试、搜索、番剧信息、匹配与评论/原生弹幕抓取命令。
+- `src-tauri/src/ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`ios_file_open.m`、`ios_media_session.*`、`ios_browser_fetch.*`、`apple_proxy.rs`、`macos_titlebar.rs`、`macos_browser_fetch.m`、`linux_http.rs`、`linux_webview.rs`、`linux_activation.rs`、`windows_window.rs`、`desktop_mini_pip.rs`、`desktop_portrait.rs`、`ohos_window.rs`、`ohos_media.rs`、`ohos_haptic.rs`、`ohos_scan.rs`：按 `cfg` 编译的平台壳；Windows/Android/HarmonyOS（`target_env = "ohos"`）的壳逻辑部分在 `lib.rs` 与前端。
 - `src-tauri/src/session.rs`、`cache.rs`、`env.rs`、`proxy.rs`、`logging.rs`、`playback_log.rs`、`network_policy.rs`、`i18n_err.rs`、`i18n_packs/`：
   当前的 state/安全/代理/多语言包与后端语义键基础设施；逻辑上归 `state`，物理上尚未收进目录。
 - `src-tauri/src/lib.rs`：负责插件、状态、窗口、协议、少量宿主命令（`media_http_origin`、`sync_ios_layout`、`set_back_intercept`）、深链分发和 `generate_handler!` wiring。

@@ -32,6 +32,10 @@
  *   同步播控中心媒体卡片与音频后台长时任务，通过主线程同步事件回传 `media-action` 指令，
  *   并在 `module.json5` 幂等补齐 `ohos.permission.KEEP_BACKGROUND_RUNNING` 与
  *   `EntryAbility.backgroundModes: ["audioPlayback"]`。
+ * - `ScanBridgePlugin`（`hghubx.scan`）：
+ *   经 `@kit.ScanKit`（`scanBarcode.startScanForResult`）拉起 HarmonyOS 系统预授权默认扫码界面
+ *   （内置相册识码入口，无需在 `module.json5` 申请 `ohos.permission.CAMERA`），并在系统能力
+ *   缺失或用户取消时回传明确结果供前端回退。
  * - `module.json5` 原生库压缩：
  *   为 `entry_mobile` / `entry_desktop` 统一幂等开启 `"compressNativeLibs": true`，避免 `.so` 以未压缩
  *   `ZIP_STORED` 形态打入 `.hap` 导致安装包体积翻倍（安装时由系统自动解压，多模块保持一致）。
@@ -3408,6 +3412,124 @@ export class MediaBridgePlugin extends AsyncPluginBase {
 }
 `;
 
+const SCAN_PLUGIN_ETS = `import {
+  AsyncPluginBase,
+  BridgeCallContext,
+  BridgeContextRequirement,
+  BridgeTypedValue,
+} from '@ohos-rs/ability';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+
+const SCAN_REQUEST_TYPE = 'hghubx.scan.QrRequest';
+const SCAN_RESPONSE_TYPE = 'hghubx.scan.QrResponse';
+const SCAN_ERR_CANCELED = 1000500002;
+const SCAN_ERR_UNSUPPORTED = 801;
+
+interface ScanQrRequest {
+  enableAlbum?: boolean;
+}
+
+class ScanQrResponse {
+  readonly outcome: string;
+  readonly value: string;
+  readonly detail: string;
+
+  constructor(outcome: string, value: string, detail: string) {
+    this.outcome = outcome;
+    this.value = value;
+    this.detail = detail;
+  }
+}
+
+export class ScanBridgePlugin extends AsyncPluginBase {
+  readonly id: string = 'hghubx.scan';
+  readonly requires: BridgeContextRequirement[] = ['ability'];
+  private scanning: boolean = false;
+
+  async invokeAsync(
+    action: string,
+    payload: BridgeTypedValue,
+    context: BridgeCallContext,
+  ): Promise<BridgeTypedValue> {
+    if (action !== 'scan-qr') {
+      throw new Error(\`Unsupported hghubx.scan action '\${action}'\`);
+    }
+    if (
+      payload.typeName !== SCAN_REQUEST_TYPE ||
+      payload.value === null ||
+      payload.value === undefined ||
+      typeof payload.value !== 'object'
+    ) {
+      throw new Error(\`hghubx.scan.scan-qr requires bridge type \${SCAN_REQUEST_TYPE}\`);
+    }
+    if (!context.isActive()) {
+      return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('cancelled', '', '') };
+    }
+    if (this.scanning) {
+      return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('busy', '', '') };
+    }
+
+    let scanSupported: boolean = false;
+    try {
+      scanSupported =
+        canIUse('SystemCapability.Multimedia.Scan.Core') &&
+        canIUse('SystemCapability.Multimedia.Scan.ScanBarcode');
+    } catch (_capErr) {
+      scanSupported = false;
+    }
+    if (!scanSupported) {
+      return {
+        typeName: SCAN_RESPONSE_TYPE,
+        value: new ScanQrResponse('unavailable', '', 'syscap'),
+      };
+    }
+
+    const req = payload.value as ScanQrRequest;
+    const options: scanBarcode.ScanOptions = {
+      scanTypes: [scanCore.ScanType.QR_CODE],
+      enableMultiMode: false,
+      enableAlbum: req.enableAlbum !== false,
+    };
+
+    this.scanning = true;
+    try {
+      const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(
+        context.abilityContext,
+        options,
+      );
+      if (!context.isActive()) {
+        return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('cancelled', '', '') };
+      }
+      const raw: string =
+        result !== undefined && result !== null && typeof result.originalValue === 'string'
+          ? result.originalValue.trim()
+          : '';
+      if (raw.length === 0) {
+        return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('cancelled', '', '') };
+      }
+      return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('ok', raw, '') };
+    } catch (err) {
+      const bErr = err as BusinessError | undefined | null;
+      const code: number = typeof bErr?.code === 'number' ? bErr.code : -1;
+      if (code === SCAN_ERR_CANCELED || !context.isActive()) {
+        return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('cancelled', '', '') };
+      }
+      if (code === SCAN_ERR_UNSUPPORTED) {
+        return {
+          typeName: SCAN_RESPONSE_TYPE,
+          value: new ScanQrResponse('unavailable', '', '801'),
+        };
+      }
+      const detail: string = code >= 0 ? String(code) : 'scan_failed';
+      return { typeName: SCAN_RESPONSE_TYPE, value: new ScanQrResponse('error', '', detail) };
+    } finally {
+      this.scanning = false;
+    }
+  }
+}
+`;
+
 const BRIDGE_PLUGINS = [
   {
     className: "ShareBridgePlugin",
@@ -3432,6 +3554,12 @@ const BRIDGE_PLUGINS = [
     fileName: "MediaBridgePlugin.ets",
     fileStem: "MediaBridgePlugin",
     source: MEDIA_PLUGIN_ETS,
+  },
+  {
+    className: "ScanBridgePlugin",
+    fileName: "ScanBridgePlugin.ets",
+    fileStem: "ScanBridgePlugin",
+    source: SCAN_PLUGIN_ETS,
   },
 ];
 
@@ -4097,5 +4225,5 @@ if (patchedCount === 0) {
   throw new Error("[patch-ohos-project] 未找到任何 EntryAbility.ets，无法注入鸿蒙桥接插件");
 }
 console.log(
-  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin / MediaBridgePlugin（系统主题初始化 ${themePatchCount} 处，深链入口补丁 ${deepLinkAbilityCount} 处，新增 VIBRATE 权限 ${vibratePermCount} 处，新增 KEEP_BACKGROUND_RUNNING 权限 ${bgPermCount} 处，新增 audioPlayback 后台模式 ${bgModeCount} 处，新增 hghubx 深链 skill ${deepLinkSkillCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
+  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin / MediaBridgePlugin / ScanBridgePlugin（系统主题初始化 ${themePatchCount} 处，深链入口补丁 ${deepLinkAbilityCount} 处，新增 VIBRATE 权限 ${vibratePermCount} 处，新增 KEEP_BACKGROUND_RUNNING 权限 ${bgPermCount} 处，新增 audioPlayback 后台模式 ${bgModeCount} 处，新增 hghubx 深链 skill ${deepLinkSkillCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
 );

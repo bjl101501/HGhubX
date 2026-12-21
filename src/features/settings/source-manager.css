@@ -677,3 +677,192 @@ html.theme-dynamic .src-menu-item.is-danger.ios-button:focus-visible {
   gap: 10px;
   padding: 2px 4px 0;
 }
+
+.src-import-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.src-import-header.is-mobile {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.src-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.src-import-actions.is-mobile {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.src-import-actions.is-mobile[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.src-import-action-btn.ios-button {
+  min-width: 0;
+  min-inline-size: 0 !important;
+  white-space: nowrap;
+}
+
+.src-import-actions.is-mobile .src-import-action-btn.ios-button {
+  width: 100%;
+  padding-inline: 10px;
+}
+
+.src-installed-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.src-installed-tools.is-mobile {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.src-installed-tools.is-mobile[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.src-installed-tools.is-mobile > .src-installed-tool-btn.ios-button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.src-installed-tool-btn.ios-button {
+  min-width: 0;
+  min-inline-size: 0 !important;
+  white-space: nowrap;
+}
+
+.src-installed-tools.is-mobile .src-installed-tool-btn.ios-button {
+  width: 100%;
+  padding-inline: 10px;
+}
+
+.src-batch-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.src-batch-select-row,
+.src-batch-commit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.src-batch-commit-row {
+  justify-content: flex-end;
+}
+
+.src-batch-select-row.is-mobile {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.src-batch-commit-row.is-mobile {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.src-batch-btn.ios-button {
+  min-width: 0;
+  min-inline-size: 0 !important;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.src-batch-select-row.is-mobile .src-batch-btn.ios-button {
+  width: 100%;
+  padding-inline: 6px;
+  font-size: 12.5px;
+}
+
+.src-batch-commit-row.is-mobile .src-batch-btn.ios-button {
+  width: 100%;
+  padding-inline: 10px;
+}
+
+.src-site-access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (pointer: coarse), (max-width: 520px) {
+  .src-import-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .src-import-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .src-import-actions[data-count="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .src-import-action-btn.ios-button {
+    width: 100%;
+    padding-inline: 10px;
+  }
+
+  .src-installed-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .src-installed-tools[data-count="1"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .src-installed-tools > .src-installed-tool-btn.ios-button:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .src-installed-tool-btn.ios-button {
+    width: 100%;
+    padding-inline: 10px;
+  }
+
+  .src-site-access-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .src-site-access-actions[data-count="3"] > .ios-button:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .src-site-access-actions > .ios-button {
+    width: 100%;
+    min-width: 0;
+    min-inline-size: 0 !important;
+    justify-content: center;
+    padding-inline: 10px;
+  }
+}

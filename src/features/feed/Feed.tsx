@@ -200,7 +200,7 @@ export default function Feed({
   const episodes = detail?.episodes || [];
   const mainUrl = kind === "post" ? (post?.video_url || "") : (playUrls[playKey] || "");
   const hevcUrl = kind === "post" ? "" : (hevcUrls[playKey] || "");
-  const { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities } = useFeedMediaLoader({
+  const { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities, danmaku } = useFeedMediaLoader({
     active, interactiveOnOpen: mode === "context" && curId === videoIds[startIndex],
     mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
     accountScope, lineEpoch, activeSourceRev, browserMode: activeSource?.networkMode === "browser", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
@@ -458,7 +458,7 @@ export default function Feed({
                       <div ref={zoomStageRef} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (activeZoom.s === 1 && activeZoom.x === 0 && activeZoom.y === 0) ? undefined : `translate3d(${activeZoom.x}px, ${activeZoom.y}px, 0) scale(${activeZoom.s})`, transformOrigin: "center center", transition: isDesktop || pinchRef.current || zoom.g ? "none" : "transform .18s ease-out" }}>
                         <VideoSurface ref={videoRef} src={playUrl} preferDirect={preferDirect} poster={posterUrl} autoPlay active={mediaActive} reportPortraitDock={isDesktop} backgroundPlay={prefs.backgroundPlay} muted={muted} balanceVolume={prefs.balanceVolume}
                           hlsLevel={quality.plan.hlsLevel} onHlsLevelsChange={quality.setHlsLevels}
-                          pictureEnhancement={pictureEnhancement} srTestOptions={srTestOptions} onToast={toast}
+                          pictureEnhancement={pictureEnhancement} srTestOptions={srTestOptions} danmaku={danmaku.canvasProps} onToast={toast}
                           skipTiming={kind === "video" ? (nextEpisodeNum !== undefined ? "both" : "intro") : undefined}
                           skipIntroSecs={prefs.skipIntroSecs} skipOutroSecs={prefs.skipOutroSecs}
                           initialStartTime={initialStart?.time} initialStartKey={initialStart?.key} initialStartDuration={initialStart?.duration}
@@ -538,7 +538,7 @@ export default function Feed({
         </div>
 
         <FeedPlayerShellChrome
-          videoRef={videoRef} barRef={barRef} playbackClock={playbackClock}
+          videoRef={videoRef} barRef={barRef} playbackClock={playbackClock} danmaku={danmaku}
           isDesktop={isDesktop} active={active && !searching} fs={fs} idle={chromeIdle} rotated={rotated} vpLandscape={vpLandscape}
           theater={theater} setTheater={setTheater} fullscreen={fullscreen} controlsLocked={controlsLocked}
           paused={paused} duration={duration} rate={rate} setRate={setRate} effRate={effRate} gestureCue={cue} lockedRate={lockedRate} onUnlockSpeed={unlockSpeed}

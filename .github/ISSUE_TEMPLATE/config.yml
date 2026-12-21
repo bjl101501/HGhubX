@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Telegram feedback group
+  - name: Telegram channel
     url: https://t.me/HGhubX
-    about: Join the Telegram feedback group for release updates and community discussion.
+    about: Join the official Telegram channel for announcements, FAQs, release updates, and the group invite link.
   - name: Source plugin guide
     url: https://github.com/zxsos/HGhubX/blob/main/docs/source-plugins/README.md
     about: Read the SDK docs for authoring, validating, and packaging source plugins.

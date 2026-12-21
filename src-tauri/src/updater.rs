@@ -419,7 +419,7 @@ fn asset_rank(name: &str) -> u8 {
     if cfg!(target_os = "windows") {
         if n.ends_with(".exe") { 3 } else { 0 }
     } else if cfg!(target_os = "macos") {
-        if n.ends_with(".dmg") { 3 } else { 0 }
+        macos_asset_rank_for_arch(name, std::env::consts::ARCH)
     } else if cfg!(target_os = "ios") {
         if n.ends_with(".ipa") { 3 } else { 0 }
     } else if cfg!(target_env = "ohos") {
@@ -437,6 +437,26 @@ fn asset_rank(name: &str) -> u8 {
         }
     } else {
         0
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn macos_asset_rank_for_arch(name: &str, arch: &str) -> u8 {
+    let n = name.to_ascii_lowercase();
+    if !n.ends_with(".dmg") {
+        return 0;
+    }
+    let is_arm64 = n.contains("arm64") || n.contains("aarch64");
+    let is_x86_64 = n.contains("x86_64") || n.contains("x64") || n.contains("amd64");
+    let is_universal = n.contains("universal");
+    match arch {
+        "aarch64" => {
+            if is_arm64 { 4 } else if is_universal { 3 } else if !is_x86_64 { 1 } else { 0 }
+        }
+        "x86_64" => {
+            if is_x86_64 { 4 } else if is_universal { 3 } else if !is_arm64 { 1 } else { 0 }
+        }
+        _ => if is_universal { 3 } else { 1 },
     }
 }
 

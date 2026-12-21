@@ -430,7 +430,7 @@ export default function LoginModal() {
     : activeForm.submitLabel || (effectiveMode === "login" ? tr("account.signIn2") : tr("account.createAccount"));
 
   const content = (
-    <div className="flex flex-col min-h-0">
+    <div data-sheet-body="" className="flex flex-col min-h-0 max-h-full">
       <DialogHeader
         leading={<span className="ios-setting-icon" aria-hidden="true"><ILogin size={18} /></span>}
         title={title}
@@ -438,7 +438,7 @@ export default function LoginModal() {
         closeLabel={tr("account.closeLogin")}
         closeDisabled={busy}
       />
-      <div className="ios-auth !pt-4">
+      <div className="ios-auth !pt-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
         {activeForm.notice && <p className="ios-description !mt-0">{activeForm.notice}</p>}
         {authConfig.register.enabled && (
           <SegmentedControl

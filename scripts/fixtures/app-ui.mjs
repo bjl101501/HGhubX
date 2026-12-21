@@ -215,6 +215,10 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
       if (command === "api_rank") return paged(cards.map((card, index) => ({ ...card, rank: index + 1, video_id: card.id, metric_value: card.hot, metric_label: "热度" })));
       if (command === "api_search_hot") return paged(titles.map((title, index) => ({ video_id: index + 1, title, plays: `${550 - index * 10}.1w播放量` })));
       if (command === "api_video") return { ...cards[(args.id - 1) % cards.length], counts: { collect: 900, comment: 20, hot: 286000, like: 1800 }, episodes: [] };
+      if (command === "source_sessions") return {};
+      if (command === "source_video_detail") return { ...cards[(args.id - 1) % cards.length], counts: { collect: 900, comment: 20, hot: 286000, like: 1800 }, episodes: [] };
+      if (command === "source_post_detail") return { id: args.id, title: `帖子 ${args.id}`, cover: "", tags: [], hot: 0 };
+      if (command === "source_search") return paged(args.kind === "post" ? [] : cards);
       if (command === "api_login") {
         if (args.username === "profile-fixture") return { user: { id: 9, username: "fixture", nickname: "示例用户", avatar: "", avatar_color: "#63748b", counts: {} } };
         throw "账号或密码不正确";
@@ -315,6 +319,9 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
       if (command === "desktop_portrait_enter") return { active: true, width: 460, height: 800, x: 820, y: 0 };
       if (command === "desktop_portrait_capture_dock") return null;
       if (command === "desktop_portrait_exit") return false;
+      if (command === "desktop_mini_pip_enter") return { active: true, width: 440, height: 248, x: 800, y: 500, pinned: true };
+      if (command === "desktop_mini_pip_capture") return null;
+      if (command === "desktop_mini_pip_exit") return false;
       if (command === "lan_get_config") return { deviceId: "std-fixture-device", deviceName: "Fixture Device", allowBackground: false };
       if (command === "lan_session_update_config") return { deviceId: "std-fixture-device", deviceName: args.deviceName || "Fixture Device", allowBackground: Boolean(args.allowBackground) };
       if (command === "lan_session_start") {
@@ -341,6 +348,12 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
       if (command === "source_clear_all_cookies" || command === "browser_verify_focus" || command === "browser_verify_cancel" || command === "browser_verify_confirm" || command === "browser_verify_reload" || command === "browser_verify_bounds") return null;
       if (command === "lan_session_stop" || command === "lan_update_local_snapshot" || command === "lan_connect_cancel" || command === "lan_respond_request" || command === "lan_disconnect") return null;
       if (command === "lan_send_handoff") return { ok: true, sourceInstalled: true };
+      if (command === "scan_qr_native") return { outcome: "unavailable" };
+      if (command === "danmaku_test_server") return { ok: true, latencyMs: 42, message: null };
+      if (command === "danmaku_search" || command === "danmaku_bangumi") return [];
+      if (command === "danmaku_match") return { matched: false, animeId: null, animeTitle: null, episodeId: null, episodeTitle: null, episodes: [] };
+      if (command === "danmaku_fetch_comments" || command === "danmaku_fetch_url") return { items: [], totalRaw: 0 };
+      if (command === "danmaku_source_fetch") return null;
       return null;
     },
   };

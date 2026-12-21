@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isTv } from "../../edition";
 import { isMobile, platform } from "../api/api";
 import { exitApp } from "../lib/appLifecycle";
@@ -46,14 +46,18 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     return () => mo.disconnect();
   }, [active]);
 
-  useEffect(() => {
+  const prevDeclinedRef = useRef(declined);
+
+  useLayoutEffect(() => {
+    const wasDeclined = prevDeclinedRef.current;
+    prevDeclinedRef.current = declined;
     if (!active) return;
     if (document.documentElement.dataset.appEdition === "tv") {
       if (declined) {
         panelRef.current?.querySelector<HTMLElement>('[data-tv-focus="agreement-read"]')?.focus({ preventScroll: true });
       } else {
         const initial = panelRef.current?.querySelector<HTMLElement>("[data-tv-initial]");
-        if (initial && (!document.activeElement || !panelRef.current?.contains(document.activeElement))) {
+        if (initial && (wasDeclined || !document.activeElement || !panelRef.current?.contains(document.activeElement))) {
           initial.focus({ preventScroll: true });
         }
       }
@@ -125,24 +129,36 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
       </div>}
       <footer className="hg-agreement-footer">
         {error && <p className="hg-agreement-error" role="alert">{error}</p>}
-        {!declined && <label className="hg-agreement-check">
-          {isTv ? (
-            <input data-tv-focus="agreement-checkbox" type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
-          ) : (
+        {!declined && (isTv ? (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={confirmed}
+            data-tv-focus="agreement-checkbox"
+            className="hg-agreement-check-btn"
+            onClick={() => setConfirmed(prev => !prev)}
+          >
+            <span className="hg-agreement-checkbox-mark" aria-hidden="true">
+              <ICheck size={14} strokeWidth={2.4} />
+            </span>
+            <span>{tr("agreement.iHaveReadAndAgreeTo")}</span>
+          </button>
+        ) : (
+          <label className="hg-agreement-check">
             <span className="hg-agreement-checkbox">
               <input data-tv-focus="agreement-checkbox" type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
               <span className="hg-agreement-checkbox-mark" aria-hidden="true"><ICheck size={14} strokeWidth={2.4} /></span>
             </span>
-          )}
-          <span>{tr("agreement.iHaveReadAndAgreeTo")}</span>
-        </label>}
-        <div className="hg-agreement-actions">
+            <span>{tr("agreement.iHaveReadAndAgreeTo")}</span>
+          </label>
+        ))}
+        <div className="hg-agreement-actions" data-tv-region={isTv ? "agreement-actions" : undefined}>
           {declined ? <>
-            {platform !== "ios" && platform !== "harmony" && <button data-tv-focus="agreement-exit" type="button" className="hg-agreement-exit" onClick={exit} disabled={exiting}>{tr("agreement.quitApp")}</button>}
-            <button data-tv-focus="agreement-read" data-tv-initial={isTv ? "" : undefined} type="button" className="hg-agreement-accept" onClick={() => { setDeclined(false); setConfirmed(false); setError(""); }}>{tr("agreement.backToAgreement")}</button>
+            {platform !== "ios" && platform !== "harmony" && <button key="exit" data-tv-focus="agreement-exit" type="button" className="hg-agreement-exit" onClick={exit} disabled={exiting}>{tr("agreement.quitApp")}</button>}
+            <button key="read" data-tv-focus="agreement-read" data-tv-initial={isTv ? "" : undefined} data-tv-prefer={isTv ? "" : undefined} type="button" className="hg-agreement-accept" onClick={() => { setDeclined(false); setConfirmed(false); setError(""); }}>{tr("agreement.backToAgreement")}</button>
           </> : <>
-            <button data-tv-focus="agreement-decline" type="button" className="hg-agreement-exit" onClick={() => { setDeclined(true); setConfirmed(false); }}>{tr("agreement.disagree")}</button>
-            <button data-tv-focus="agreement-accept" type="button" className="hg-agreement-accept" disabled={!confirmed} onClick={accept}>{tr("agreement.agreeAndContinue")}</button>
+            <button key="decline" data-tv-focus="agreement-decline" type="button" className="hg-agreement-exit" onClick={() => { setDeclined(true); setConfirmed(false); }}>{tr("agreement.disagree")}</button>
+            <button key="accept" data-tv-focus="agreement-accept" data-tv-prefer={isTv ? "" : undefined} type="button" className="hg-agreement-accept" disabled={!confirmed} onClick={accept}>{tr("agreement.agreeAndContinue")}</button>
           </>}
         </div>
         <p className="hg-agreement-footnote">{tr("agreement.agreementVersion", USAGE_AGREEMENT_VERSION)}</p>

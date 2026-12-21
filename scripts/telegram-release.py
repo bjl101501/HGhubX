@@ -256,8 +256,13 @@ def describe_asset(filename: str) -> tuple[str, int, str]:
     if low.endswith("_portable.zip"):
         return ("desktop", 20, "Windows 便携版（x64）")
     if low.endswith(".dmg"):
-        label = "macOS 通用版（Apple Silicon / Intel）" if "universal" in low else "macOS 安装包"
-        return ("desktop", 30, label)
+        if "_arm64.dmg" in low or "_aarch64.dmg" in low:
+            return ("desktop", 30, "macOS Apple Silicon（M 系列芯片）")
+        if "_x86_64.dmg" in low or "_x64.dmg" in low:
+            return ("desktop", 35, "macOS Intel（x86_64）")
+        if "universal" in low:
+            return ("desktop", 30, "macOS 通用版（Apple Silicon / Intel）")
+        return ("desktop", 36, "macOS 安装包")
     if low.endswith(".deb"):
         return ("desktop", 40, "Linux DEB（Debian / Ubuntu）")
     if low.endswith(".rpm"):

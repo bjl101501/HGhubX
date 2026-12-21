@@ -570,9 +570,16 @@ export function loadTvHls() {
   };
 }
 
+// React 19's event delegation calls Event.prototype.composedPath (Chrome 53+),
+// which Android 7.1 / WebView 52 lacks. Keep the ES5 polyfill in the same
+// pre-bundle shim so shared source files remain untouched.
+const TV_COMPOSEDPATH_SHIM =
+  '<script>if(typeof Event!=="undefined"&&!Event.prototype.composedPath){Object.defineProperty(Event.prototype,"composedPath",{configurable:true,writable:true,value:function(){var a=[],n=this&&this.target;while(n){a.push(n);if(n===window)break;n=n.parentNode||(n.nodeType===11&&n.host?n.host:(n===document?window:null));}return a;}});}</script>';
+
 // Android 7.1 / WebView 52 lacks Object.getOwnPropertyDescriptors, which esbuild's TV IIFE preamble captures above legacyRuntime.ts.
 const TV_PRE_BUNDLE_SHIM =
-  '<script>if(!Object.getOwnPropertyDescriptors){Object.defineProperty(Object,"getOwnPropertyDescriptors",{configurable:true,writable:true,value:function(t){if(t==null)throw new TypeError("Cannot convert undefined or null to object");var o=Object(t),r={};function d(k){var x=Object.getOwnPropertyDescriptor(o,k);if(x!==undefined)Object.defineProperty(r,k,{value:x,enumerable:true,configurable:true,writable:true});}Object.getOwnPropertyNames(o).forEach(d);if(Object.getOwnPropertySymbols)Object.getOwnPropertySymbols(o).forEach(d);return r;}});}</script>';
+  '<script>if(!Object.getOwnPropertyDescriptors){Object.defineProperty(Object,"getOwnPropertyDescriptors",{configurable:true,writable:true,value:function(t){if(t==null)throw new TypeError("Cannot convert undefined or null to object");var o=Object(t),r={};function d(k){var x=Object.getOwnPropertyDescriptor(o,k);if(x!==undefined)Object.defineProperty(r,k,{value:x,enumerable:true,configurable:true,writable:true});}Object.getOwnPropertyNames(o).forEach(d);if(Object.getOwnPropertySymbols)Object.getOwnPropertySymbols(o).forEach(d);return r;}});}</script>' +
+  TV_COMPOSEDPATH_SHIM;
 
 function tvClassicScriptPlugin(): Plugin {
   return {

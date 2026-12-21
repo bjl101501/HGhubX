@@ -319,8 +319,12 @@ function navigate(key: RemoteKey, meta?: RemoteKeyMeta, surfaceRoot?: HTMLElemen
   if (key === "confirm") { active.click(); return; }
   if (key !== "up" && key !== "down" && key !== "left" && key !== "right") return;
   if (active.hasAttribute("data-tv-scroll") && (key === "up" || key === "down")) {
-    const next = active.scrollTop + (key === "down" ? 1 : -1) * active.clientHeight * .6;
-    if (key === "up" && active.scrollTop > 0 || key === "down" && active.scrollTop + active.clientHeight < active.scrollHeight - 2) { active.scrollTop = next; return; }
+    const prev = active.scrollTop;
+    const next = prev + (key === "down" ? 1 : -1) * active.clientHeight * .6;
+    if (key === "up" && prev > 0 || key === "down" && prev + active.clientHeight < active.scrollHeight - 2) {
+      active.scrollTop = next;
+      if (Math.abs(active.scrollTop - prev) > 0.5) return;
+    }
   }
   const region = active.closest<HTMLElement>('[data-tv-region]');
   const peers = region ? focusables(region).filter(item => item.closest('[data-tv-region]') === region) : [];
@@ -384,8 +388,20 @@ function navigate(key: RemoteKey, meta?: RemoteKeyMeta, surfaceRoot?: HTMLElemen
   const candidates = all.filter(item => item !== active && (!region || item.closest('[data-tv-region]') !== region) && (!blockNavLeft || !item.closest("nav"))).map(item => {
     const b = item.getBoundingClientRect(), dx = (b.left + b.right) / 2 - ax, dy = (b.top + b.bottom) / 2 - ay;
     const forward = (horizontal ? dx : dy) * sign, across = Math.abs(horizontal ? dy : dx);
-    return { item, forward, score: forward + across * 3 };
-  }).filter(item => item.forward > 2).sort((a, b) => a.score - b.score);
+    const edgeGap = horizontal
+      ? (sign > 0 ? b.left - a.right : a.left - b.right)
+      : (sign > 0 ? b.top - a.bottom : a.top - b.bottom);
+    const forwardDist = edgeGap >= -2 ? Math.max(0, edgeGap) : forward;
+    const perpGap = horizontal
+      ? Math.max(0, b.top - a.bottom, a.top - b.bottom)
+      : Math.max(0, b.left - a.right, a.left - b.right);
+    const prefer = item.hasAttribute("data-tv-prefer") ? 1 : 0;
+    return { item, forward, prefer, score: forwardDist + perpGap * 3 + across * 0.15 };
+  }).filter(item => item.forward > 2).sort((u, v) => {
+    const diff = u.score - v.score;
+    if (Math.abs(diff) <= 4 && u.prefer !== v.prefer) return v.prefer - u.prefer;
+    return diff;
+  });
   const chosen = candidates[0]?.item;
   if (chosen && key === "left" && !active.closest("nav") && !chosen.closest("nav")) {
     lastContentLeftAt = performance.now();
@@ -417,9 +433,9 @@ function dispatch(key: RemoteKey, meta?: RemoteKeyMeta, alreadyNotified = false)
   navigate(key, meta, root);
 }
 const CONFIRM_LONG_PRESS_MS = 500;
-const keys: Record<string, RemoteKey> = { ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", " ":"confirm", Escape:"back", Backspace:"back", BrowserBack:"back", GoBack:"back", ContextMenu:"menu", F2:"menu", MediaPlayPause:"playPause", MediaPlay:"play", MediaPause:"pause", MediaTrackNext:"next", MediaTrackPrevious:"previous", ChannelUp:"next", ChannelDown:"previous", "0":"0", "1":"1", "2":"2", "3":"3", "4":"4", "5":"5", "6":"6", "7":"7", "8":"8", "9":"9" };
+const keys: Record<string, RemoteKey> = { ArrowUp:"up", Up:"up", ArrowDown:"down", Down:"down", ArrowLeft:"left", Left:"left", ArrowRight:"right", Right:"right", Enter:"confirm", " ":"confirm", Spacebar:"confirm", Select:"confirm", Accept:"confirm", OK:"confirm", Escape:"back", Backspace:"back", BrowserBack:"back", GoBack:"back", ContextMenu:"menu", F2:"menu", MediaPlayPause:"playPause", MediaPlay:"play", MediaPause:"pause", MediaTrackNext:"next", MediaTrackPrevious:"previous", ChannelUp:"next", ChannelDown:"previous", "0":"0", "1":"1", "2":"2", "3":"3", "4":"4", "5":"5", "6":"6", "7":"7", "8":"8", "9":"9" };
 const keyCodeDigit = (code: number): RemoteDigit | undefined => (code >= 48 && code <= 57 ? String(code - 48) as RemoteDigit : code >= 96 && code <= 105 ? String(code - 96) as RemoteDigit : undefined);
-const eventKey = (event: KeyboardEvent) => keys[event.key] || keyCodeDigit(event.keyCode) || ({ 23:"confirm", 4:"back", 461:"back", 82:"menu", 166:"next", 167:"previous", 179:"playPause" } as Record<number, RemoteKey>)[event.keyCode];
+const eventKey = (event: KeyboardEvent) => keys[event.key] || keyCodeDigit(event.keyCode) || ({ 13:"confirm", 23:"confirm", 32:"confirm", 37:"left", 38:"up", 39:"right", 40:"down", 4:"back", 27:"back", 461:"back", 82:"menu", 166:"next", 167:"previous", 179:"playPause" } as Record<number, RemoteKey>)[event.keyCode];
 /** Exactly one keyboard listener and one native back subscription per WebView. */
 export function installRemoteController() {
   if (installed) return; installed = true;

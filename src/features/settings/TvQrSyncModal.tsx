@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import {
   api,
+  isHarmony,
   isMobile,
   platform,
   type DiscoveredTv,
@@ -201,8 +202,9 @@ export default function TvQrSyncModal({
   const [discovered, setDiscovered] = useState<DiscoveredTv[]>([]);
   const [discovering, setDiscovering] = useState(false);
 
-  const [cameraState, setCameraState] = useState<"starting" | "ready" | "error">("starting");
+  const [cameraState, setCameraState] = useState<"starting" | "ready" | "native" | "error">("starting");
   const [cameraRetrySeq, setCameraRetrySeq] = useState(0);
+  const [nativeScanUnavailable, setNativeScanUnavailable] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState("");
   const [codeTarget, setCodeTarget] = useState<{ name: string; ip: string; port: number } | null>(null);
@@ -229,6 +231,16 @@ export default function TvQrSyncModal({
   const cameraPausedByHiddenRef = useRef(false);
   const cameraInFlightCountRef = useRef(0);
   const cameraDeniedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const nativeScanInFlightCountRef = useRef(0);
+  const nativeScanGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const stopCamera = useCallback(() => {
     window.clearTimeout(scanTimerRef.current);
@@ -275,6 +287,7 @@ export default function TvQrSyncModal({
       busyRef.current = false;
       cameraPausedByHiddenRef.current = false;
       cameraDeniedRef.current = false;
+      setNativeScanUnavailable(false);
       return;
     }
     setView(initialView);
@@ -331,7 +344,7 @@ export default function TvQrSyncModal({
     history: history.map((h) => ({ id: h.id, ep: h.ep, t: h.t, dur: h.dur, at: h.at })),
     contentPreferences: {
       blockedTags: preferences.blockedTags,
-      pinnedTags: preferences.pinnedTags,
+      pinnedTags: preferences.pinnedTags.map(tag => tag.name),
       paused: preferences.paused,
       hideUntagged: preferences.hideUntagged,
     },
@@ -527,13 +540,77 @@ export default function TvQrSyncModal({
   };
 
   const scanActive = open && view === "scan" && !manualOpen && !codeTarget && status === "idle";
+  const useNativeHarmonyScan =
+    isHarmony
+    && !nativeScanUnavailable
+    && typeof window !== "undefined"
+    && "__TAURI_INTERNALS__" in window;
+
+  const scanActiveRef = useRef(scanActive);
+  scanActiveRef.current = scanActive;
+  const handleDecodedRawRef = useRef(handleDecodedRaw);
+  handleDecodedRawRef.current = handleDecodedRaw;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const initialViewRef = useRef(initialView);
+  initialViewRef.current = initialView;
+
+  // HarmonyOS Tauri webviews load from tauri://localhost without ARKWEB_SCHEME_OPTION_SECURE
+  // and @ohos-rs/ability-plugin-webview denies getUserMedia requests when no permission handler
+  // is registered, so delegate scanning to the native @kit.ScanKit default UI when available.
+  useEffect(() => {
+    if (!scanActive || !useNativeHarmonyScan) {
+      nativeScanGenRef.current += 1;
+      return;
+    }
+    if (nativeScanInFlightCountRef.current > 0) return;
+
+    const gen = ++nativeScanGenRef.current;
+    nativeScanInFlightCountRef.current += 1;
+    setCameraState("native");
+
+    void api.scanQrNative()
+      .then((res) => {
+        if (!mountedRef.current || !scanActiveRef.current || gen !== nativeScanGenRef.current) return;
+        if (res?.outcome === "ok") {
+          const val = typeof res.value === "string" ? res.value.trim() : "";
+          if (val) {
+            void handleDecodedRawRef.current(val);
+            return;
+          }
+        }
+        if (res?.outcome === "cancelled") {
+          if (initialViewRef.current === "hub") {
+            setView("hub");
+          } else {
+            onCloseRef.current();
+          }
+          return;
+        }
+        if (res?.outcome === "unavailable") {
+          setNativeScanUnavailable(true);
+          return;
+        }
+        if (res?.outcome === "busy") {
+          return;
+        }
+        setCameraState("error");
+      })
+      .catch(() => {
+        if (!mountedRef.current || !scanActiveRef.current || gen !== nativeScanGenRef.current) return;
+        setCameraState("error");
+      })
+      .finally(() => {
+        nativeScanInFlightCountRef.current = Math.max(0, nativeScanInFlightCountRef.current - 1);
+      });
+  }, [scanActive, useNativeHarmonyScan, cameraRetrySeq]);
 
   // Suspend an already-running camera when backgrounded (or photo picker opens) and resume
   // when returning to foreground. Never abort an in-flight getUserMedia() permission request
   // or auto-retry a denied camera on visibilitychange, because Android's system permission
   // Activity pauses/resumes MainActivity and would otherwise form a tight 12 Hz loop.
   useEffect(() => {
-    if (!scanActive || typeof document === "undefined") {
+    if (!scanActive || useNativeHarmonyScan || typeof document === "undefined") {
       cameraPausedByHiddenRef.current = false;
       return;
     }
@@ -552,11 +629,11 @@ export default function TvQrSyncModal({
     };
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
-  }, [scanActive, stopCamera]);
+  }, [scanActive, useNativeHarmonyScan, stopCamera]);
 
   // Camera viewfinder loop when in full-screen "scan" mode and idle
   useEffect(() => {
-    if (!scanActive) {
+    if (!scanActive || useNativeHarmonyScan) {
       stopCamera();
       return;
     }
@@ -688,7 +765,7 @@ export default function TvQrSyncModal({
       alive = false;
       stopCamera();
     };
-  }, [scanActive, selectedCameraId, cameraRetrySeq, handleDecodedRaw, stopCamera]);
+  }, [scanActive, useNativeHarmonyScan, selectedCameraId, cameraRetrySeq, handleDecodedRaw, stopCamera]);
 
   const cycleRearCamera = () => {
     if (rearCameraIds.length < 2) return;
@@ -979,6 +1056,10 @@ export default function TvQrSyncModal({
                 >
                   {tr("common.retry")}
                 </Button>
+              </div>
+            ) : cameraState === "native" ? (
+              <div className="w-full max-w-[300px] rounded-2xl bg-black/85 border border-white/15 p-6 flex flex-col items-center gap-3 text-center">
+                <Loader />
               </div>
             ) : (
               <div className="relative w-[248px] h-[248px] max-w-[70vw] max-h-[70vw]">

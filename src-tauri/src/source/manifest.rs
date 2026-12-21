@@ -116,6 +116,8 @@ pub struct PlaybackCapabilities {
     pub subtitles: bool,
     #[serde(default)]
     pub qualities: bool,
+    #[serde(default)]
+    pub danmaku: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

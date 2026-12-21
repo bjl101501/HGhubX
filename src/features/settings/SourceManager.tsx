@@ -10,7 +10,8 @@ import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ConfirmDialog, DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
-import { IBack, IBoltF, ICheck, IChevR, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
+import { IBack, IBoltF, ICheck, IChevR, IClipboard, IClose, IFileText, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
+import { LanInterconnectIcon } from "./lan/lanIcons";
 import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { registerOverlayBack } from "../../shared/lib/back";
@@ -885,7 +886,7 @@ export default function SourceManager({
   };
 
   const showFilterSelect = organization.groups.length > 0
-    || (Boolean(state?.sources.length) && (Boolean(sourceQuery.trim()) || activeFilter !== "all"));
+    || (Boolean(state?.sources.length) && (Boolean(sourceQuery.trim()) || activeFilter !== "all" || [...organization.entries.values()].some((entry) => entry.archived)));
   const panelTitle = organizationView?.kind === "groups" ? tr("source.manageGroups") : organizationView?.name ?? tr("nav.sources");
   const closeHeaderPanel = organizationView ? leaveOrganization : onClose;
   const closePanel = !isMobile && openMenu && activeMenuSource ? () => closeMenu(true) : closeHeaderPanel;
@@ -907,6 +908,26 @@ export default function SourceManager({
           <IPin size={15} strokeWidth={1.85} />
         </span>
         <span className="src-menu-label">{activeMenuEntry.pinned ? tr("source.unpin") : tr("source.pin")}</span>
+      </Button>
+      <Button
+        role="menuitem"
+        className="src-menu-item"
+        onClick={() => {
+          const wasArchived = activeMenuEntry.archived;
+          const id = activeMenuSource.id;
+          const err = commitOrganization(prev => updateOrganizationEntry(prev, id, { archived: !wasArchived }));
+          closeMenu(!(wasArchived && activeFilter === "archived"));
+          if (err) toast(err, "info");
+          else {
+            toast(wasArchived ? tr("source.unarchivedSource") : tr("source.archivedSource"), "ok");
+            if (wasArchived && activeFilter === "archived") sourceFilterRef.current?.focus();
+          }
+        }}
+      >
+        <span className="src-menu-icon" aria-hidden="true">
+          <IHistory size={15} strokeWidth={1.85} />
+        </span>
+        <span className="src-menu-label">{activeMenuEntry.archived ? tr("source.unarchive") : tr("source.archive")}</span>
       </Button>
       <Button
         role="menuitem"
@@ -1103,13 +1124,27 @@ export default function SourceManager({
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className={`src-import-header ${isMobile ? "is-mobile" : ""}`}>
                 <span className="text-[13px] font-semibold text-on">{tr("common.importSource")}</span>
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-                  <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => { setLanTarget(null); setLanOpen(true); }} className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}>{tr("lan.quickTransfer")}</Button>
-                  {isMobile && <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => setScanOpen(true)} className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}><IScan size={14} /> {tr("source.scan")}</Button>}
-                  <Button variant="secondary" onClick={pasteClipboard} className={SOURCE_ACTION}>{tr("source.paste")}</Button>
-                  <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => fileRef.current?.click()} className={SOURCE_ACTION}>{tr("source.file")}</Button>
+                <div className={`src-import-actions ${isMobile ? "is-mobile" : ""}`} data-count={isMobile ? 4 : 3}>
+                  <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => { setLanTarget(null); setLanOpen(true); }} className={`${SOURCE_ACTION} src-import-action-btn inline-flex items-center justify-center gap-1.5`}>
+                    <LanInterconnectIcon size={14} />
+                    <span>{tr("lan.quickTransfer")}</span>
+                  </Button>
+                  {isMobile && (
+                    <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => setScanOpen(true)} className={`${SOURCE_ACTION} src-import-action-btn inline-flex items-center justify-center gap-1.5`}>
+                      <IScan size={14} />
+                      <span>{tr("source.scan")}</span>
+                    </Button>
+                  )}
+                  <Button variant="secondary" onClick={pasteClipboard} className={`${SOURCE_ACTION} src-import-action-btn inline-flex items-center justify-center gap-1.5`}>
+                    <IClipboard size={14} />
+                    <span>{tr("source.paste")}</span>
+                  </Button>
+                  <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => fileRef.current?.click()} className={`${SOURCE_ACTION} src-import-action-btn inline-flex items-center justify-center gap-1.5`}>
+                    <IFileText size={14} />
+                    <span>{tr("source.file")}</span>
+                  </Button>
                   <input ref={fileRef} type="file" accept=".json,.hgsrc,.txt" className="hidden" onChange={(e) => void onFilePick(e.target.files?.[0])} />
                 </div>
               </div>
@@ -1140,46 +1175,55 @@ export default function SourceManager({
         </div>
 
         <div className="space-y-2.5">
-          <div className="px-1 flex items-center justify-between flex-wrap gap-2">
+          <div className="px-1 flex items-center justify-between gap-2">
             <div className="text-[12px] font-semibold text-dim">
               {tr("i18n.installed")}{installed.length > 0 ? ` (${installed.length})` : ""}
             </div>
-            <div className="flex gap-2 flex-wrap">
-              {installed.length > 0 && !managing && (
-                <Button
-                  variant="secondary"
-                  disabled={sourceActionsBusy}
-                  className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}
-                  onClick={() => setCookieManagerOpen(true)}
-                >
-                  <IShield size={14} />
-                  <span>{tr("source.cookieManagerButton")}</span>
-                  {cookieBySource.size > 0 && (
-                    <span className="tabular-nums opacity-75">({cookieBySource.size})</span>
-                  )}
-                </Button>
-              )}
-              {!managing && !showFilterSelect && (
-                <Button variant="secondary" className={SOURCE_ACTION} onClick={event => showOrganizationView({ kind: "groups" }, event.currentTarget)}>
-                  {tr("source.manageGroups")}
-                </Button>
-              )}
-              {installed.length > 0 && !managing && (checks.batch?.phase === "running" || checks.batch?.phase === "stopping"
-                ? <Button variant="secondary" className={SOURCE_ACTION} disabled={checks.batch.phase === "stopping"} onClick={checks.stop}>
-                    {tr("source.stopChecks")}
-                  </Button>
-                : <Button variant="secondary" className={SOURCE_ACTION} disabled={sourceActionsBusy || !!subscription}
-                    onClick={() => void checks.start(installed, installed, true)}>
-                    {tr("source.checkAllSources")}
-                  </Button>)}
-              {installed.length >= 2 && (
-                <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => (managing ? exitManaging() : setManaging(true))}
-                  className={SOURCE_ACTION}>
-                  {managing ? tr("common.done") : tr("common.batchManage")}
-                </Button>
-              )}
-            </div>
+            {installed.length >= 2 && (
+              <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => (managing ? exitManaging() : setManaging(true))}
+                className={SOURCE_ACTION}>
+                {managing ? tr("common.done") : tr("common.batchManage")}
+              </Button>
+            )}
           </div>
+          {(() => {
+            const showCookieTool = installed.length > 0 && !managing;
+            const showGroupsTool = !managing && !showFilterSelect;
+            const showCheckTool = installed.length > 0 && !managing;
+            const utilityCount = (showCookieTool ? 1 : 0) + (showGroupsTool ? 1 : 0) + (showCheckTool ? 1 : 0);
+            if (utilityCount === 0) return null;
+            return (
+              <div className={`src-installed-tools ${isMobile ? "is-mobile" : ""}`} data-count={utilityCount}>
+                {showCookieTool && (
+                  <Button
+                    variant="secondary"
+                    disabled={sourceActionsBusy}
+                    className={`${SOURCE_ACTION} src-installed-tool-btn inline-flex items-center justify-center gap-1.5`}
+                    onClick={() => setCookieManagerOpen(true)}
+                  >
+                    <IShield size={14} />
+                    <span>{tr("source.cookieManagerButton")}</span>
+                    {cookieBySource.size > 0 && (
+                      <span className="tabular-nums opacity-75">({cookieBySource.size})</span>
+                    )}
+                  </Button>
+                )}
+                {showGroupsTool && (
+                  <Button variant="secondary" className={`${SOURCE_ACTION} src-installed-tool-btn inline-flex items-center justify-center`} onClick={event => showOrganizationView({ kind: "groups" }, event.currentTarget)}>
+                    {tr("source.manageGroups")}
+                  </Button>
+                )}
+                {showCheckTool && (checks.batch?.phase === "running" || checks.batch?.phase === "stopping"
+                  ? <Button variant="secondary" className={`${SOURCE_ACTION} src-installed-tool-btn inline-flex items-center justify-center`} disabled={checks.batch.phase === "stopping"} onClick={checks.stop}>
+                      {tr("source.stopChecks")}
+                    </Button>
+                  : <Button variant="secondary" className={`${SOURCE_ACTION} src-installed-tool-btn inline-flex items-center justify-center`} disabled={sourceActionsBusy || !!subscription}
+                      onClick={() => void checks.start(installed, installed, true)}>
+                      {tr("source.checkAllSources")}
+                    </Button>)}
+              </div>
+            );
+          })()}
           {checks.batch && <p role="status" className="px-1 text-[13px] text-mut">
             {(checks.batch.phase === "stopped" || checks.batch.phase === "stopping") &&
               <span>{checks.batch.phase === "stopped" ? tr("source.checksStopped") : tr("source.stoppingChecks")}{" · "}</span>}
@@ -1218,6 +1262,7 @@ export default function SourceManager({
                     { value: "all", label: tr("common.all") },
                     { value: "pinned", label: tr("source.pinned") },
                     { value: "ungrouped", label: tr("settings.ungrouped") },
+                    { value: "archived", label: tr("source.archived") },
                   ] },
                   { label: tr("source.checkStatus"), options: [
                     { value: "check-failed", label: tr("source.checkFailed") },
@@ -1261,40 +1306,42 @@ export default function SourceManager({
             </div>
           )}
           {managing && !confirmBatch && (state?.sources.length ?? 0) > 0 && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button
-                disabled={sourceActionsBusy}
-                onClick={() => setSelectedIds((prev) => {
-                  const next = new Set(prev);
-                  visibleSources.forEach((s) => next.add(s.id));
-                  return next;
-                })}
-                variant="secondary" className={SOURCE_ACTION}
-              >
-                {tr("common.selectAll")}
-              </Button>
-              <Button
-                disabled={sourceActionsBusy}
-                onClick={() => setSelectedIds(new Set(visibleSources.filter((s) => !s.active).map((s) => s.id)))}
-                variant="secondary" className={SOURCE_ACTION}
-              >
-                {tr("source.inactive")}
-              </Button>
-              <Button
-                disabled={sourceActionsBusy || visibleFailedIds.length === 0}
-                onClick={() => setSelectedIds(new Set(visibleFailedIds))}
-                variant="secondary" className={SOURCE_ACTION}
-              >
-                {tr("source.failedOnly")}
-              </Button>
-              <Button
-                disabled={sourceActionsBusy}
-                onClick={() => setSelectedIds(new Set())}
-                variant="secondary" className={SOURCE_ACTION}
-              >
-                {tr("common.clear")}
-              </Button>
-              <div className="ml-auto flex items-center gap-2 flex-wrap">
+            <div className={`src-batch-bar rounded-(--r-md) bg-s2/80 border border-[var(--ios-edge)] p-2.5 space-y-2 ${isMobile ? "is-mobile" : ""}`}>
+              <div className={`src-batch-select-row ${isMobile ? "is-mobile" : ""}`}>
+                <Button
+                  disabled={sourceActionsBusy}
+                  onClick={() => setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    visibleSources.forEach((s) => next.add(s.id));
+                    return next;
+                  })}
+                  variant="secondary" className={`${SOURCE_ACTION} src-batch-btn`}
+                >
+                  {tr("common.selectAll")}
+                </Button>
+                <Button
+                  disabled={sourceActionsBusy}
+                  onClick={() => setSelectedIds(new Set(visibleSources.filter((s) => !s.active).map((s) => s.id)))}
+                  variant="secondary" className={`${SOURCE_ACTION} src-batch-btn`}
+                >
+                  {tr("source.inactive")}
+                </Button>
+                <Button
+                  disabled={sourceActionsBusy || visibleFailedIds.length === 0}
+                  onClick={() => setSelectedIds(new Set(visibleFailedIds))}
+                  variant="secondary" className={`${SOURCE_ACTION} src-batch-btn`}
+                >
+                  {tr("source.failedOnly")}
+                </Button>
+                <Button
+                  disabled={sourceActionsBusy}
+                  onClick={() => setSelectedIds(new Set())}
+                  variant="secondary" className={`${SOURCE_ACTION} src-batch-btn`}
+                >
+                  {tr("common.clear")}
+                </Button>
+              </div>
+              <div className={`src-batch-commit-row ${isMobile ? "is-mobile" : ""}`}>
                 <Button
                   variant="primary"
                   disabled={sourceActionsBusy || selectedSources.length === 0}
@@ -1306,7 +1353,7 @@ export default function SourceManager({
                     event.currentTarget,
                     true,
                   )}
-                  className={`${SOURCE_ACTION} px-3`}
+                  className={`${SOURCE_ACTION} src-batch-btn px-3`}
                 >
                   {actionId === "share:batch" ? (
                     <span className="inline-flex items-center justify-center gap-1.5">
@@ -1319,7 +1366,7 @@ export default function SourceManager({
                   variant="danger"
                   disabled={sourceActionsBusy || selectedSources.length === 0}
                   onClick={() => setConfirmBatch(true)}
-                  className={`${SOURCE_ACTION} px-3`}
+                  className={`${SOURCE_ACTION} src-batch-btn px-3`}
                 >
                   {tr("source.removeSelected", selectedSources.length)}
                 </Button>
@@ -1415,6 +1462,9 @@ export default function SourceManager({
                         <span className="src-badge src-badge-pin">
                           <IPinF size={10} /> {tr("source.pinned")}
                         </span>
+                      )}
+                      {entry.archived && (
+                        <span className="src-badge bg-s3 text-mut">{tr("source.archived")}</span>
                       )}
                       {isDemoOfflineSource(src) && (
                         <span className="src-badge src-badge-demo">{tr("common.demo")}</span>

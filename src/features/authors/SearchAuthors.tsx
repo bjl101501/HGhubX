@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { catalogSortDefaultKey } from "../../shared/api/api";
 import { useAccount, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -24,7 +25,8 @@ export function SearchAuthors({ active }: { active: boolean }) {
   const sequence = useRef(0);
   const loadedKey = useRef("");
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
-  const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
+  const authorSortKey = catalogSortDefaultKey(activeSource?.catalog?.authorSorts);
+  const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}${authorSortKey ? `:sort:${authorSortKey}` : ""}`;
 
   const load = useCallback(async (force = false) => {
     if (!canAuthors) {
@@ -36,7 +38,7 @@ export function SearchAuthors({ active }: { active: boolean }) {
     setLoading(true);
     setError("");
     try {
-      const directory = await loadAuthors(cacheKey, force);
+      const directory = await loadAuthors(cacheKey, force, authorSortKey);
       if (sequence.current !== token) return;
       setSupported(directory.supported);
       setAuthors(directory.items);
@@ -47,7 +49,7 @@ export function SearchAuthors({ active }: { active: boolean }) {
     } finally {
       if (sequence.current === token) setLoading(false);
     }
-  }, [cacheKey, canAuthors]);
+  }, [authorSortKey, cacheKey, canAuthors]);
 
   useEffect(() => {
     if (!canAuthors) { setSupported(false); return; }

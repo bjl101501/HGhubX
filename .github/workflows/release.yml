@@ -296,8 +296,8 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-  macos-build:
-    name: macOS build (${{ matrix.target }})
+  macos:
+    name: macOS (arm64 + x86_64 dmg)
     needs: [preflight]
     runs-on: macos-latest
     timeout-minutes: 60
@@ -306,10 +306,6 @@ jobs:
       inputs.platforms == 'all' ||
       inputs.platforms == 'desktop' ||
       inputs.platforms == 'macos'
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.quick && '["aarch64-apple-darwin"]' || '["aarch64-apple-darwin","x86_64-apple-darwin"]') }}
     env:
       HGHUBX_SKIP_TYPECHECK: "1"
     steps:
@@ -320,122 +316,97 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ github.event_name == 'workflow_dispatch' && inputs.quick && 'aarch64-apple-darwin' || 'aarch64-apple-darwin,x86_64-apple-darwin' }}
       - uses: swatinem/rust-cache@v2.9.3
         continue-on-error: true
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          key: macos-${{ matrix.target }}
+          key: macos
       - name: 配置桌面更新公钥
         if: needs.preflight.outputs.updater_mode != 'off'
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
-        run: |
-          node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
-          if [ "$UPDATER_MODE" = "verify" ]; then
-            rm -rf "$RUNNER_TEMP/hghubx-ephemeral-updater"
-          fi
-      - name: 编译二进制（${{ matrix.target }}）
-        run: pnpm tauri build --no-bundle --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-bin-${{ matrix.target }}
-          path: src-tauri/target/${{ matrix.target }}/release/hghubx
-          if-no-files-found: error
-
-  macos:
-    name: macOS (universal dmg)
-    needs: [preflight, macos-build]
-    runs-on: macos-latest
-    timeout-minutes: 30
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platforms == 'all' ||
-      inputs.platforms == 'desktop' ||
-      inputs.platforms == 'macos'
-    steps:
-      - uses: actions/checkout@v7
-      - name: 版本号对齐 tag
-        shell: bash
-        run: node scripts/set-version.mjs "${{ needs.preflight.outputs.version }}"
-      - uses: ./.github/actions/setup-node-pnpm
-      - uses: dtolnay/rust-toolchain@stable
-      - name: 下载 arm64 二进制
-        uses: actions/download-artifact@v8
-        with:
-          name: macos-bin-aarch64-apple-darwin
-          path: macos-bins/aarch64-apple-darwin
-      - name: 下载 x86_64 二进制
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.quick) }}
-        uses: actions/download-artifact@v8
-        with:
-          name: macos-bin-x86_64-apple-darwin
-          path: macos-bins/x86_64-apple-darwin
-      - name: 合并并打包（Universal / arm64 dmg）
+        run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - name: 构建并分别打包（arm64 / x86_64 dmg）
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.quick }}" = "true" ]; then
-            TARGET_DIR="aarch64-apple-darwin"
-            mkdir -p "src-tauri/target/$TARGET_DIR/release"
-            cp macos-bins/aarch64-apple-darwin/hghubx "src-tauri/target/$TARGET_DIR/release/hghubx"
-          else
-            TARGET_DIR="universal-apple-darwin"
-            mkdir -p "src-tauri/target/$TARGET_DIR/release"
-            lipo -create \
-              macos-bins/aarch64-apple-darwin/hghubx \
-              macos-bins/x86_64-apple-darwin/hghubx \
-              -output "src-tauri/target/$TARGET_DIR/release/hghubx"
-            lipo -info "src-tauri/target/$TARGET_DIR/release/hghubx"
-            archs="$(lipo -archs "src-tauri/target/$TARGET_DIR/release/hghubx")"
-            for arch in arm64 x86_64; do
-              case " $archs " in
-                *" $arch "*) ;;
-                *) echo "::error::Universal binary missing $arch slice ($archs)"; exit 1 ;;
-              esac
-            done
+          TARGETS=("aarch64-apple-darwin:arm64")
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.quick }}" != "true" ]; then
+            TARGETS+=("x86_64-apple-darwin:x86_64")
           fi
-          chmod +x "src-tauri/target/$TARGET_DIR/release/hghubx"
+          pnpm run build:web
+          mkdir -p src-tauri/target
           tiffutil -cathidpicheck \
             src-tauri/icons/dmg-background.png \
             src-tauri/icons/dmg-background@2x.png \
             -out src-tauri/target/dmg-background.tiff
-          TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri bundle \
-            --target "$TARGET_DIR" \
-            --config '{"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
+          for spec in "${TARGETS[@]}"; do
+            TARGET="${spec%%:*}"
+            ARCH="${spec##*:}"
+            TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri build \
+              --target "$TARGET" \
+              --config '{"build":{"beforeBuildCommand":""},"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
+            BIN="src-tauri/target/$TARGET/release/hghubx"
+            lipo -info "$BIN"
+            archs="$(lipo -archs "$BIN" | xargs)"
+            if [ "$archs" != "$ARCH" ]; then
+              echo "::error::Binary $TARGET expected single slice '$ARCH', got '$archs'"
+              exit 1
+            fi
+          done
       - name: 收集产物
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           mkdir -p artifacts
-          DIR=universal-apple-darwin
-          SUFFIX=universal
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.quick }}" = "true" ]; then DIR=aarch64-apple-darwin; SUFFIX=arm64; fi
-          cp "src-tauri/target/$DIR/release/bundle/dmg/"*.dmg \
-             "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_${SUFFIX}.dmg"
+          TARGETS=("aarch64-apple-darwin:arm64")
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.quick }}" != "true" ]; then
+            TARGETS+=("x86_64-apple-darwin:x86_64")
+          fi
+          for spec in "${TARGETS[@]}"; do
+            TARGET="${spec%%:*}"
+            ARCH="${spec##*:}"
+            dmg_files=( "src-tauri/target/$TARGET/release/bundle/dmg/"*.dmg )
+            if [ "${#dmg_files[@]}" -ne 1 ] || [ ! -f "${dmg_files[0]}" ]; then
+              echo "::error::Expected 1 DMG for $TARGET, found ${#dmg_files[@]}"
+              exit 1
+            fi
+            cp "${dmg_files[0]}" "artifacts/HGhubX_${VERSION}_${ARCH}.dmg"
+          done
           ls -lh artifacts
-      - name: 归档 Universal 更新包
+      - name: 归档单架构更新包
         if: needs.preflight.outputs.updater_mode != 'off'
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          BUNDLE="src-tauri/target/universal-apple-darwin/release/bundle/macos"
-          UPDATE="artifacts/HGhubX_${VERSION}_universal.app.tar.gz"
-          COPYFILE_DISABLE=1 tar -czf "$UPDATE" -C "$BUNDLE" HGhubX.app
-          # Verify the archived bundle still carries its platform signature.
-          staging="$(mktemp -d)"
-          trap 'rm -rf "$staging"' EXIT
-          tar -xzf "$UPDATE" -C "$staging"
-          codesign --verify --deep --strict "$staging/HGhubX.app"
-      - name: 准备临时密钥以验证 macOS 更新签名
-        if: needs.preflight.outputs.updater_mode == 'verify'
-        shell: bash
-        run: node scripts/desktop-updater-release.mjs prepare verify
+          for spec in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x86_64"; do
+            TARGET="${spec%%:*}"
+            ARCH="${spec##*:}"
+            BUNDLE="src-tauri/target/$TARGET/release/bundle/macos"
+            UPDATE="artifacts/HGhubX_${VERSION}_${ARCH}.app.tar.gz"
+            test -d "$BUNDLE/HGhubX.app"
+            COPYFILE_DISABLE=1 tar -czf "$UPDATE" -C "$BUNDLE" HGhubX.app
+            staging="$(mktemp -d)"
+            tar -xzf "$UPDATE" -C "$staging"
+            codesign --verify --deep --strict "$staging/HGhubX.app"
+            exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$staging/HGhubX.app/Contents/Info.plist")"
+            archs="$(lipo -archs "$staging/HGhubX.app/Contents/MacOS/$exec_name" | xargs)"
+            if [ "$archs" != "$ARCH" ]; then
+              echo "::error::Archived bundle $UPDATE expected slice '$ARCH', got '$archs'"
+              rm -rf "$staging"
+              exit 1
+            fi
+            rm -rf "$staging"
+          done
       - name: 使用临时密钥验证 macOS 更新签名
         if: needs.preflight.outputs.updater_mode == 'verify'
         env:

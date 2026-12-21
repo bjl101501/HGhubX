@@ -4,6 +4,10 @@ import { isMobile } from "../shared/api/api";
 import {
   useAccount, useNavigation, usePlaybackAudio, usePreferences, useSourceState, type Page,
 } from "../shared/model/store";
+import { STORAGE_KEYS } from "../shared/storage/storage";
+import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../shared/model/desktopMiniPip";
+import { exitPortraitDock, getPortraitDockSnapshot } from "../shared/model/portraitDock";
+import { getDanmakuConfig, updateDanmakuConfig, type DanmakuConfig } from "../features/danmaku/danmakuStore";
 import {
   disposeDownloadBridge, ensureDownloadBridgeReady, openDownloadPicker,
   useDownloadModalState, type DownloadPickerContext,
@@ -323,16 +327,113 @@ export function DesktopExtHost() {
 
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== STORAGE_KEYS.danmakuConfig || !ev.newValue) return;
+      try {
+        const currentRaw = JSON.stringify(getDanmakuConfig());
+        if (currentRaw === ev.newValue) return;
+        const parsed = JSON.parse(ev.newValue) as Partial<DanmakuConfig>;
+        if (parsed && typeof parsed === "object") {
+          updateDanmakuConfig(parsed);
+        }
+      } catch {
+        /* ignore malformed cross-window payload */
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => {
+    if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      if (e.key !== "i" && e.key !== "I") return;
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (downloadModal.open || isEditableElement(e.target)) return;
       if (document.querySelector(".ios-modal-backdrop, [role='dialog'][aria-modal='true']")) return;
-      e.preventDefault();
-      toggleVideoInfoVisible();
+      const lower = e.key.toLowerCase();
+      if (lower === "i") {
+        e.preventDefault();
+        toggleVideoInfoVisible();
+        return;
+      }
+      if (lower === "p" && !e.repeat) {
+        const activeMini = getMiniSession();
+        const curLive = getLivePlayback();
+        const curStack = hostRef.current.stack;
+        const curInPlayback = isPlaybackRoute(prevRouteRef.current.tab, curStack);
+        if (!activeMini && !curLive && !curInPlayback) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (activeMini) {
+          const originPage = consumePoppedOriginPage();
+          void closeMiniPlayerAsync({
+            handBackToLive: true,
+            onSaveHistory: (s: ExtPlayerLiveState) => {
+              if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
+                hostRef.current.addHistory(s.videoId, s.ep, s.timeSec, s.duration);
+              }
+              if (Number.isFinite(s.volume) && s.volume >= 0 && s.volume <= 1) {
+                hostRef.current.setVolume(s.volume);
+              }
+              hostRef.current.setMuted(Boolean(s.muted));
+            },
+          }).then((res) => {
+            if (!res) return;
+            const liveNow = getLivePlayback();
+            if (activeMini.originKind === "home") {
+              if (liveNow?.originKind === "home" && liveNow.videoId === res.videoId) {
+                hostRef.current.setTab("home");
+                return;
+              }
+              const deck = getHomeFeedDeck();
+              const foundIdx = deck.indexOf(res.videoId);
+              hostRef.current.push({
+                kind: "feed",
+                videoIds: foundIdx >= 0 ? deck : [res.videoId],
+                index: foundIdx >= 0 ? foundIdx : 0,
+                title: activeMini.title || "",
+                startEp: res.ep,
+                startTime: res.timeSec,
+              });
+              return;
+            }
+            if (liveNow?.videoId === res.videoId) return;
+            const deck = originPage?.kind === "feed" && originPage.videoIds.length > 0
+              ? originPage.videoIds
+              : activeMini.feedVideoIds && activeMini.feedVideoIds.length > 0
+                ? activeMini.feedVideoIds
+                : [res.videoId];
+            const foundIdx = deck.indexOf(res.videoId);
+            hostRef.current.push({
+              kind: "feed",
+              videoIds: foundIdx >= 0 ? deck : [res.videoId],
+              index: foundIdx >= 0 ? foundIdx : 0,
+              title: (originPage?.kind === "feed" ? originPage.title : "") || activeMini.title || "",
+              startEp: res.ep,
+              startTime: res.timeSec,
+            });
+          });
+          return;
+        }
+        if (curLive) {
+          if (isDesktopMiniPipActive()) {
+            void exitDesktopMiniPip({ restoreMaximized: false, restoreBounds: false });
+          }
+          if (getPortraitDockSnapshot().active) {
+            void exitPortraitDock();
+          }
+          if (curStack.length > 0) {
+            const currentPage = curStack[curStack.length - 1] ?? null;
+            const started = startMiniFromLive("manual", prevRouteRef.current.tab, curStack.length, currentPage);
+            if (started) hostRef.current.pop();
+          } else {
+            startMiniFromLive("manual", prevRouteRef.current.tab, 0);
+          }
+        }
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [downloadModal.open]);
 
   useEffect(() => {

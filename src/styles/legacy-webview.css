@@ -241,12 +241,6 @@ html[data-legacy-flex-gap] .lan-manual-inputs > * + * { margin-left:8px; }
 }
 html[data-legacy-flex-gap] .hg-onboarding-inner { gap:0 !important; }
 html[data-legacy-flex-gap] .hg-onboarding-inner > * + * { margin-top:14px; }
-html[data-legacy-flex-gap] .hg-onboarding-actions:not(.is-mobile) { gap:0 !important; }
-html[data-legacy-flex-gap] .hg-onboarding-actions:not(.is-mobile) > button + button { margin-left:8px; }
-@media(min-width:520px) {
-  html[data-legacy-flex-gap] .hg-onboarding-actions.is-mobile { gap:0 !important; }
-  html[data-legacy-flex-gap] .hg-onboarding-actions.is-mobile > button + button { margin-left:8px; }
-}
 @media(max-width:519px) {
   html[data-legacy-flex-gap] .hg-onboarding-inner > * + * { margin-top:12px; }
 }

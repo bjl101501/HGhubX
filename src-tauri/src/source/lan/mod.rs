@@ -2997,6 +2997,7 @@ mod tests {
                         mp4: false,
                         subtitles: false,
                         qualities: false,
+                        danmaku: false,
                     },
                     posts: false,
                     account: false,

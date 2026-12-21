@@ -59,6 +59,32 @@ export function releaseMediaElement(video: HTMLVideoElement): void {
   video.load();
 }
 
+const FOREGROUND_POOL_EVICT_DELAY_MS = 5_000;
+let foregroundListenerBound = false;
+let hiddenSinceMs: number | null = null;
+
+/** Notify Rust once per real foreground return (>= 5s hidden) so zombie sockets are evicted. */
+export function ensureForegroundTransportListener(): void {
+  if (foregroundListenerBound || typeof document === "undefined") return;
+  foregroundListenerBound = true;
+  hiddenSinceMs = document.hidden ? Date.now() : null;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (hiddenSinceMs === null) hiddenSinceMs = Date.now();
+      return;
+    }
+    const hiddenMs = hiddenSinceMs !== null ? Math.max(0, Date.now() - hiddenSinceMs) : 0;
+    hiddenSinceMs = null;
+    if (
+      hiddenMs >= FOREGROUND_POOL_EVICT_DELAY_MS
+      && typeof window !== "undefined"
+      && "__TAURI_INTERNALS__" in window
+    ) {
+      void invoke("notify_app_foreground", { hiddenMs }).catch(() => {});
+    }
+  }, true);
+}
+
 let verifiedLoopbackOrigin: string | null = null;
 let loopbackOriginListenersBound = false;
 

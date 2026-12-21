@@ -1,6 +1,7 @@
 //! Generic media byte download with retry and DNS fallback (no site-specific API envelope).
 
-use super::redact::{err_text, heal_client};
+use super::redact::heal_client;
+use crate::media_fetch::is_response_size_error;
 use super::{MEDIA_DNS_ROUTES, NEXT_REQUEST};
 #[cfg(test)]
 use crate::network_policy;
@@ -8,11 +9,8 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
-const ERR_RESPONSE_TOO_LARGE: &str = "media response exceeds size limit";
-
 pub(super) fn retryable_error(error: &str) -> bool {
-    if error == "401" || error == ERR_RESPONSE_TOO_LARGE {
+    if error == "401" || is_response_size_error(error) {
         return false;
     }
     if let Some(status) = error
@@ -83,19 +81,29 @@ pub(crate) fn edge_redirect_target(
 
 /// 拉原始字节（分片 / 嵌套子清单），非清单二进制分片请求 `Accept-Encoding: identity`。
 pub async fn fetch_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String> {
-    fetch_bytes_inner(url, false, !crate::media_range::looks_like_playlist_url(url)).await.map(|(_, ctype, bytes)| (ctype, bytes))
+    let resume = !crate::media_range::looks_like_playlist_url(url);
+    fetch_bytes_inner(url, false, resume, resume)
+        .await
+        .map(|(_, ctype, bytes)| (ctype, bytes))
 }
 
 /// 拉封面图片字节（按激活源声明的受限 `media.imageHeaders` 附加防盗链头，请求 `identity` 避免无效解压）。
 pub async fn fetch_image_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String> {
-    fetch_bytes_inner(url, true, true).await.map(|(_, ctype, bytes)| (ctype, bytes))
+    fetch_bytes_inner(url, true, true, false)
+        .await
+        .map(|(_, ctype, bytes)| (ctype, bytes))
 }
 
 pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, Vec<u8>), String> {
-    fetch_bytes_inner(url, false, false).await
+    fetch_bytes_inner(url, false, false, false).await
 }
 
-async fn fetch_bytes_inner(url: &str, is_image: bool, identity_encoding: bool) -> Result<(String, Option<String>, Vec<u8>), String> {
+async fn fetch_bytes_inner(
+    url: &str,
+    is_image: bool,
+    identity_encoding: bool,
+    resume: bool,
+) -> Result<(String, Option<String>, Vec<u8>), String> {
     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
     let resource = if crate::playback_log::enabled() { crate::playback_log::resource_id(url) } else { String::new() };
     let mut attempt = 0;
@@ -117,7 +125,7 @@ async fn fetch_bytes_inner(url: &str, is_image: bool, identity_encoding: bool) -
     let deadline = Instant::now() + Duration::from_secs(wall_secs);
     with_retry_for_host(max_attempts, &host, || {
         attempt += 1;
-        let attempt = attempt;
+        let attempt: u32 = attempt;
         let resource = resource.clone();
         let url = url.clone();
         let host = &host;
@@ -135,52 +143,20 @@ async fn fetch_bytes_inner(url: &str, is_image: bool, identity_encoding: bool) -
             if crate::playback_log::enabled() {
                 crate::playback_log::record("network.begin", json!({"request": request, "resource": res_id(), "attempt": attempt}));
             }
-            let mut status = None;
-            let mut headers_ms = None;
-            let result = async {
-                let mut resp = crate::media_referer::get_with_fallback_for(
-                    &url,
-                    &resource,
-                    attempt,
-                    attempt_timeout,
-                    deadline,
-                    using_public_dns,
-                    is_image,
-                    identity_encoding,
-                )
-                .await?;
-                status = Some(resp.status().as_u16());
-                headers_ms = Some(started.elapsed().as_millis() as u64);
-                if !resp.status().is_success() {
-                    return Err(format!("HTTP {}", resp.status()));
-                }
-                let final_url = resp.url().to_string();
-                let ctype = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string());
-                if resp.content_length().is_some_and(|n| n > MAX_FETCH_BYTES as u64) {
-                    return Err(ERR_RESPONSE_TOO_LARGE.into());
-                }
-                let cap = resp.content_length().and_then(|n| usize::try_from(n).ok()).map_or(0, |n| n.min(8 * 1024 * 1024));
-                let mut bytes = Vec::with_capacity(cap);
-                let body_budget = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(2));
-                tokio::time::timeout(body_budget, async {
-                    while let Some(chunk) = resp.chunk().await.map_err(|e| err_text(&e))? {
-                        if bytes.len().saturating_add(chunk.len()) > MAX_FETCH_BYTES {
-                            return Err(ERR_RESPONSE_TOO_LARGE.into());
-                        }
-                        crate::media_stats::record_rx(chunk.len() as u64);
-                        bytes.extend_from_slice(&chunk);
-                    }
-                    Ok::<(), String>(())
-                })
-                .await
-                .map_err(|_| "NET_TIMEOUT".to_string())??;
-                Ok((final_url, ctype, bytes))
-            }
+            let crate::media_fetch::FetchAttempt { result, status, headers_ms } = crate::media_fetch::fetch_body(
+                &url,
+                &resource,
+                attempt,
+                attempt_timeout,
+                deadline,
+                using_public_dns,
+                is_image,
+                identity_encoding,
+                resume,
+                started,
+            )
             .await;
+            let result = result.map(|body| (body.final_url, body.content_type, body.bytes));
             if using_public_dns {
                 if let Ok(mut routes) = MEDIA_DNS_ROUTES.lock() {
                     if result.is_ok() {

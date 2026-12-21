@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { api, logLine } from "../../shared/api/api";
-import type { Detail, Episode, PlayInfo, PlayQuality, Post, VideoCard } from "../../shared/api/types";
+import type { Detail, Episode, PlayDanmakuSource, PlayInfo, PlayQuality, Post, VideoCard } from "../../shared/api/types";
+import { useSourceState } from "../../shared/model/store";
+import { useDanmakuSession } from "../danmaku/useDanmakuSession";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { tr } from "../../shared/i18n";
 import type { PlaybackClock, VideoHandle } from "../playback";
@@ -155,6 +157,7 @@ export function useFeedMediaLoader({
   const [playQualities, setPlayQualities] = useState<Record<string, PlayQuality[]>>({});
   const playQualitiesRef = useRef(playQualities);
   playQualitiesRef.current = playQualities;
+  const [playDanmaku, setPlayDanmaku] = useState<Record<string, PlayDanmakuSource>>({});
   const resolvedQualitiesRef = useRef(new Map<string, PlayQuality[]>());
   const activePlayKeyRef = useRef(playKey);
   activePlayKeyRef.current = playKey;
@@ -459,6 +462,9 @@ export function useFeedMediaLoader({
         if (hevcStream) putHevcUrl(playKey, hevcStream);
         if (qualities.length) putPlayQualities(playKey, qualities);
         else clearPlayQualities(playKey);
+        if (info?.danmaku) {
+          setPlayDanmaku((prev) => ({ ...prev, [playKey]: info.danmaku! }));
+        }
         recordPlayStart(curId, curEp, info?.duration);
       })
       .catch((e) => {
@@ -523,5 +529,20 @@ export function useFeedMediaLoader({
     resolvePrefetchEp, idsRef, detailsRef, playGuard, putDetail: putBoundedDetail, markChecked, putPlayUrl: putPrefetchPlayUrl, putHevcUrl, hasPlayUrl,
   });
 
-  return { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities };
+  const { capabilities: activeCaps } = useSourceState();
+  const danmaku = useDanmakuSession({
+    active: active && kind === "video" && allowed,
+    sourceId: activeSourceRev ? activeSourceRev.split("@")[0] : "",
+    videoId: curId,
+    episodeNum: curEp,
+    episodes,
+    videoTitle: (curId && details[curId]?.title) || "",
+    playKey,
+    playingKey,
+    paused,
+    hasNativeCap: Boolean(activeCaps.playback.danmaku),
+    playDanmaku: playDanmaku[playKey],
+  });
+
+  return { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities, danmaku };
 }

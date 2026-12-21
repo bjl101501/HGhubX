@@ -668,6 +668,27 @@ class MainActivity : TauriActivity() {
     try { wv.onResume() } catch (_: Throwable) {}
   }
 
+  // PiP seamless-resize can leave the WebView page scale drifted (whole UI
+  // enlarged, right edge clipped, pinch still active) with no reset path.
+  // The viewport meta forbids user scaling; this is the native backstop on
+  // PiP exit so any residual scale is cleared before the UI is usable again.
+  private fun resetWebViewPageScale(wv: WebView?) {
+    if (wv == null) return
+    // Reset initial scale and zoom back to 1x before locking zoom support,
+    // since WebView can reject zoomOut() once setSupportZoom(false) is set.
+    try { wv.setInitialScale(0) } catch (_: Throwable) {}
+    try {
+      var guard = 0
+      while (guard < 10 && wv.zoomOut()) { guard++ }
+    } catch (_: Throwable) {}
+    try {
+      wv.settings.setSupportZoom(false)
+      wv.settings.builtInZoomControls = false
+      wv.settings.displayZoomControls = false
+    } catch (_: Throwable) {}
+    try { wv.requestLayout() } catch (_: Throwable) {}
+  }
+
   private fun suspendMainWebView(wv: WebView?, pauseTimers: Boolean) {
     if (wv == null) return
     try { wv.onPause() } catch (_: Throwable) {}
@@ -1618,6 +1639,7 @@ class MainActivity : TauriActivity() {
       pipNotifiedActive = false
       val dismissed = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
       pipExitedAwaitingResume = !dismissed
+      resetWebViewPageScale(currentWebView())
       dispatchPipEvent(active = false, dismissed = dismissed)
     }
   }
@@ -1626,13 +1648,12 @@ class MainActivity : TauriActivity() {
     super.onStart()
     if (isDuplicateInstance) return
     val wv = currentWebView()
-    if (webViewTimersPaused && wv != null) {
-      webViewTimersPaused = false
-      try { wv.resumeTimers() } catch (_: Throwable) {}
-    }
     if (::browserFetchClient.isInitialized && browserFetchClient.isInteractiveVisible() &&
         !isFinishing && !isDestroyed) {
       webViewKeptResumedForBrowserFetch = true
+      wakeMainWebView(wv)
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode &&
+        webViewTimersPaused && wv != null) {
       wakeMainWebView(wv)
     }
   }
@@ -1642,8 +1663,7 @@ class MainActivity : TauriActivity() {
     if (isDuplicateInstance) return
     ++bgResumeToken
     if (webViewTimersPaused) {
-      webViewTimersPaused = false
-      try { currentWebView()?.resumeTimers() } catch (_: Throwable) {}
+      wakeMainWebView(currentWebView())
     }
     if (::browserFetchClient.isInitialized) {
       browserFetchClient.onHostResumed()
@@ -1651,11 +1671,15 @@ class MainActivity : TauriActivity() {
     findViewById<View>(android.R.id.content)?.let { pushDynamicColor(it) }
     webViewKeptResumedForPip = false
     webViewKeptResumedForBrowserFetch = false
-    pipExitedAwaitingResume = false
+    if (pipExitedAwaitingResume) {
+      pipExitedAwaitingResume = false
+      resetWebViewPageScale(currentWebView())
+    }
     if (inNativePip && ::pipHelper.isInitialized && !pipHelper.isInPipMode(this)) {
       inNativePip = false
       if (pipNotifiedActive) {
         pipNotifiedActive = false
+        resetWebViewPageScale(currentWebView())
         dispatchPipEvent(active = false, dismissed = false)
       }
     }
@@ -1952,6 +1976,7 @@ class MainActivity : TauriActivity() {
   }
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
+    "9c299f3708da366bd7b17fe181ff77a213ace1a66af1a244ca5122944fd00d7e",
     "52a0435284e8cd76196b4e73ab2f8394f041675f7736af31e6c083aae4e72c31",
     "fd5f83e7377db5344964105d5a5eeaf332c598080ac1820c07e596c65b9f60e4",
     "875364ca6c68491074b33fb2eb1f222432d312c432a90972e949d0f0b2a76a92",
@@ -1988,6 +2013,7 @@ class MainActivity : TauriActivity() {
     "11f920df3c0474e9bd18be82512638d99979064d632524988850d600e46f11fb",
     "bf1efa1bb08c4b8496e364b781140cb921facb43f055ea49535e22732395f5cc",
     "b0862fc2b4d07302df59f560c7b56d725b91bb2bc02446b07074b923e9cf9c04",
+    "12c366b9e3b50178b430597fa00f505644d697131eaf1d7fe55bfae1c6082962",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

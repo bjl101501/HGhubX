@@ -95,9 +95,11 @@ export function ErrorRecoveryActions({
 
   const siteAccessButton = siteAccessSourceId ? (
     <Button
+      key="site-access"
       type="button"
       variant={siteAccessRecommended ? "primary" : undefined}
       data-site-access-primary={siteAccessRecommended ? "true" : undefined}
+      data-recovery-wide="true"
       disabled={disabled}
       className={siteAccessRecommended ? primarySiteAccessClass : btnClass}
       onClick={handleOpenSiteAccess}
@@ -106,30 +108,37 @@ export function ErrorRecoveryActions({
     </Button>
   ) : null;
 
+  const actions = [
+    siteAccessRecommended ? siteAccessButton : null,
+    !siteAccessOnly && canSwitchLines ? (
+      <Button key="switch-line" type="button" disabled={disabled} className={btnClass} onClick={openLinePicker}>
+        {tr("common.switchLine")}
+      </Button>
+    ) : null,
+    !siteAccessOnly && canSwitchSources ? (
+      <Button key="switch-source" type="button" disabled={disabled} className={btnClass} onClick={openSourceSwitcher}>
+        {tr("common.switchSource")}
+      </Button>
+    ) : null,
+    !siteAccessRecommended ? siteAccessButton : null,
+    !siteAccessOnly ? (
+      <Button key="proxy-settings" type="button" disabled={disabled} className={btnClass} onClick={openProxySettings}>
+        {tr("app.proxySettings")}
+      </Button>
+    ) : null,
+  ].filter(Boolean);
+
   return (
     <div
       role="group"
       aria-label={tr("shared.quickRecoveryActions")}
       data-error-recovery-actions
+      data-variant={variant}
+      data-compact={compact ? "true" : undefined}
+      data-count={actions.length}
       className={`hg-recovery-actions flex flex-wrap items-center justify-center gap-2 ${className}`.trim()}
     >
-      {siteAccessRecommended && siteAccessButton}
-      {!siteAccessOnly && canSwitchLines && (
-        <Button type="button" disabled={disabled} className={btnClass} onClick={openLinePicker}>
-          {tr("common.switchLine")}
-        </Button>
-      )}
-      {!siteAccessOnly && canSwitchSources && (
-        <Button type="button" disabled={disabled} className={btnClass} onClick={openSourceSwitcher}>
-          {tr("common.switchSource")}
-        </Button>
-      )}
-      {!siteAccessRecommended && siteAccessButton}
-      {!siteAccessOnly && (
-        <Button type="button" disabled={disabled} className={btnClass} onClick={openProxySettings}>
-          {tr("app.proxySettings")}
-        </Button>
-      )}
+      {actions}
     </div>
   );
 }

@@ -80,6 +80,64 @@ export type SourcePlaybackCapabilities = {
   mp4: boolean;
   subtitles: boolean;
   qualities?: boolean;
+  danmaku?: boolean;
+};
+
+export type DanmakuItem = {
+  /** Timestamp in seconds (`>= 0`). */
+  t: number;
+  /** Display mode: `1` = scroll, `4` = bottom fixed, `5` = top fixed. */
+  m: 1 | 4 | 5;
+  /** 24-bit RGB color (`0x000000..=0xFFFFFF`). */
+  c: number;
+  text: string;
+};
+
+export type PlayDanmakuSource =
+  | string
+  | DanmakuItem[]
+  | { url?: string; headers?: PlayHeaders; items?: DanmakuItem[] };
+
+export type DanmakuServer = {
+  id: string;
+  name: string;
+  url: string;
+  token?: string;
+  allowLocalHttp: boolean;
+  enabled: boolean;
+};
+
+export type DanmakuServerTestResult = {
+  ok: boolean;
+  latencyMs: number;
+  message?: string | null;
+};
+
+export type DanmakuAnimeOption = {
+  animeId: string;
+  animeTitle: string;
+  episodeCount: number;
+  typeDescription?: string | null;
+};
+
+export type DanmakuEpisodeOption = {
+  episodeId: string;
+  episodeTitle: string;
+  episodeNumber?: number | null;
+};
+
+export type DanmakuMatchResult = {
+  matched: boolean;
+  animeId?: string | null;
+  animeTitle?: string | null;
+  episodeId?: string | null;
+  episodeTitle?: string | null;
+  episodes: DanmakuEpisodeOption[];
+};
+
+export type DanmakuFetchResult = {
+  items: DanmakuItem[];
+  totalRaw: number;
 };
 
 export type PlayInfo = {
@@ -94,6 +152,7 @@ export type PlayInfo = {
   streams?: { main?: string; hevc?: string; preview?: string };
   qualities?: PlayQuality[];
   headers?: PlayHeaders;
+  danmaku?: PlayDanmakuSource;
 };
 
 export type RankItem = {

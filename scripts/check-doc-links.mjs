@@ -20,7 +20,6 @@ function markdownFiles(dir) {
 const files = [
   path.join(root, "README.md"),
   path.join(root, "AGENTS.md"),
-  path.join(root, "CLAUDE.md"),
   ...markdownFiles(path.join(root, "docs")),
   ...markdownFiles(path.join(root, "i18n")),
 ].filter((file) => fs.existsSync(file));

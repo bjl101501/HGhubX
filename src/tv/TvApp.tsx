@@ -10,11 +10,12 @@ import { IHome, IGrid, ISearch, IStar, ISettings, ILayers, IChevronDown, Logo } 
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { sourceDisplayName } from "../shared/model/sourceOrganization";
 import { useSourceOrganization } from "../shared/model/useSourceOrganization";
+import { pruneRecentSourceIds, recordRecentSourceId } from "../shared/storage/storage";
 import { contentKey, type TvContent, type TvProgress } from "./model";
 import { useTvActions, useTvFavorite, useTvLibraryEntry, useTvSource } from "./TvProvider";
 import { focusContent, registerRemoteInterceptor, rememberFocus, restoreFocus, subscribeRemoteActivity, useRemoteScope } from "./remote";
 import { indexMetadata, setCatalogPaused } from "./search/catalog";
-import { saveContent } from "./library";
+import { saveContent, type TvCrossSourceLibraryEntry } from "./library";
 import { setPlaybackPreferences, usePlaybackPreferences } from "./preferences";
 import { checkTvUpdate, useTvHasUpdate } from "./updater";
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
@@ -151,6 +152,8 @@ export default function TvApp(){
   const [handoffBusy,setHandoffBusy]=useState(false);
   const [handoffErr,setHandoffErr]=useState("");
   const pendingHandoffRef=useRef<LanHandoffPayload|null>(null);
+  const pendingFavoriteNavRef=useRef<TvCrossSourceLibraryEntry|null>(null);
+  const favoriteSwitchBusyRef=useRef(false);
   const navHomeRef=useRef<HTMLButtonElement|null>(null);
   const { sourceState, activeSource, incomingHandoff } = tv;
   const activeSourceLabel=activeSource?sourceDisplayName(activeSource,sourceOrganization):"";
@@ -180,6 +183,17 @@ export default function TvApp(){
       setStack([{kind:"detail",content}]);
     }
   };
+  const openFavoriteRoute=(entry:TvCrossSourceLibraryEntry,canPlay:boolean)=>{
+    const content=entry.content;
+    const blocked=Boolean(prefs.blockReason(content.tags));
+    const part=entry.progress?.part||"1";
+    const seconds=entry.progress?.seconds&&entry.progress.seconds>0?Math.floor(entry.progress.seconds):0;
+    if(content.kind==="video"&&canPlay&&!blocked){
+      setStack([{kind:"detail",content},{kind:"player",content,part,seconds}]);
+    }else{
+      setStack([{kind:"detail",content}]);
+    }
+  };
   const enabledNav=useMemo(()=>nav.filter(({id})=>{
     if(!activeSource)return true;
     const c=activeSource.capabilities;
@@ -190,6 +204,12 @@ export default function TvApp(){
   }),[activeSource]);
   const defaultTab=enabledNav[0]?.id??"library";
   const prevSourceId=useRef<string|null>(null);
+  useEffect(()=>{
+    if(sourceState&&sourceState!=="unsupported"){
+      pruneRecentSourceIds(new Set(sourceState.sources.map((s)=>s.id)));
+    }
+    if(activeSource?.id)recordRecentSourceId(activeSource.id);
+  },[sourceState,activeSource?.id]);
   // TV 版广告过滤偏好存于本端，Rust 默认关闭：仅已开启时启动同步一次，默认关闭零启动 IPC。
   useEffect(()=>{
     if(playback.hlsAdFilter){
@@ -205,6 +225,13 @@ export default function TvApp(){
       pendingHandoffRef.current=null;
       const canPlay=!activeSource||hasPlaybackCapability(activeSource.capabilities);
       openHandoffRoute(queued,canPlay);
+    }else if(pendingFavoriteNavRef.current&&nextId&&pendingFavoriteNavRef.current.sourceId===nextId){
+      const queued=pendingFavoriteNavRef.current;
+      pendingFavoriteNavRef.current=null;
+      const canPlay=!activeSource||hasPlaybackCapability(activeSource.capabilities);
+      openFavoriteRoute(queued,canPlay);
+      const targetName=activeSource?sourceDisplayName(activeSource,sourceOrganization):nextId;
+      actions.notifySyncNotice(tr("account.switchedSourceForPlayback",targetName));
     }else if((prevSourceId.current!==null&&prevSourceId.current!==nextId)||needsSource){
       setStack([]);
     }
@@ -283,6 +310,40 @@ export default function TvApp(){
     }
   }});
   const open=useCallback((content:TvContent)=>{rememberFocus(pageRef.current);setStack(s=>[...s,{kind:"detail",content}]);},[]);
+  const openFavoriteDirect=useCallback((entry:TvCrossSourceLibraryEntry)=>{
+    rememberFocus(pageRef.current);
+    const targetSourceId=entry.sourceId?.trim()||activeSource?.id||"";
+    if(!targetSourceId||targetSourceId===activeSource?.id){
+      openFavoriteRoute(entry,navRef.current.allowPlayback);
+      return;
+    }
+    if(favoriteSwitchBusyRef.current)return;
+    favoriteSwitchBusyRef.current=true;
+    pendingFavoriteNavRef.current=entry;
+    void api.sourceActivate(targetSourceId)
+      .then((next)=>{
+        const resolvedActive=next?.sources?.find((s)=>s.active)?.id??next?.activeSourceId??null;
+        if(resolvedActive!==targetSourceId){
+          pendingFavoriteNavRef.current=null;
+          actions.notifySyncNotice(tr("account.failedToSwitchSourceForFavorite"));
+          return;
+        }
+        notifySourceChanged(next);
+      })
+      .catch((error)=>{
+        pendingFavoriteNavRef.current=null;
+        actions.notifySyncNotice(formatUserError(error,N_("account.failedToSwitchSourceForFavorite")));
+      })
+      .finally(()=>{favoriteSwitchBusyRef.current=false;});
+  },[activeSource?.id,actions]);
+  const openCrossSourceContent=useCallback((sourceId:string,content:TvContent)=>{
+    const targetId=sourceId.trim();
+    if(!targetId||targetId===activeSource?.id){
+      open(content);
+      return;
+    }
+    openFavoriteDirect({key:contentKey(content),content,favorite:false,sourceId:targetId});
+  },[activeSource?.id,open,openFavoriteDirect]);
   const navigate=useCallback((next:Tab)=>{
     if(next===navRef.current.tab&&navRef.current.stackLen===0){focusContent(pageRef.current);return;}
     rememberFocus(pageRef.current);setTab(next);setVisited(v=>v.includes(next)?v:[...v,next]);setStack([]);
@@ -374,7 +435,7 @@ export default function TvApp(){
         )}
         <TvErrorBoundary name={`tv-tab:${name}`} resetKeys={[name,tv.sourceKey]} onHome={name!==defaultTab?()=>navigate(defaultTab):undefined}>
           <TvTabActiveContext.Provider value={tab===name&&!current}>
-            {name==="home"&&<HomePage active={tab==="home"&&!current} onOpen={open}/>}{name==="browse"&&<BrowsePage active={tab==="browse"&&!current} onOpen={open}/>}{name==="search"&&<SearchPage key={tv.sourceKey} source={tv.source} paused={playing||tab!=="search"||!!current} allowVideos={!activeSource||activeSource.capabilities.home} allowPosts={!activeSource||activeSource.capabilities.posts} onOpen={open}/>}{name==="library"&&<LibraryPage active={tab==="library"&&!current} onOpen={open} onGoHome={goHome}/>}{name==="settings"&&<SettingsPage active={tab==="settings"&&!current} requestedGroup={settingsGroupRequest}/>}
+            {name==="home"&&<HomePage active={tab==="home"&&!current} onOpen={open}/>}{name==="browse"&&<BrowsePage active={tab==="browse"&&!current} onOpen={open}/>}{name==="search"&&<SearchPage key={tv.sourceKey} source={tv.source} paused={playing||tab!=="search"||!!current} allowVideos={!activeSource||activeSource.capabilities.home} allowPosts={!activeSource||activeSource.capabilities.posts} onOpen={open} onOpenCrossSource={openCrossSourceContent}/>}{name==="library"&&<LibraryPage active={tab==="library"&&!current} onOpen={open} onOpenFavorite={openFavoriteDirect} onGoHome={goHome}/>}{name==="settings"&&<SettingsPage active={tab==="settings"&&!current} requestedGroup={settingsGroupRequest}/>}
           </TvTabActiveContext.Provider>
         </TvErrorBoundary>
       </div>)}

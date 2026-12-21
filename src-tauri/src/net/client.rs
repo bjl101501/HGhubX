@@ -1,5 +1,5 @@
 use super::proxy_env::clear_proxy_env_cache;
-use super::redact::{err_text, redact_proxy};
+use super::redact::redact_proxy;
 use super::{
     base, CLIENT_GENERATION, CLIENT_TTL, LAST_TRANSPORT_FINGERPRINT, MEDIA_CONFIG_FINGERPRINT,
     MEDIA_CONFIG_GENERATION, MEDIA_DNS_ROUTES,
@@ -33,10 +33,8 @@ pub(crate) fn build_client(host: &str, addrs: &[SocketAddr], route: &ProxyRoute)
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
-        .gzip(true)
-        .tcp_nodelay(true)
-        .pool_max_idle_per_host(8)
-        .pool_idle_timeout(Duration::from_secs(90));
+        .gzip(true);
+    let mut builder = crate::net_pool::apply_transport_defaults(builder);
     if !addrs.is_empty() {
         builder = builder.resolve_to_addrs(host, addrs);
     }
@@ -193,6 +191,7 @@ pub(crate) fn request_scope() -> RequestScope {
         generation: MEDIA_CONFIG_GENERATION.load(Ordering::Acquire),
     }
 }
+pub(crate) fn transport_scope() -> u64 { LAST_TRANSPORT_FINGERPRINT.lock().ok().and_then(|g| *g).unwrap_or(0) }
 
 pub(super) fn media_config_fingerprint(
     origin: &str,
@@ -420,10 +419,12 @@ pub(crate) async fn client_for_dns(raw: &str, public_dns: bool) -> Result<(url::
     route.client_for_target(target, strict, &config, public_dns).await
 }
 
+pub(crate) fn clear_doh_client() { if let Ok(mut doh) = DOH_CLIENT.lock() { *doh = None; } }
+
 fn clear_clients_and_routes() {
     CLIENT_GENERATION.fetch_add(1, Ordering::AcqRel);
     crate::net_pool::clear_all_pools();
-    if let Ok(mut doh) = DOH_CLIENT.lock() { *doh = None; }
+    clear_doh_client();
     if let Ok(mut routes) = MEDIA_DNS_ROUTES.lock() { *routes = crate::media_dns::Routes::default(); }
     crate::media_referer::clear();
 }
@@ -500,55 +501,7 @@ pub(crate) async fn get_with_dns(
     public_dns: bool,
 ) -> Result<reqwest::Response, String> {
     let headers = crate::media_referer::ResolvedMediaHeaders::from_referer(referer);
-    get_with_dns_headers(raw, timeout, accept, &headers, public_dns).await
-}
-
-pub(crate) async fn get_with_dns_headers(
-    raw: &str,
-    timeout: Duration,
-    accept: Option<&str>,
-    headers: &crate::media_referer::ResolvedMediaHeaders,
-    public_dns: bool,
-) -> Result<reqwest::Response, String> {
-    tokio::time::timeout(timeout, async {
-        let policy_error = |phase: &str, error: String| {
-            if crate::playback_log::enabled() {
-                crate::playback_log::record("network.target_failed", json!({"resource": crate::playback_log::resource_id(raw), "phase": phase, "error_kind": crate::playback_log::error_kind(&error)}));
-            }
-            error
-        };
-        let mut next = network_policy::parse_target(raw).map_err(|e| policy_error("parse", e))?;
-        for hop in 0..=5 {
-            let resolving = Instant::now();
-            let (target, http) = client_for_dns(next.as_str(), public_dns).await.map_err(|e| policy_error("dns_or_client", e))?;
-            if crate::playback_log::enabled() {
-                crate::playback_log::record("network.target_ready", json!({"resource": crate::playback_log::resource_id(raw), "target_resource": crate::playback_log::resource_id(target.as_str()), "dns_or_client_ms": resolving.elapsed().as_millis() as u64, "hop": hop}));
-            }
-            let mut request = http.get(target.clone()).timeout(timeout);
-            if let Some(value) = accept {
-                request = request.header("Accept", value);
-            }
-            request = headers.apply(request, &target);
-            let response = request.send().await.map_err(|e| err_text(&e))?;
-            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-                return Ok(response);
-            }
-            if hop == 5 {
-                return Err("NET_REDIRECT_LIMIT".into());
-            }
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|h| h.to_str().ok())
-                .ok_or("NET_REDIRECT_MISSING_LOCATION")?;
-            next = network_policy::redirect_target(&target, location).map_err(|e| policy_error("redirect", e))?;
-            if crate::playback_log::enabled() {
-                crate::playback_log::record("network.redirect", json!({"resource": crate::playback_log::resource_id(raw), "from": crate::playback_log::resource_id(target.as_str()), "to": crate::playback_log::resource_id(next.as_str()), "status": response.status().as_u16(), "hop": hop + 1}));
-            }
-        }
-        Err("NET_REDIRECT_LIMIT".into())
-    })
-    .await
-    .map_err(|_| "NET_TIMEOUT".to_string())?
+    crate::media_fetch::get_with_dns_headers(raw, timeout, accept, &headers, public_dns, None, None)
+        .await
 }
 

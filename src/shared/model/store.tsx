@@ -11,7 +11,7 @@ import {
 } from "../api/api";
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
-import { applySourceCatalogChange, extractSourceChangedSnapshot, isSourceStateSnapshot, mergeSourceCatalogSnapshot, SOURCE_CATALOG_CHANGED_EVENT } from "../lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, isSourceStateSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../lib/sourceEvents";
 import { setActiveCoverAspectSource } from "../ui/coverFit";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
@@ -33,7 +33,7 @@ import {
   syncNativeSystemBarTheme,
 } from "../lib/systemTheme";
 import type { User } from "../api/types";
-import { clearHomePagesForSource, readAutoPip, readBackgroundPlay, readStorage, STORAGE_KEYS, writeAutoPip, writeBackgroundPlay } from "../storage/storage";
+import { clearHomePagesForSource, pruneRecentSourceIds, readAutoPip, readBackgroundPlay, readStorage, recordRecentSourceId, STORAGE_KEYS, writeAutoPip, writeBackgroundPlay } from "../storage/storage";
 import {
   getHistorySnapshot,
   pickGuestData,
@@ -45,6 +45,7 @@ import {
   type PeerLibraryMergeInput,
   type PeerLibraryMergeResult,
   type SaveGuestOptions,
+  type SourceLibrarySnapshot,
 } from "./accountData";
 import type { LanSourceLibraryBucket } from "../lan/types";
 import { normalizeHiddenPlaybackButtons, type PlaybackButton } from "./playbackControls";
@@ -423,6 +424,7 @@ type Store = {
   dynamicColorSpec: DynamicColorSpec; setDynamicColorSpec: (spec: DynamicColorSpec) => void;
   tab: Tab; setTab: (t: Tab) => void;
   stack: Page[]; push: (p: PageInput) => void; openRootPage: (p: PageInput) => void; pop: () => void;
+  activateSourceAndPush: (sourceId: string, page: PageInput) => Promise<void>;
   user: User | null; setUser: (u: User | null, origin?: string) => void;
   accountScope: string; accountSync: { busy: boolean; error: string; authError: boolean; lastSynced: number; favoritesKnown: boolean };
   accountGeneration: () => number;
@@ -449,6 +451,9 @@ type Store = {
   mergePeerLibrary: (incoming: PeerLibraryMergeInput, targetOrOptions?: string | null | MergePeerLibraryOptions) => PeerLibraryMergeResult;
   mergePeerLibraries: (buckets: Readonly<Record<string, PeerLibraryMergeInput>> | null | undefined, installedSourceIds?: Iterable<string>, expectedAccountScope?: string) => MultiSourceMergeResult;
   exportSourceLibraries: (installedSourceIds?: Iterable<string>) => Record<string, LanSourceLibraryBucket>;
+  sourceLibraryRevision: number;
+  readSourceLibrarySnapshot: (sourceId: string, session?: { userId: number; origin: string } | null, sourceOrigins?: readonly string[]) => SourceLibrarySnapshot;
+  removeOtherSourceFavorite: (sourceId: string, kind: "video" | "post", id: number, session?: { userId: number; origin: string } | null, sourceOrigins?: readonly string[]) => boolean;
   toggleFollowLocal: (uid: number) => boolean;
   theater: boolean; setTheater: (v: boolean | ((p: boolean) => boolean)) => void;
   fs: boolean; setFs: (v: boolean | ((p: boolean) => boolean)) => void;
@@ -506,7 +511,7 @@ export type ResolvedSourceCapabilities = {
   search: boolean;
   catalog: { categories: boolean; topics: boolean; tags: boolean; rankings: boolean; authors: boolean };
   detail: { episodes: boolean; related: boolean; comments: boolean };
-  playback: { hls: boolean; mp4: boolean; subtitles: boolean };
+  playback: { hls: boolean; mp4: boolean; subtitles: boolean; danmaku: boolean };
   posts: boolean;
   account: boolean;
   lines: boolean;
@@ -517,7 +522,7 @@ const ALL_CAPABILITIES: ResolvedSourceCapabilities = {
   search: true,
   catalog: { categories: true, topics: true, tags: true, rankings: true, authors: true },
   detail: { episodes: true, related: true, comments: true },
-  playback: { hls: true, mp4: true, subtitles: true },
+  playback: { hls: true, mp4: true, subtitles: true, danmaku: false },
   posts: true,
   account: true,
   lines: true,
@@ -528,7 +533,7 @@ const NO_CAPABILITIES: ResolvedSourceCapabilities = {
   search: false,
   catalog: { categories: false, topics: false, tags: false, rankings: false, authors: false },
   detail: { episodes: false, related: false, comments: false },
-  playback: { hls: false, mp4: false, subtitles: false },
+  playback: { hls: false, mp4: false, subtitles: false, danmaku: false },
   posts: false,
   account: false,
   lines: false,
@@ -565,7 +570,7 @@ function readTestFaceMask(): SuperResolutionTestFaceMask {
   return raw === "1" ? 1 : raw === "0.5" ? 0.5 : 0;
 }
 
-export type NavigationActions = Pick<Store, "setTab" | "push" | "openRootPage" | "pop">;
+export type NavigationActions = Pick<Store, "setTab" | "push" | "openRootPage" | "pop" | "activateSourceAndPush">;
 export type NavigationStackState = Pick<Store, "stack" | "push" | "openRootPage" | "pop">;
 export type NavigationState = Pick<Store, "tab" | "stack" | "setTab" | "push" | "openRootPage" | "pop">;
 export type PlaybackChromeState = Pick<Store, "theater" | "setTheater" | "fs" | "setFs" | "clean" | "setClean" | "locked" | "setLocked">;
@@ -584,6 +589,7 @@ export type AccountState = Pick<
   | "setCollected" | "setLiked" | "setFollowing" | "actionPending"
   | "toggleLikeLocal" | "toggleFavLocal" | "toggleFollowLocal"
   | "addHistory" | "clearHistory" | "removeHistory" | "mergePeerLibrary" | "mergePeerLibraries" | "exportSourceLibraries"
+  | "sourceLibraryRevision" | "readSourceLibrarySnapshot" | "removeOtherSourceFavorite"
 >;
 export type PreferencesState = Pick<
   Store,
@@ -916,6 +922,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadedSourceRevsRef.current = nextRevs;
       loadedSourceIdRef.current = nextSourceId;
       loadedSourceRevRef.current = nextSourceRev;
+      pruneRecentSourceIds(new Set(snap.sources.map((s) => s.id)));
+      if (nextSourceId) recordRecentSourceId(nextSourceId);
       const sameSourceUpdated =
         prevSourceId !== undefined &&
         prevSourceId !== null &&
@@ -1048,6 +1056,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         hls: !!c.playback?.hls,
         mp4: !!c.playback?.mp4,
         subtitles: !!c.playback?.subtitles,
+        danmaku: !!c.playback?.danmaku,
       },
       posts: !!c.posts,
       account: !!c.account,
@@ -1066,6 +1075,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const prevSourceIdRef = useRef<string | null | undefined>(undefined);
   const prevSourceSigRef = useRef<string | undefined>(undefined);
+  const activeSourceIdRef = useRef<string | null>(null);
+  activeSourceIdRef.current = activeSource?.id ?? null;
+  const pendingSourceNavRef = useRef<{ sourceId: string; page: PageInput; seq: number } | null>(null);
+  const pendingSourceNavSeqRef = useRef(0);
   const readBootRef = useRef<() => void>(() => {});
   const activeSourceSig = activeSource
     ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}@${activeSource.origins.join(",")}`
@@ -1082,10 +1095,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const idChanged = prevSourceIdRef.current !== undefined && prevSourceIdRef.current !== nextId;
     const sigChanged = prevSourceSigRef.current !== undefined && prevSourceSigRef.current !== activeSourceSig;
     if (idChanged || sigChanged) {
-      setStack((s) => {
-        const kept = s.filter((p) => p.kind === "settings");
-        return kept.length === s.length ? s : kept;
-      });
+      const pendingNav = pendingSourceNavRef.current;
+      if (pendingNav && nextId && pendingNav.sourceId === nextId) {
+        pendingSourceNavRef.current = null;
+        if (getFullscreenElement()) {
+          void exitDocumentFullscreen().catch(() => {});
+        }
+        setFsState(false);
+        setCleanState(false);
+        setLockedState(false);
+        if (pendingNav.page.kind !== "feed") setTheaterState(false);
+        setStack([{ ...pendingNav.page, key: `p${++seq}` } as Page]);
+      } else {
+        setStack((s) => {
+          const kept = s.filter((p) => p.kind === "settings");
+          return kept.length === s.length ? s : kept;
+        });
+      }
       // Run app_boot AFTER useLayoutEffect has updated guestSourceId & generation,
       // so setGuestSource cannot invalidate restoreSession when switching back to a logged-in source.
       readBootRef.current();
@@ -1358,6 +1384,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
   }, [exitNativeFs]);
+  const activateSourceAndPush = useCallback(async (sourceId: string, page: PageInput) => {
+    const targetId = sourceId.trim();
+    if (!targetId) return;
+    if (activeSourceIdRef.current === targetId) {
+      push(page);
+      return;
+    }
+    const navSeq = ++pendingSourceNavSeqRef.current;
+    pendingSourceNavRef.current = { sourceId: targetId, page, seq: navSeq };
+    try {
+      const next = await api.sourceActivate(targetId);
+      const resolvedActive =
+        next?.sources?.find((s) => s.active)?.id ?? next?.activeSourceId ?? null;
+      if (resolvedActive !== targetId) {
+        if (pendingSourceNavRef.current?.seq === navSeq) pendingSourceNavRef.current = null;
+        throw new Error(tr("account.failedToSwitchSourceForFavorite"));
+      }
+      notifySourceChanged(next);
+    } catch (error) {
+      if (pendingSourceNavRef.current?.seq === navSeq) pendingSourceNavRef.current = null;
+      throw error;
+    }
+  }, [push]);
 
   const addSearch = useCallback((q: string) => {
     const t = q.trim();
@@ -1373,6 +1422,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     await accountRef.current.logout();
+    window.dispatchEvent(new Event("hg:home-cache-clear"));
     toast(tr("shared.signedOut"), "info");
   }, [toast]);
 
@@ -1474,8 +1524,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }), [lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, accountFeatures, refreshSourceState]);
 
   const navigationActionsValue = useMemo<NavigationActions>(() => ({
-    setTab, push, openRootPage, pop,
-  }), [setTab, push, openRootPage, pop]);
+    setTab, push, openRootPage, pop, activateSourceAndPush,
+  }), [setTab, push, openRootPage, pop, activateSourceAndPush]);
 
   const navigationStackValue = useMemo<NavigationStackState>(() => ({
     stack, push, openRootPage, pop,
@@ -1513,6 +1563,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCollected: account.setCollected, setLiked: account.setLiked, setFollowing: account.setFollowing, actionPending: account.actionPending,
     toggleLikeLocal: account.toggleLikeLocal, toggleFavLocal: account.toggleFavLocal, toggleFollowLocal: account.toggleFollowLocal,
     addHistory: account.addHistory, clearHistory: account.clearHistory, removeHistory: account.removeHistory, mergePeerLibrary: account.mergePeerLibrary, mergePeerLibraries: account.mergePeerLibraries, exportSourceLibraries: account.exportSourceLibraries,
+    sourceLibraryRevision: account.sourceLibraryRevision, readSourceLibrarySnapshot: account.readSourceLibrarySnapshot, removeOtherSourceFavorite: account.removeOtherSourceFavorite,
   }), [user, setUser, setLoginOpen, logout, account]);
 
   const preferencesValue = useMemo<PreferencesState>(() => ({
@@ -1589,6 +1640,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...preferencesValue,
     ...searchHistoryValue,
     ...navigationValue,
+    activateSourceAndPush,
     ...accountValue,
     ...loginModalValue,
     ...playbackChromeValue,
@@ -1596,7 +1648,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...sourceStateValue,
     get history() { return getHistorySnapshot(); },
     get toasts() { return toastList; }, toast,
-  }), [preferencesValue, searchHistoryValue, navigationValue, accountValue, loginModalValue, playbackChromeValue, playbackAudioValue, sourceStateValue, toast]);
+  }), [preferencesValue, searchHistoryValue, navigationValue, activateSourceAndPush, accountValue, loginModalValue, playbackChromeValue, playbackAudioValue, sourceStateValue, toast]);
 
   return (
     <SourceStateCtx.Provider value={sourceStateValue}>

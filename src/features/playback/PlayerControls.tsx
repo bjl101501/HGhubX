@@ -2,7 +2,7 @@ import { Button, Input } from "../../shared/ui/ios/controls";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
-import { ICheck, ICompress, IExpand, IGlobe, ILockF, INext, IPauseF, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
 import type { PlaybackClock } from "./playbackClock";
 import { PLAYBACK_RATES } from "./playbackRates";
 import { registerOverlayBack } from "../../shared/lib/back";
@@ -35,6 +35,8 @@ type Props = {
   portraitDockVisible?: boolean;
   portraitDocked?: boolean;
   portraitDockBusy?: boolean;
+  pipVisible?: boolean;
+  pipActive?: boolean;
   hasDock?: boolean;
   dockInset?: number;
   visible?: boolean;
@@ -61,6 +63,7 @@ type Props = {
   onLock: () => void;
   onTheater?: () => void;
   onPortraitDock?: () => void;
+  onTogglePip?: () => void;
   onFullscreen: () => void;
   onNext?: () => void;
   onReplay?: () => void;
@@ -68,6 +71,8 @@ type Props = {
   onToggleQuality?: () => void;
   onOpenLines?: () => void;
   onOpenShortcuts?: () => void;
+  danmakuOn?: boolean;
+  onOpenDanmaku?: () => void;
   leftExtraControls?: ReactNode; // [fork-ext]
   infoExtraControls?: ReactNode; // [fork-ext]
   extraControls?: ReactNode; // [fork-ext]
@@ -197,11 +202,11 @@ function DesktopTimecode({ clock, previewStore, duration, active }: {
 
 export default function PlayerControls({
   paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
-  portraitDockVisible = false, portraitDocked = false, portraitDockBusy = false, hasDock = false, dockInset = 0,
+  portraitDockVisible = false, portraitDocked = false, portraitDockBusy = false, pipVisible = false, pipActive = false, hasDock = false, dockInset = 0,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
-  onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onFullscreen,
-  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, leftExtraControls, infoExtraControls, extraControls,
+  onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onTogglePip, onFullscreen,
+  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku, leftExtraControls, infoExtraControls, extraControls,
 }: Props) {
   const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
   const speedOpen = openMenu === "speed";
@@ -318,6 +323,17 @@ export default function PlayerControls({
         )}
         <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} active={clockActive} />
         <div className="player-control-spacer" />
+        {onOpenDanmaku && (
+          <Button
+            className={`player-control player-danmaku-btn ${danmakuOn ? "is-on" : ""}`}
+            aria-label={tr("danmaku.title")}
+            aria-pressed={danmakuOn}
+            data-tooltip={tr("danmaku.title")}
+            onClick={onOpenDanmaku}
+          >
+            <IDanmaku size={18} strokeWidth={1.7} />
+          </Button>
+        )}
         {hasDynamicQualities ? (
           isLegacyTwoQuality ? (
             <Button
@@ -437,6 +453,7 @@ export default function PlayerControls({
             </div>
           )}
         </div>
+        <span className="player-control-sep" aria-hidden="true" />
         <div className="player-volume">
           <Button className="player-control" aria-label={muted ? tr("player.unmuteAudio") : tr("common.mute")} data-tooltip={tr("player.muteM")} onClick={onMute}>
             {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
@@ -454,6 +471,7 @@ export default function PlayerControls({
           </Button>
         )}
         {infoExtraControls}
+        <span className="player-control-sep" aria-hidden="true" />
         {!fullscreen && !portraitDocked && onTheater && (
           <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("feed.theaterMode")} aria-pressed={theater}
             data-tooltip={tr("player.theaterModeT")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>
@@ -469,6 +487,18 @@ export default function PlayerControls({
             onClick={onPortraitDock}
           >
             {portraitDocked ? <IPortraitDockExit size={19} strokeWidth={1.65} /> : <IPortraitDock size={19} strokeWidth={1.65} />}
+          </Button>
+        )}
+        {pipVisible && onTogglePip && (
+          <Button
+            className={`player-control player-pip-btn ${pipActive ? "is-on" : ""}`}
+            aria-label={pipActive ? tr("player.exitPip") : tr("player.pip")}
+            aria-pressed={pipActive}
+            aria-keyshortcuts="P"
+            data-tooltip={pipActive ? tr("player.exitPipShortcut") : tr("player.pipShortcut")}
+            onClick={onTogglePip}
+          >
+            <IPip size={18} strokeWidth={1.7} />
           </Button>
         )}
         {extraControls}

@@ -259,15 +259,22 @@
     height: 96px;
   }
   .hg-onboarding-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
+  }
+  .hg-onboarding-actions.is-mobile {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .hg-onboarding-action.ios-button {
+    width: 100%;
+    min-width: 0;
+    min-inline-size: 0 !important;
+    justify-content: center;
   }
   .hg-onboarding-actions.is-mobile .hg-onboarding-action.ios-button {
     min-height: 44px;
-    padding: 8px 12px;
+    padding: 8px 10px;
     line-height: 1.25;
     text-align: center;
   }
@@ -279,7 +286,6 @@
       height: 88px;
     }
     .hg-onboarding-actions.is-mobile {
-      display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 8px;
     }

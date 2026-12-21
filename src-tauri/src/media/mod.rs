@@ -36,11 +36,11 @@ pub const LOCAL_ORIGIN: &str = crate::linux_http::ORIGIN;
 pub const LOCAL_ORIGIN: &str = "hg://localhost";
 
 /// 清空封面 / 播放列表 / Key / 分片与直链范围内存缓存
-pub fn clear_caches() {
+pub fn clear_caches() { clear_stream_caches(); image::clear_cache(); }
+pub fn clear_stream_caches() {
     crate::media_prefetch::clear();
     crate::media_referer::clear();
     crate::media_cenc::clear_cache();
-    image::clear_cache();
     hls::clear_cache();
     segment::clear_cache();
     crate::media_range::clear_range_cache();
@@ -110,7 +110,7 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
         "/img" => if crate::media_referer::is_inline_media_url(&target) {
             respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store")
         } else {
-            match load_image(&target).await {
+            match load_image(&target, crate::media_referer::extract_query_sid(query)).await {
                 Ok((kind, bytes)) => serve_cached_body(&kind, bytes, range, PROXIED_IMAGE_CACHE_CONTROL),
                 Err(e) => respond_error(proxy_err_status(&e), e),
             }

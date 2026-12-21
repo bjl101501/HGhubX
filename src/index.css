@@ -6,6 +6,7 @@
 @source "../index.html";
 @import "./styles/ios.css";
 @import "./styles/viewport-layout.css";
+@import "./styles/desktop-mini-pip.css";
 
 /* ===================================================================
    应用语义色映射：颜色与控件样式由 ios.css 统一维护
@@ -85,8 +86,10 @@
 @layer components {
 
 /* ——— 原生质感滚动条 ——— */
-.scroll-y { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--p-s4) transparent; }
-.scroll-x { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+/* touch-action 不含 pinch-zoom：挡住双指缩放漂移 page scale（分类主页曾漏声明可缩放，放大后切 tab 整页漂移）；
+   横向容器放行 pan-x+pan-y，纵向手势仍可链给外层 .scroll-y。 */
+.scroll-y { overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; scrollbar-width: thin; scrollbar-color: var(--p-s4) transparent; }
+.scroll-x { overflow-x: auto; overscroll-behavior-x: contain; touch-action: pan-x pan-y; scrollbar-width: none; }
 .scroll-x::-webkit-scrollbar { display: none; }
 .scroll-y::-webkit-scrollbar { width: 5px; }
 .scroll-y::-webkit-scrollbar-track { background: transparent; }
@@ -488,6 +491,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 }
 .player-time-separator { color: #9aa3b0; }
 .player-control-spacer { flex: 1; }
+.player-control-sep { width: 1px; height: 14px; margin: 0 2px; background: rgba(255,255,255,.18); flex: none; pointer-events: none; }
 .player-resolution { font-size: 11px; color: #a1a9b6; padding: 0 6px; }
 .player-speed-slot { position: relative; }
 .player-speed { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -809,7 +813,8 @@ html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; box-shadow
   padding: 0 5px;
 }
 .win-root[data-portrait-dock="true"] .player-line-btn-label,
-.win-root[data-portrait-dock="true"] .player-shortcuts-btn {
+.win-root[data-portrait-dock="true"] .player-shortcuts-btn,
+.win-root[data-portrait-dock="true"] .player-control-sep {
   display: none;
 }
 .win-root[data-portrait-dock="true"] .player-volume {

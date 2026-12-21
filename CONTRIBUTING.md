@@ -17,7 +17,7 @@
 
 ## 开发环境与常用命令
 
-本地开发需准备 Node.js 22、`pnpm` 10 与 Rust 工具链（`rust-version = "1.90"`，见 `src-tauri/Cargo.toml`；Linux 编译原生壳还需 WebKitGTK 4.1 与 GTK 3 开发包）。
+本地开发需准备 Node.js 22、`pnpm` 12 与 Rust 工具链（`rust-version = "1.90"`，见 `src-tauri/Cargo.toml`；Linux 编译原生壳还需 WebKitGTK 4.1 与 GTK 3 开发包）。
 
 ```sh
 # 安装前端依赖（遵循锁文件）

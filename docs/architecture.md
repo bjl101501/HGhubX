@@ -22,6 +22,7 @@ src/
 │   ├── account/             登录、个人中心、用户页与关注列表
 │   ├── authors/             创作者目录、搜索与关注状态
 │   ├── category/            分类与频道页
+│   ├── danmaku/             弹幕叠加层、引擎、快捷面板与设置
 │   ├── discover/            专题与标签页
 │   ├── feed/                首页、列表播放、详情面板、标签门、触屏长按
 │   ├── playback/            播放器、控制条、seek、恢复与媒体传输
@@ -81,10 +82,10 @@ external store，由多个页面共享，而非设置页私有状态。
 
 ## Rust 与验证文件
 
-`src-tauri/src/api/`、`net/`、`media/`、`lines/`、`source/`、`updater/`、`i18n_packs/` 分别承载业务命令委托、网络（配套顶层 `net_pool.rs` 与 `net_diag.rs`）、媒体协议（配套顶层 `media_dns.rs`、`media_prefetch.rs`、`media_range.rs`、`media_referer.rs`、`media_unwrap.rs`、`media_decrypt.rs`、`media_cenc.rs`、`media_stats.rs`）、
-源驱动线路选择、QuickJS 视频源沙箱/加密原语（`crypto.rs`）/浏览器取页与挑战凭证（`browser_fetch*.rs`、`clearance.rs`）/验签/订阅列表导入（含通用 MacCMS v10 适配器）/跨平台局域网互联 v2 与旧版 TV 双向同步（`lan/`、`peer_store.rs`）、应用内更新下载安装，以及官方可下载语言包的 v2 目录拉取、Ed25519/SHA-256 校验、`<app_data_dir>/i18n/v2/` 原子持久化与 5 个 IPC 命令；顶层 `updater.rs`、`authors.rs`、`categories.rs` 分别承载更新检查、作者目录与分类命令。
+`src-tauri/src/api/`、`net/`、`media/`、`lines/`、`source/`、`danmaku/`、`updater/`、`i18n_packs/` 分别承载业务命令委托、网络（配套顶层 `net_pool.rs` 与 `net_diag.rs`）、媒体协议（配套顶层 `media_dns.rs`、`media_prefetch.rs`、`media_range.rs`、`media_referer.rs`、`media_unwrap.rs`、`media_decrypt.rs`、`media_cenc.rs`、`media_stats.rs`）、
+源驱动线路选择、QuickJS 视频源沙箱/加密原语（`crypto.rs`）/浏览器取页与挑战凭证（`browser_fetch*.rs`、`clearance.rs`）/验签/订阅列表导入（含通用 MacCMS v10 适配器）/跨平台局域网互联 v2 与旧版 TV 双向同步（`lan/`、`peer_store.rs`）、弹幕服务器测试/搜索/匹配与源原生弹幕抓取、应用内更新下载安装，以及官方可下载语言包的 v2 目录拉取、Ed25519/SHA-256 校验、`<app_data_dir>/i18n/v2/` 原子持久化与 5 个 IPC 命令；顶层 `updater.rs`、`authors.rs`、`categories.rs` 分别承载更新检查、作者目录与分类命令。
 `i18n_packs/` 仅复用 `net`、`media_dns`、`network_policy` 与 `playback_log`，不依赖 `api`、`source` 或平台专属 `cfg` 壳代码，且不提供第三方本地或任意 URL 导入路径。仓库顶层 `i18n/packs/zh-CN.json` 作为编译期统一基准模板随前端打包，`zh-TW.json` 与 `en.json` 由前端按需懒加载，其余社区语言包不参与前端打包，由独立工作流验证并发布到滚动预发布通道 `i18n-packs`（`hghubx-i18n-pack/v2`）。
-平台壳（含 `ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`ios_file_open.m`、`ios_media_session.*`、`ios_browser_fetch.*`、`apple_proxy.rs`、`macos_titlebar.rs`、`macos_browser_fetch.m`、`linux_http.rs`、`linux_webview.rs`、`linux_activation.rs`、`ohos_window.rs`、`ohos_media.rs`、`ohos_haptic.rs` 及 `lib.rs` 中的 Windows/Android/HarmonyOS 钩子）、会话、缓存和安全策略仍保留在 `src-tauri/src/` 顶层；没有创建 `platform/` 或
+平台壳（含 `ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`ios_file_open.m`、`ios_media_session.*`、`ios_browser_fetch.*`、`apple_proxy.rs`、`macos_titlebar.rs`、`macos_browser_fetch.m`、`linux_http.rs`、`linux_webview.rs`、`linux_activation.rs`、`windows_window.rs`、`desktop_mini_pip.rs`、`desktop_portrait.rs`、`ohos_window.rs`、`ohos_media.rs`、`ohos_haptic.rs`、`ohos_scan.rs` 及 `lib.rs` 中的 Windows/Android/HarmonyOS 钩子）、会话、缓存和安全策略仍保留在 `src-tauri/src/` 顶层；没有创建 `platform/` 或
 `state/` 目录。完整调用路径见各子系统页。
 
 浏览器 fixture 仍放在 `tests/`，执行脚本放在 `scripts/`；文件移动时同步修改它们对真实

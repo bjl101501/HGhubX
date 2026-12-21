@@ -5,6 +5,8 @@ import { tr } from "../shared/i18n";
 import {
   ACTION_TOAST_SLOT, useAccount, useNavigation, usePlaybackAudio, useSourceState, useToast, type Toast,
 } from "../shared/model/store";
+import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../shared/model/desktopMiniPip";
+import { exitPortraitDock, getPortraitDockSnapshot } from "../shared/model/portraitDock";
 import { Button } from "../shared/ui/ios/controls";
 import { ICheck, IInfo, ILink } from "../shared/ui/icons";
 import type { PlaybackClock, VideoHandle } from "../features/playback";
@@ -250,7 +252,7 @@ export function useDesktopFeedExt({
   const { tab, stack, pop, push } = useNavigation();
   const { addHistory } = useAccount();
   const { setMuted: syncMuted, setVolume: syncVolume } = usePlaybackAudio();
-  const { lineEpoch } = useSourceState();
+  const { activeSource, capabilities, lineEpoch } = useSourceState();
   const infoVisible = useVideoInfoVisible();
   const miniSession = useMiniSession();
   const restoreSeq = usePendingRestoreSeq();
@@ -465,7 +467,9 @@ export function useDesktopFeedExt({
       qualityLabel: activeQuality?.label,
       swipeEp,
       canLines,
+      sourceId: activeSource?.id ?? "",
       sourceRev,
+      canDanmaku: Boolean(capabilities.playback.danmaku),
       liked,
       collected,
       likeCount,
@@ -557,6 +561,12 @@ export function useDesktopFeedExt({
       handleReturnFromMini();
       return;
     }
+    if (isDesktopMiniPipActive()) {
+      void exitDesktopMiniPip({ restoreMaximized: false, restoreBounds: false });
+    }
+    if (getPortraitDockSnapshot().active) {
+      void exitPortraitDock();
+    }
     if (stack.length > 0) {
       const currentPage = stack[stack.length - 1] ?? null;
       const started = startMiniFromLive("manual", tab, stack.length, currentPage);
@@ -597,7 +607,8 @@ export function useDesktopFeedExt({
         className={`player-control ext-player-btn ext-popout-trigger-btn ${miniActiveHere ? "is-on" : ""}`}
         aria-label={tr("ext.miniPlayer")}
         aria-pressed={miniActiveHere}
-        data-tooltip={tr("ext.miniPlayer")}
+        aria-keyshortcuts="P"
+        data-tooltip={`${tr("ext.miniPlayer")} P`}
         onClick={handlePopoutClick}
       >
         <IMiniPlayer size={18} />

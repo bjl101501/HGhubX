@@ -67,7 +67,7 @@ const STRUCTURED_UPDATE_STALE_RE = /^UPDATE_STALE_RELEASE$/;
 const STRUCTURED_DOWNLOAD_CANCELED_RE = /^DOWNLOAD_CANCELED$/;
 
 // Legacy regex fallbacks (kept for third-party JS source plugins and regression tests).
-const PROXY_FAIL_RE = /\b(?:proxy|tunnel|socks5?h?|InvalidContentType|corrupt message)\b/i;
+const PROXY_FAIL_RE = /\b(?:proxy|tunnel|socks5?h?|InvalidContentType|corrupt message|credentials not accepted|user\/pass authentication|authentication incorrectly)\b/i;
 const TIMEOUT_FAIL_RE = /\b(?:timed?\s*out|timeout|deadline has elapsed)\b|请求超时|连接超时/i;
 const DNS_FAIL_RE = /\b(?:dns error|failed to lookup|name or service not known|nodename nor servname|no such host|temporary failure in name resolution)\b|没有可用的\s*DNS|备用\s*DNS|DNS\s*解析/i;
 const TLS_FAIL_RE = /\b(?:tls|ssl|handshake|certificate|webpki|unknown issuer|unexpected eof while reading)\b|证书/i;
@@ -192,6 +192,9 @@ export function formatApiErrorReason(reasonCode: string): string | null {
   if (reasonCode === "AUTH_401") return "401";
   if (reasonCode === "HTTP_403") {
     return tr("error.httpForbiddenAccess");
+  }
+  if (reasonCode === "HTTP_407") {
+    return formatErrorWithCode(tr("error.proxyAuthFailedCheckProxy"), "NET_PROXY");
   }
   if (reasonCode === "HTTP_404") {
     return tr("error.httpNotFound");
@@ -479,6 +482,16 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
     const status = httpMatch[1];
     if (status === "401") {
       return { code: "AUTH_401", reasonCode: "AUTH_401", message: "401", networkish: false, status: "401", logSummary: "HTTP 401" };
+    }
+    if (status === "407") {
+      return {
+        code: "NET_PROXY",
+        reasonCode: "HTTP_407",
+        message: formatApiErrorReason("HTTP_407")!,
+        networkish: true,
+        status,
+        logSummary,
+      };
     }
     const reasonCode = `HTTP_${Number(status)}`;
     const code = reasonCode as ApiErrorCode;

@@ -93,9 +93,10 @@ html[data-cover-aspect="square"] .video-details-cover { --detail-cover-w:88px; b
 .mobile-fs-ep-pill { flex:0 0 auto; max-width:110px; overflow:hidden; text-overflow:ellipsis; padding:2px 8px; border-radius:999px; background:rgba(255,255,255,.16); color:rgba(255,255,255,.92); font-size:11.5px; font-weight:600; white-space:nowrap; }
 .mobile-fs-ep-btn.ios-button { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; max-width:110px; min-width:0 !important; min-inline-size:0 !important; min-height:28px !important; min-block-size:28px !important; height:28px; padding:0 9px; border:1px solid rgba(255,255,255,.18); border-radius:999px; background:rgba(255,255,255,.16); color:rgba(255,255,255,.94); font-size:11.5px; font-weight:600; box-shadow:none; overflow:visible; }
 .mobile-fs-ep-btn.ios-button::after { content:""; position:absolute; inset:-8px -4px; }
-.mobile-fs-btn.ios-button { min-width:44px; min-height:44px; width:44px; height:44px; padding:0; }
-.mobile-fs-pill.ios-button { position:relative; min-height:36px; height:36px; }
-.mobile-fs-pill.ios-button::after { content:""; position:absolute; inset:-4px 0; }
+.mobile-fs-btn.ios-button { position:relative; width:38px; height:38px; min-width:38px !important; min-inline-size:38px !important; min-height:38px !important; min-block-size:38px !important; padding:0; }
+.mobile-fs-btn.ios-button::after { content:""; position:absolute; inset:-3px; }
+.mobile-fs-pill.ios-button { position:relative; min-height:38px !important; min-block-size:38px !important; height:38px; }
+.mobile-fs-pill.ios-button::after { content:""; position:absolute; inset:-3px 0; }
 .mobile-clean-lock.ios-button { position:absolute; z-index:30; right:calc(var(--sar,0px) + 12px); top:50%; transform:translateY(-50%); width:44px; height:44px; padding:0; display:grid; place-items:center; border:1px solid rgb(255 255 255 / .2); border-radius:50%; background:rgb(12 15 22 / .68); color:rgb(255 255 255 / .92); box-shadow:0 4px 14px rgb(0 0 0 / .28); }
 .feed-current-quality { position:relative; display:inline-flex; align-items:center; justify-content:center; min-width:44px !important; min-inline-size:44px !important; max-width:92px; min-height:36px !important; min-block-size:36px !important; height:36px; padding:0 10px; border:1px solid rgb(255 255 255 / .24); border-radius:11px; background:rgb(12 15 22 / .68); color:#fff; font-size:12.5px; font-weight:800; letter-spacing:.03em; white-space:nowrap; overflow:visible; text-shadow:0 2px 8px rgb(0 0 0 / .65); box-shadow:none; }
 button.feed-current-quality::after { content:""; position:absolute; inset:-4px; }
@@ -111,7 +112,7 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
 .playback-settings-header { display:flex; flex:none; align-items:center; justify-content:space-between; gap:16px; padding:10px 16px 10px; }
 .playback-settings-header h2 { margin:0; font-size:18px; font-weight:700; }
 .playback-settings-list { display:flex; flex-direction:column; gap:10px; flex:0 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:0 12px 14px; }
-.playback-quick-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:8px; margin:0; }
+.playback-quick-grid { display:grid; flex:none; grid-template-columns:repeat(12,minmax(0,1fr)); gap:8px; margin:0; }
 .playback-quick-tile.ios-button { grid-column:span 4; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; width:100%; min-width:0 !important; min-inline-size:0 !important; min-height:60px; min-block-size:60px !important; padding:8px 6px; border:1px solid var(--ios-edge); border-radius:14px; background:var(--p-s1); color:var(--p-on); box-shadow:none; text-align:center; }
 .playback-quick-grid[data-tile-count="1"]>.playback-quick-tile.ios-button { grid-column:span 12; }
 .playback-quick-grid[data-tile-count="2"]>.playback-quick-tile.ios-button { grid-column:span 6; }
@@ -120,6 +121,9 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
 .playback-quick-grid[data-tile-count="7"]>.playback-quick-tile.ios-button:nth-child(-n+4) { grid-column:span 3; }
 .playback-quick-grid[data-tile-count="10"]>.playback-quick-tile.ios-button:nth-child(-n+8) { grid-column:span 3; }
 .playback-quick-grid[data-tile-count="10"]>.playback-quick-tile.ios-button:nth-child(n+9) { grid-column:span 6; }
+.playback-quick-grid[data-tile-count="11"]>.playback-quick-tile.ios-button:nth-child(-n+8) { grid-column:span 3; }
+.playback-quick-grid[data-tile-count="11"]>.playback-quick-tile.ios-button:nth-child(n+9) { grid-column:span 4; }
+.playback-quick-grid[data-tile-count="12"]>.playback-quick-tile.ios-button { grid-column:span 3; }
 .playback-quick-tile-icon { display:inline-flex; align-items:center; justify-content:center; flex:none; line-height:1; }
 .playback-quick-tile-label { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; max-width:100%; overflow:hidden; white-space:normal; overflow-wrap:break-word; font-size:11.5px; font-weight:600; line-height:1.25; }
 .playback-quick-tile.ios-button.is-on { border-color:color-mix(in srgb,var(--p-accent,var(--p-primary)) 55%,var(--ios-edge)); background:var(--p-pc); color:var(--p-on-pc); }
@@ -207,6 +211,9 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .playback-quick-grid[data-tile-count="7"]>.playback-quick-tile.ios-button:nth-child(n+4) { grid-column:span 6; }
   .playback-quick-grid:is([data-tile-count="8"],[data-tile-count="10"])>.playback-quick-tile.ios-button:nth-child(-n+6) { grid-column:span 4; }
   .playback-quick-grid:is([data-tile-count="8"],[data-tile-count="10"])>.playback-quick-tile.ios-button:nth-child(n+7) { grid-column:span 6; }
+  .playback-quick-grid[data-tile-count="11"]>.playback-quick-tile.ios-button:nth-child(-n+9) { grid-column:span 4; }
+  .playback-quick-grid[data-tile-count="11"]>.playback-quick-tile.ios-button:nth-child(n+10) { grid-column:span 6; }
+  .playback-quick-grid[data-tile-count="12"]>.playback-quick-tile.ios-button { grid-column:span 4; }
   .playback-setting-fit-row { flex-wrap:wrap; }
   .playback-setting-fit-row>.playback-setting-size.ios-segmented { width:100%; margin-left:0; }
   .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill,

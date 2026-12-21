@@ -1,5 +1,11 @@
 /* Desktop Fork Extensions: video-info toggle, reused borderless standalone player, social rail, and downloads */
 
+/* Desktop uses the standalone mini-player window instead of upstream main-window shrink PiP */
+.win-root .player-pip-btn,
+.ext-popout-surface .player-pip-btn {
+  display: none !important;
+}
+
 html[data-ext-video-info="hidden"] .desktop-video-meta {
   opacity: 0 !important;
   visibility: hidden !important;
@@ -557,7 +563,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   }
 
   .ext-popout-surface .player-line-btn-label,
-  .ext-popout-surface .player-shortcuts-btn {
+  .ext-popout-surface .player-shortcuts-btn,
+  .ext-popout-surface .player-control-sep {
     display: none;
   }
 
@@ -643,9 +650,9 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 500px) {
   .ext-popout-surface .desktop-controls {
-    padding: 0 6px 8px;
+    padding: 0 5px 8px;
   }
 
   .ext-popout-surface .desktop-control-row {
@@ -657,45 +664,45 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   }
 
   .ext-popout-surface .player-control {
-    min-width: 24px;
+    min-width: 22px;
     min-height: 28px;
     height: 28px;
-    padding: 0 2.5px;
+    padding: 0 2px;
   }
 
   .ext-popout-surface .player-control svg {
-    width: 15.5px;
-    height: 15.5px;
+    width: 15px;
+    height: 15px;
   }
 
   .ext-popout-surface .player-control.primary-play svg {
-    width: 17px;
-    height: 17px;
+    width: 16.5px;
+    height: 16.5px;
   }
 
   .ext-popout-surface .player-quality-btn {
-    font-size: 10.5px;
-    padding: 0 3.5px;
-    max-width: 46px;
+    font-size: 10px;
+    padding: 0 2.5px;
+    max-width: 40px;
   }
 
   .ext-popout-surface .player-speed {
-    font-size: 10.5px;
-    padding: 0 3px;
+    font-size: 10px;
+    padding: 0 2px;
   }
 
   .ext-popout-surface .player-line-btn {
-    padding: 0 2.5px;
+    padding: 0 2px;
   }
 
   .ext-popout-surface .player-timecode {
     font-size: 0;
     gap: 0;
-    margin-left: 2px;
+    margin-left: 1px;
   }
 
   .ext-popout-surface .player-timecode > span:first-child {
-    font-size: 10.5px;
+    font-size: 10px;
   }
 
   .ext-popout-surface .desktop-social {

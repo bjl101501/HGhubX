@@ -1355,6 +1355,7 @@ pub(crate) fn build_maccms_package(
                     mp4: false,
                     subtitles: false,
                     qualities: false,
+                    danmaku: false,
                 },
                 posts: false,
                 account: false,

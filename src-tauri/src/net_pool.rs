@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const DNS_PIN_TTL: Duration = Duration::from_secs(180);
 pub(crate) const DOH_MIN_TTL: Duration = Duration::from_secs(30);
@@ -18,6 +18,11 @@ const MAX_POOLED_CLIENTS: usize = 32;
 const MAX_HOST_HEAL_ENTRIES: usize = 64;
 const HOST_HEAL_COOLDOWN: Duration = Duration::from_secs(3);
 const SYSTEM_PROXY_TTL: Duration = Duration::from_secs(60);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const SLEEP_JUMP_THRESHOLD: Duration = Duration::from_secs(10);
+const WALL_IDLE_EVICT_THRESHOLD: Duration = Duration::from_secs(30);
+const RESUME_EVICT_COOLDOWN: Duration = Duration::from_secs(2);
+const STALE_POOL_EVICT_COOLDOWN: Duration = Duration::from_secs(5);
 
 /* ───────────────────── Unified ProxySnapshot (SWR + single-flight) ───────────────────── */
 
@@ -849,6 +854,26 @@ static DNS_FLIGHTS: Lazy<Mutex<HashMap<(PoolKey, String), Weak<DnsFlight>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static LAST_HOST_HEAL: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static LAST_POOL_ACTIVITY: Lazy<Mutex<Option<(Instant, SystemTime)>>> =
+    Lazy::new(|| Mutex::new(None));
+static LAST_RESUME_EVICT: Lazy<Mutex<Option<Instant>>> = Lazy::new(|| Mutex::new(None));
+static LAST_STALE_POOL_EVICT: Lazy<Mutex<Option<Instant>>> = Lazy::new(|| Mutex::new(None));
+
+pub(crate) fn apply_transport_defaults(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let builder = builder
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(Duration::from_secs(15)))
+        .tcp_keepalive_interval(Some(Duration::from_secs(10)))
+        .tcp_keepalive_retries(Some(3))
+        .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+        .http2_keep_alive_timeout(Duration::from_secs(8))
+        .http2_keep_alive_while_idle(false)
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT);
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(Some(Duration::from_secs(10)));
+    builder
+}
 static RUSTLS_CONFIG: Lazy<Result<rustls::ClientConfig, ()>> = Lazy::new(|| {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let provider = rustls::crypto::CryptoProvider::get_default()
@@ -888,10 +913,8 @@ fn build_pooled_client(
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
-        .gzip(true)
-        .tcp_nodelay(true)
-        .pool_max_idle_per_host(8)
-        .pool_idle_timeout(Duration::from_secs(90));
+        .gzip(true);
+    let mut builder = apply_transport_defaults(builder);
     if key.strict || (key.public_dns && !key.proxy_active) {
         builder = builder.dns_resolver(Arc::clone(&resolver));
     }
@@ -918,6 +941,7 @@ pub(crate) async fn get_or_create_pool(
     key: PoolKey,
     explicit_proxy: Option<String>,
 ) -> Result<Arc<PooledClient>, String> {
+    let _ = evict_if_system_slept();
     {
         let pool = CLIENT_POOL.read().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = pool.get(&key) {
@@ -1129,12 +1153,137 @@ pub(crate) fn heal_host_dns(host: &str) -> bool {
     true
 }
 
+fn is_stale_connection_error(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("net_timeout")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("connection closed")
+        || lower.contains("closed before message completed")
+        || lower.contains("http2 error")
+        || lower.contains("channel closed")
+        || lower.contains("error sending request")
+        || lower.contains("error reading a body")
+        || lower.contains("connection aborted")
+}
+
+fn evict_pooled_clients_only() -> usize {
+    let removed = CLIENT_POOL
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain_all();
+    let evicted = removed.len();
+    for pooled in removed {
+        pooled
+            .resolver
+            .pins
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+    POOL_BUILDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    evicted
+}
+
+/// Drop pooled TCP/HTTP2 clients if wall-clock time jumped past monotonic time (OS sleep/Doze)
+/// or stayed completely idle beyond `WALL_IDLE_EVICT_THRESHOLD`, keeping media/header caches intact.
+pub(crate) fn evict_if_system_slept() -> bool {
+    let now_mono = Instant::now();
+    let now_wall = SystemTime::now();
+    let should_evict = {
+        let mut last = LAST_POOL_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        let check = last.map(|(prev_mono, prev_wall)| {
+            let mono_elapsed = now_mono.saturating_duration_since(prev_mono);
+            let wall_elapsed = now_wall.duration_since(prev_wall).unwrap_or(Duration::ZERO);
+            let hit = wall_elapsed >= WALL_IDLE_EVICT_THRESHOLD
+                || wall_elapsed > mono_elapsed.saturating_add(SLEEP_JUMP_THRESHOLD);
+            (hit, wall_elapsed, mono_elapsed)
+        });
+        *last = Some((now_mono, now_wall));
+        check
+    };
+    let Some((true, wall_elapsed, mono_elapsed)) = should_evict else {
+        return false;
+    };
+    let evicted = evict_pooled_clients_only();
+    crate::net::clear_doh_client();
+    if evicted > 0 && crate::playback_log::enabled() {
+        crate::playback_log::record(
+            "network.pool_evict",
+            serde_json::json!({
+                "reason": "sleep_or_idle",
+                "evicted": evicted,
+                "wall_ms": wall_elapsed.as_millis() as u64,
+                "mono_ms": mono_elapsed.as_millis() as u64,
+            }),
+        );
+    }
+    evicted > 0
+}
+
+/// Throttled eviction of idle/zombie HTTP/2 and TCP pools on foreground return without
+/// bumping `MEDIA_CONFIG_GENERATION` or dropping playlist/segment/header caches.
+pub(crate) fn evict_pools_on_resume() -> bool {
+    let now = Instant::now();
+    let now_wall = SystemTime::now();
+    {
+        let mut last = LAST_RESUME_EVICT.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|prev| now.saturating_duration_since(prev) < RESUME_EVICT_COOLDOWN) {
+            return false;
+        }
+        *last = Some(now);
+    }
+    *LAST_POOL_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, now_wall));
+    let evicted = evict_pooled_clients_only();
+    crate::net::clear_doh_client();
+    if evicted > 0 && crate::playback_log::enabled() {
+        crate::playback_log::record(
+            "network.pool_evict",
+            serde_json::json!({
+                "reason": "foreground_resume",
+                "evicted": evicted,
+            }),
+        );
+    }
+    evicted > 0
+}
+
 pub(crate) fn heal_host_for_error(reason: &str, host: &str) {
-    if is_connectish_error(reason) {
+    let stale = is_stale_connection_error(reason);
+    if is_connectish_error(reason) || stale {
         if !host.is_empty() {
             heal_host_dns(host);
         } else if let Some(extracted) = extract_error_host(reason) {
             heal_host_dns(&extracted);
+        }
+    }
+    if stale {
+        let now = Instant::now();
+        let should_evict = {
+            let mut last = LAST_STALE_POOL_EVICT.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|prev| now.saturating_duration_since(prev) < STALE_POOL_EVICT_COOLDOWN) {
+                false
+            } else {
+                *last = Some(now);
+                true
+            }
+        };
+        if should_evict {
+            let evicted = evict_pooled_clients_only();
+            crate::net::clear_doh_client();
+            if evicted > 0 && crate::playback_log::enabled() {
+                crate::playback_log::record(
+                    "network.pool_evict",
+                    serde_json::json!({
+                        "reason": "stale_socket_error",
+                        "evicted": evicted,
+                    }),
+                );
+            }
         }
     }
 }
@@ -1174,21 +1323,10 @@ pub(crate) fn clear_proxy_pools() {
 }
 
 pub(crate) fn clear_all_pools() {
-    let removed = CLIENT_POOL
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .drain_all();
-    for pooled in removed {
-        pooled
-            .resolver
-            .pins
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
-    POOL_BUILDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let _ = evict_pooled_clients_only();
     LAST_HOST_HEAL.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *LAST_RESUME_EVICT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LAST_STALE_POOL_EVICT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[cfg(test)]

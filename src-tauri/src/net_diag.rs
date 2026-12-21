@@ -481,7 +481,12 @@ async fn probe_proxy_origin(
         return Ok(if (200..400).contains(&status) {
             json!({"ok": true, "status": status, "via": route.label()})
         } else {
-            json!({"ok": false, "status": status, "via": route.label(), "error": "error.proxyTestTargetStatus"})
+            let error = if status == 407 {
+                "error.proxyTestAuthRequired"
+            } else {
+                "error.proxyTestTargetStatus"
+            };
+            json!({"ok": false, "status": status, "via": route.label(), "error": error})
         });
     }
     Err(crate::i18n_err::key("error.netDiagRedirectLimit"))
@@ -493,6 +498,13 @@ fn proxy_probe_error(error: reqwest::Error) -> String {
     let chain = crate::net::err_text(&error);
     if chain.contains("InvalidContentType") || chain.contains("corrupt message") {
         return crate::i18n_err::key("error.proxyTestPlaintextOnTls");
+    }
+    if chain.contains("proxy authorization required")
+        || chain.contains("credentials not accepted")
+        || chain.contains("user/pass authentication")
+        || chain.contains("authentication incorrectly")
+    {
+        return "error.proxyTestAuthRequired".into();
     }
     if error.is_timeout() {
         "error.proxyTestTimeout"

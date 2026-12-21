@@ -21,7 +21,9 @@ static BOOL gPlaying = NO;
 static BOOL gBackgroundPlay = NO;
 static BOOL gMuted = NO;
 static BOOL gBuffering = NO;
+static BOOL gPipActive = NO;
 static BOOL gInBackground = NO;
+static CFAbsoluteTime gDidEnterBgAt = 0;
 static BOOL gResignedInForeground = NO;
 static BOOL gInterruptedWhilePlaying = NO;
 static BOOL gHostMaySelfInterrupt = NO;
@@ -276,7 +278,7 @@ static void hg_schedule_pause_deactivation(uint64_t gen, int64_t delayMs) {
         ^{
             BOOL shouldApply = NO;
             @synchronized(gMediaLock) {
-                if (gPauseDeactivateGen != gen || !gSessionActive || !gInBackground || gPlaying || gInterruptedWhilePlaying) {
+                if (gPauseDeactivateGen != gen || !gSessionActive || !gInBackground || gPlaying || gPipActive || gInterruptedWhilePlaying) {
                     return;
                 }
                 CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -485,11 +487,13 @@ static void hg_handle_media_services_reset(void) {
 }
 
 static void hg_handle_did_enter_background(void) {
+    BOOL shouldKeepForPip = NO;
     BOOL shouldKeepBgAudio = NO;
     BOOL wasInterrupted = NO;
     uint64_t gen = 0;
     @synchronized(gMediaLock) {
         gInBackground = YES;
+        gDidEnterBgAt = CFAbsoluteTimeGetCurrent();
         gResignedInForeground = NO;
         gHostMaySelfInterrupt = NO;
         gAwaitingAudioStart = NO;
@@ -501,23 +505,33 @@ static void hg_handle_did_enter_background(void) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         BOOL recentlyPlaying =
             gPlaying || (gLastPlayingAt > 0 && (now - gLastPlayingAt) <= kRecentPlayingWindowSec);
+        shouldKeepForPip = gSessionActive && gPipActive && !gInterruptedWhilePlaying;
         shouldKeepBgAudio =
             gSessionActive && gBackgroundPlay && !gMuted && !gInterruptedWhilePlaying && recentlyPlaying;
-        if (shouldKeepBgAudio) {
-            gBgTransitionGen += 1;
-            gen = gBgTransitionGen;
+        if (shouldKeepForPip || shouldKeepBgAudio) {
             gDesiredAudioMode = HGAudioModeExclusivePlayback;
             gAudioNeedsReassert = YES;
+            if (shouldKeepBgAudio && !shouldKeepForPip) {
+                gBgTransitionGen += 1;
+                gen = gBgTransitionGen;
+            }
         } else {
             gDesiredAudioMode = HGAudioModeInactive;
             gAudioNeedsReassert = NO;
         }
     }
-    if (!shouldKeepBgAudio) {
+    if (!shouldKeepForPip && !shouldKeepBgAudio) {
         hg_end_background_task();
         if (!wasInterrupted) {
             hg_schedule_background_deactivation();
         }
+        return;
+    }
+    if (shouldKeepForPip) {
+        // System PiP owns playback rendering and transport controls; reassert the active
+        // Playback session without emitting bg_resume (so a user pause inside PiP sticks).
+        hg_end_background_task();
+        hg_schedule_audio_session_sync();
         return;
     }
 
@@ -592,12 +606,15 @@ static void hg_handle_did_enter_background(void) {
 
 static void hg_handle_will_enter_foreground(void) {
     BOOL shouldEnsureActive = NO;
+    BOOL shouldEvictPools = NO;
     @synchronized(gMediaLock) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        shouldEvictPools = gInBackground && gDidEnterBgAt > 0 && (now - gDidEnterBgAt) >= 5.0;
+        gDidEnterBgAt = 0;
         gInBackground = NO;
         gBgTransitionGen += 1;
         gPauseDeactivateGen += 1;
         if (gSessionActive && gPlaying && !gMuted) {
-            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
             gDesiredAudioMode = HGAudioModeExclusivePlayback;
             gAudioNeedsReassert = YES;
             gAudioModeEpoch += 1;
@@ -611,6 +628,9 @@ static void hg_handle_will_enter_foreground(void) {
         }
     }
     hg_end_background_task();
+    if (shouldEvictPools) {
+        hg_emit_action("foreground_resume");
+    }
     if (shouldEnsureActive) {
         hg_schedule_audio_session_sync();
     }
@@ -722,31 +742,35 @@ void hghubx_ios_media_install_callback(HGMediaActionCallback cb) {
     });
 }
 
-void hghubx_ios_media_sync(int playing, int background_play, int muted, int buffering) {
+void hghubx_ios_media_sync(int playing, int background_play, int muted, int buffering, int pip_active) {
     hg_ensure_initialized();
     BOOL isPlaying = (playing != 0);
     BOOL isBg = (background_play != 0);
     BOOL isMuted = (muted != 0);
     BOOL isBuffering = (buffering != 0);
+    BOOL isPip = (pip_active != 0);
     BOOL shouldSync = NO;
+    BOOL shouldDeactivateInBg = NO;
     BOOL shouldEndBgTask = NO;
     uint64_t pauseDeactivateGen = 0;
     int64_t pauseDeactivateDelayMs = 0;
 
     @synchronized(gMediaLock) {
         BOOL wasMuted = gMuted;
+        BOOL prevPip = gPipActive;
         HGAudioMode prevDesired = gDesiredAudioMode;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         gBackgroundPlay = isBg;
         gPlaying = isPlaying;
         gMuted = isMuted;
+        gPipActive = isPip;
         gBuffering = (isPlaying && !isMuted && isBuffering);
         if (isPlaying) {
-            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
             gPauseDeactivateGen += 1;
             gSessionActive = YES;
             gInterruptedWhilePlaying = NO;
             gLastPlayingAt = now;
-            if (isMuted) {
+            if (isMuted && !isPip) {
                 // Muted playback never calls setActive:YES on Ambient; if Host previously
                 // claimed exclusive playback, deactivate and passively park at Ambient.
                 gDesiredAudioMode = HGAudioModeInactive;
@@ -761,7 +785,7 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted, int buff
                 if (!gInBackground) {
                     if (activating) {
                         gSuppressSelfInterruptionUntil = now + kUnmuteSelfInterruptionGraceSec;
-                        if (isBuffering) {
+                        if (isBuffering && !isMuted) {
                             gHostMaySelfInterrupt = YES;
                             gAwaitingAudioStart = YES;
                             gAwaitingAudioStartUntil = now + kAudioStartHandoffMaxSec;
@@ -771,7 +795,7 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted, int buff
                             gAwaitingAudioStartUntil = 0;
                         }
                     } else if (gHostMaySelfInterrupt) {
-                        if (isBuffering) {
+                        if (isBuffering && !isMuted) {
                             gAwaitingAudioStart = YES;
                             gAwaitingAudioStartUntil = now + kAudioStartHandoffMaxSec;
                         } else {
@@ -791,6 +815,24 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted, int buff
             gAudioModeEpoch += 1;
             shouldSync = YES;
             shouldEndBgTask = (gBgTaskId != UIBackgroundTaskInvalid);
+        } else if (isPip) {
+            // Keep AVAudioSession exclusive and active while Picture-in-Picture is open
+            // (even when temporarily paused or muted) so iOS does not force-close the PiP window.
+            gPauseDeactivateGen += 1;
+            gSessionActive = YES;
+            gDesiredAudioMode = HGAudioModeExclusivePlayback;
+            gAudioModeEpoch += 1;
+            shouldSync = YES;
+        } else if (prevPip && !isPip && gInBackground && !(isBg && isPlaying && !isMuted)) {
+            gPauseDeactivateGen += 1;
+            gDesiredAudioMode = HGAudioModeInactive;
+            gAudioNeedsReassert = NO;
+            gAudioModeEpoch += 1;
+            gHostMaySelfInterrupt = NO;
+            gAwaitingAudioStart = NO;
+            gAwaitingAudioStartUntil = 0;
+            gSuppressSelfInterruptionUntil = 0;
+            shouldDeactivateInBg = YES;
         } else if (gSessionActive && isMuted && prevDesired == HGAudioModeExclusivePlayback) {
             gPauseDeactivateGen += 1;
             gDesiredAudioMode = HGAudioModeInactive;
@@ -815,6 +857,12 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted, int buff
                 pauseDeactivateDelayMs = kBgPauseDeactivateGraceMs;
             }
         }
+        if (isPip && !prevPip && !gInBackground) {
+            CFAbsoluteTime tailGrace = now + kUnmuteSelfInterruptionGraceSec;
+            if (tailGrace > gSuppressSelfInterruptionUntil) {
+                gSuppressSelfInterruptionUntil = tailGrace;
+            }
+        }
     }
 
     if (shouldEndBgTask) {
@@ -823,7 +871,15 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted, int buff
     if (pauseDeactivateDelayMs > 0) {
         hg_schedule_pause_deactivation(pauseDeactivateGen, pauseDeactivateDelayMs);
     }
-    if (shouldSync) {
+    if (shouldDeactivateInBg) {
+        if ([NSThread isMainThread]) {
+            hg_schedule_background_deactivation();
+        } else if (gAudioQueue != nil) {
+            dispatch_sync(gAudioQueue, ^{
+                hg_apply_desired_audio_session();
+            });
+        }
+    } else if (shouldSync) {
         if ([NSThread isMainThread]) {
             hg_schedule_audio_session_sync();
         } else if (gAudioQueue != nil) {
@@ -842,6 +898,7 @@ void hghubx_ios_media_clear(void) {
         gBackgroundPlay = NO;
         gMuted = NO;
         gBuffering = NO;
+        gPipActive = NO;
         gInterruptedWhilePlaying = NO;
         gHostMaySelfInterrupt = NO;
         gAwaitingAudioStart = NO;

@@ -36,8 +36,8 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 ## 核心特点
 
 - **全端形态**：覆盖 Windows/macOS/Linux、Android/iOS（含 iPhone Duo 折叠屏自适应）/HarmonyOS，以及独立的 Android TV 遥控器大屏版。
-- **纯壳多源**：不内置任何在线源，支持 HGhubX v1 插件（QuickJS 沙箱 + Ed25519 验签）与 MacCMS/TVBox 订阅，支持局域网推源与跨端扫码同步。
-- **播放与多语言**：支持「画面增强」「微光效果」「平衡音量」、跳过片头片尾、自动续播与「OLED 防烧屏」；内置简中/繁中/英文，支持按需下载官方语言包。
+- **纯壳多源**：不内置任何在线源，支持 HGhubX v1 插件（QuickJS 沙箱 + Ed25519 验签）与 MacCMS/TVBox 订阅，支持跨源收藏合并与自动切源播放、快速切源与归档、多源聚合搜索，以及局域网推源与跨端扫码同步。
+- **播放、弹幕与多语言**：支持全端小窗播放 / 画中画、弹幕叠加层（自定义弹幕服务器与源原生弹幕）、「画面增强」「微光效果」「平衡音量」、跳过片头片尾、自动续播与「OLED 防烧屏」；内置简中/繁中/英文，支持按需下载官方语言包。
 - **安全与可验证交付**：默认开启「严格安全模式」（DNS 固定、防内网穿透、逐跳重定向校验），支持代理与脱敏网络诊断；正式发布附带 `SHA256SUMS.txt` 与 SLSA 构建证明。
 
 ---
@@ -49,14 +49,14 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 | 平台 | 发布渠道 | 安装包与说明 |
 | --- | --- | --- |
 | **Windows** | 标准版（`v*`） | `x64-setup.exe`（安装版）、`x64_portable.zip`（便携版） |
-| **macOS** | 标准版（`v*`） | `universal.dmg`（Apple Silicon/Intel 通用） |
+| **macOS** | 标准版（`v*`） | `arm64.dmg`（Apple Silicon M 系列）、`x86_64.dmg`（Intel，不含画面增强） |
 | **Linux** | 标准版（`v*`） | `amd64.deb`、`x86_64.rpm`（WebKitGTK 不含画面增强、微光与平衡音量） |
 | **Android（手机/平板）** | 标准版（`v*`） | `arm64.apk`、`arm.apk`、`x86_64.apk`（`com.hghubx.app`） |
 | **Android TV（电视/盒子）** | TV 独立版（`tv-v*`） | `HGhubX-TV_*_arm64.apk`、`arm.apk`、`x86_64.apk`（`com.hghubx.tv`，**请勿安装手机版**） |
-| **iOS** | 标准版（`v*`） | `ios.ipa`（未签名，需自签；含 iPhone Duo 适配，不含平衡音量） |
+| **iOS** | 标准版（`v*`） | `ios.ipa`（未签名，需自签或通过仓库 [`altstore.json`](altstore.json) 经 AltStore/SideStore 侧载订阅；含 iPhone Duo 适配，不含画面增强与平衡音量） |
 | **HarmonyOS** | 标准版（`v*`） | `ohos_arm64_unsigned.hap`（未签名，需自签） |
 
-同签名、同应用标识覆盖安装会保留本地视频源、收藏、观看记录、偏好与语言包。问题反馈请提交 [GitHub Issues](https://github.com/zxsos/HGhubX/issues)，安全漏洞见 [`SECURITY.md`](SECURITY.md)。
+同签名、同应用标识覆盖安装会保留本地视频源、收藏、观看记录、偏好与语言包。问题反馈请提交 [GitHub Issues](https://github.com/zxsos/HGhubX/issues) 或关注 [官方 Telegram 频道](https://t.me/HGhubxxx)，安全漏洞见 [`SECURITY.md`](SECURITY.md)。
 
 ---
 
@@ -101,12 +101,12 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 | 目录 | 内容 |
 | --- | --- |
 | `src/app/` | 应用装配、页面栈、窗口壳与启动门 |
-| `src/features/` | 首页与 Feed、播放、账号、分类、发现、图文、搜索、设置 |
+| `src/features/` | 首页与 Feed、播放、弹幕、账号、分类、发现、图文、搜索、设置 |
 | `src/tv/` | 独立 Android TV 版界面、遥控器焦点与本地搜索片库 |
 | `src/shared/` | IPC、共享状态、存储、自动选线、诊断与跨功能 UI |
 | `src/styles/`、`src/index.css` | 统一样式入口与样式文件 |
 | `i18n/` | 多语言基准词条、官方语言包与零 Rust 翻译工具链 |
-| `src-tauri/src/` | Rust 的 API、网络、媒体、线路、视频源沙箱与平台实现 |
+| `src-tauri/src/` | Rust 的 API、网络、媒体、弹幕、线路、视频源沙箱与平台实现 |
 | `sdk/`、`examples/sources/` | 视频源插件 v1 类型声明与离线示例源 |
 
 </details>
