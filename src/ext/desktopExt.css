@@ -177,20 +177,20 @@
 .win-root[data-portrait-dock="true"] .player-volume-slider,
 .ext-popout-surface .player-volume-slider {
   position: absolute;
-  bottom: calc(100% + 18px);
+  bottom: calc(100% + 14px);
   left: 50%;
   right: auto;
-  width: 32px;
-  height: 102px;
+  width: 30px;
+  height: 98px;
   padding: 0;
   overflow: visible;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
-  background: rgb(22 25 32 / 0.96);
-  border: 1px solid rgb(255 255 255 / 0.14);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.54);
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -208,15 +208,18 @@
   left: -8px;
   right: -8px;
   top: 100%;
-  height: 24px;
+  height: 22px;
 }
 
 /* Override upstream :focus-within inline/horizontal expansion so clicking Mute never shifts controls or freezes open */
 .win-root .player-volume:focus-within .player-volume-slider,
 .win-root[data-portrait-dock="true"] .player-volume:focus-within .player-volume-slider,
 .ext-popout-surface .player-volume:focus-within .player-volume-slider {
-  width: 32px;
+  width: 30px;
   padding: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -229,10 +232,11 @@
 .ext-popout-surface .player-volume:hover .player-volume-slider,
 .ext-popout-surface[data-ext-vol-open="true"] .player-volume .player-volume-slider,
 .ext-popout-surface .player-volume:has(:focus-visible) .player-volume-slider {
-  width: 32px;
+  width: 30px;
   padding: 0;
-  border-color: rgb(255 255 255 / 0.16);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.54);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -243,50 +247,52 @@
 .win-root .player-volume-slider input,
 .win-root[data-portrait-dock="true"] .player-volume-slider input,
 .ext-popout-surface .player-volume-slider input {
-  width: 78px;
+  width: 82px;
   height: 26px;
   min-height: 26px;
   margin: 0;
   flex-shrink: 0;
   transform: rotate(-90deg);
   transform-origin: center center;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.78));
 }
 
 .win-root .player-volume-slider input::-webkit-slider-runnable-track,
 .ext-popout-surface .player-volume-slider input::-webkit-slider-runnable-track {
-  height: 3px;
+  height: 3.5px;
   border-radius: 99px;
-  background: linear-gradient(to right, #8fd0ff var(--fill, 70%), rgba(255, 255, 255, 0.22) var(--fill, 70%));
+  background: linear-gradient(to right, #fff var(--fill, 70%), rgba(255, 255, 255, 0.32) var(--fill, 70%));
 }
 
 .win-root .player-volume-slider input::-webkit-slider-thumb,
 .ext-popout-surface .player-volume-slider input::-webkit-slider-thumb {
   width: 11px;
   height: 11px;
-  margin-top: -4px;
+  margin-top: -3.75px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 0 0 2px rgba(143, 208, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.45);
-  transition: box-shadow 0.14s ease;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  transition: transform 0.12s ease, box-shadow 0.14s ease;
 }
 
 .win-root .player-volume-slider input:hover::-webkit-slider-thumb,
 .ext-popout-surface .player-volume-slider input:hover::-webkit-slider-thumb {
-  box-shadow: 0 0 0 3.5px rgba(143, 208, 255, 0.36), 0 1px 5px rgba(0, 0, 0, 0.5);
+  transform: scale(1.14);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.24), 0 1px 5px rgba(0, 0, 0, 0.7);
 }
 
 .win-root .player-volume-slider input::-moz-range-track,
 .ext-popout-surface .player-volume-slider input::-moz-range-track {
-  height: 3px;
+  height: 3.5px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.32);
 }
 
 .win-root .player-volume-slider input::-moz-range-progress,
 .ext-popout-surface .player-volume-slider input::-moz-range-progress {
-  height: 3px;
+  height: 3.5px;
   border-radius: 99px;
-  background: #8fd0ff;
+  background: #fff;
 }
 
 .win-root .player-volume-slider input::-moz-range-thumb,
@@ -296,7 +302,7 @@
   border: 0;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 0 0 2px rgba(143, 208, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
 html[data-ext-video-info="hidden"] .desktop-video-meta {
