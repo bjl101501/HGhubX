@@ -26,9 +26,8 @@ import type { DetailUpscaler } from "./detailUpscaler";
 import { isAnyPipActive, subscribeAnyPip } from "./pip";
 import { superResolutionRequested, superResolutionVariant, type SuperResolutionVariant } from "./superResolutionRequest";
 import type { SuperResolutionTestDeblock, SuperResolutionTestDetailGain, SuperResolutionTestFaceMask, SuperResolutionTestGrain, SuperResolutionTestPortraitContrast, SuperResolutionTestScale } from "../../shared/model/store";
+import type { VideoFit as Fit } from "./videoFit";
 import "../../styles/super-resolution.css";
-
-type Fit = "contain" | "cover";
 
 type Props = {
   videoRef: RefObject<HTMLVideoElement | null>;

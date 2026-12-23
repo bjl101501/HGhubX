@@ -135,7 +135,9 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
 .playback-setting-row>.ios-switch { width:52px; min-width:52px; min-inline-size:52px !important; }
 .playback-setting-title { line-height:1.35; font-weight:600; }
 .playback-setting-desc { margin-top:1px; line-height:1.35; }
-.playback-setting-size.ios-segmented { flex:none; width:auto; min-width:108px; padding:4px; --segment-gap:2px; background:var(--p-s2); overflow:visible; }
+.playback-setting-fit-row { flex-wrap:wrap; }
+.playback-setting-fit-row>.playback-setting-title { flex:1 0 auto; }
+.playback-setting-size.ios-segmented { flex:1 0 auto; width:auto; min-width:156px; padding:4px; --segment-gap:2px; background:var(--p-s2); overflow:visible; }
 .playback-setting-size.ios-segmented>.ios-segmented-indicator { top:4px; bottom:4px; left:4px; width:calc((100% - 8px - (var(--segment-count, 2) - 1)*var(--segment-gap))/var(--segment-count, 2)); }
 .playback-setting-size.ios-segmented>.ios-segmented-items>.ios-button { position:relative; min-width:48px !important; min-inline-size:48px !important; min-height:28px !important; min-block-size:28px !important; padding:0 10px; font-size:12.5px; line-height:1.2; white-space:nowrap; }
 .playback-setting-size.ios-segmented>.ios-segmented-items>.ios-button::after { content:""; position:absolute; inset:-8px -2px; }
@@ -214,7 +216,6 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .playback-quick-grid[data-tile-count="11"]>.playback-quick-tile.ios-button:nth-child(-n+9) { grid-column:span 4; }
   .playback-quick-grid[data-tile-count="11"]>.playback-quick-tile.ios-button:nth-child(n+10) { grid-column:span 6; }
   .playback-quick-grid[data-tile-count="12"]>.playback-quick-tile.ios-button { grid-column:span 4; }
-  .playback-setting-fit-row { flex-wrap:wrap; }
   .playback-setting-fit-row>.playback-setting-size.ios-segmented { width:100%; margin-left:0; }
   .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill,
   .playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill { min-width:26px !important; min-inline-size:26px !important; padding:0 3px; font-size:11.5px; }

@@ -399,6 +399,16 @@ def tg_post_json(token: str, method: str, payload: dict[str, Any]) -> dict[str, 
     raise RuntimeError(f"Telegram {method} failed after retries")
 
 
+def verify_destination(token: str, chat_id: str) -> None:
+    """Use only read-only Bot API methods; the doorkeeper owns getUpdates."""
+    me = tg_post_json(token, "getMe", {})["result"]
+    if not me.get("is_bot") or me.get("username", "").lower() != "hghubxbot":
+        raise RuntimeError("Telegram sender is not the HGhubX doorkeeper")
+    chat = tg_post_json(token, "getChat", {"chat_id": chat_id})["result"]
+    if chat.get("type") != "supergroup" or str(chat.get("id")) != chat_id or chat.get("title") != "HGhubX 交流群":
+        raise RuntimeError("Expected the HGhubX discussion group, not a channel")
+
+
 def tg_upload_batch(token: str, chat_id: str, batch: dict[str, Any]) -> dict[str, Any]:
     files: list[str] = batch["files"]
     caption: str = batch["caption"]
@@ -535,6 +545,9 @@ def main() -> int:
         print("Error: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set", file=sys.stderr)
         return 1
 
+    if not any(b["group"] in {"mobile", "desktop", "tv"} for b in batches):
+        raise RuntimeError("No installable release assets; refusing a text-only announcement")
+    verify_destination(token, chat_id)
     for s in skipped:
         print(f"skipped: {s}", flush=True)
 

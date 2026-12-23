@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { isMobile } from "../../shared/api/api";
 import type { EnhanceStrength } from "../../shared/model/store";
 import { isAnyPipActive, subscribeAnyPip } from "./pip";
+import type { VideoFit } from "./videoFit";
 import "../../styles/super-resolution.css";
 
 type GL = WebGLRenderingContext | WebGL2RenderingContext;
@@ -197,7 +198,7 @@ function createRenderer(canvas: HTMLCanvasElement) {
 
 type Props = {
   videoRef: RefObject<HTMLVideoElement | null>;
-  fit: "contain" | "cover";
+  fit: VideoFit;
   strength: EnhanceStrength;
   active?: boolean;
   session: PictureEnhancementSession;
@@ -282,7 +283,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, acti
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       let displayPhysicalScale = 1.5;
       if (displayWidth > 0 && displayHeight > 0) {
-        const ratio = options.current.fit === "cover"
+        const ratio = options.current.fit !== "contain"
           ? Math.max(displayWidth / w, displayHeight / h)
           : Math.min(displayWidth / w, displayHeight / h);
         displayPhysicalScale = ratio * dpr;

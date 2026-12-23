@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
+import { cardIdentityKey } from "../../shared/api/cardKind";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useAccountScope, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -68,11 +69,12 @@ export function useSearchResults() {
       if (sequence.current !== seq) return;
       const old = current.current;
       const base = next.page > 1 && old?.keyword === next.keyword && old.kind === next.kind ? old.items : [];
-      const seen = new Set(base.map(item => item.id));
+      const seen = new Set(base.map(item => cardIdentityKey(item as VideoCard)));
       const incoming = response?.items || [];
       const uniqueIncoming = incoming.filter(item => {
-        if (seen.has(item.id)) return false;
-        seen.add(item.id);
+        const identity = cardIdentityKey(item as VideoCard);
+        if (seen.has(identity)) return false;
+        seen.add(identity);
         return true;
       });
       const items = [...base, ...uniqueIncoming];

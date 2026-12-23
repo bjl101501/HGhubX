@@ -2,8 +2,10 @@ import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
+import { cardIdentityKey } from "../../shared/api/cardKind";
 import { isSiteAccessError, isSiteVerificationRequired } from "../../shared/api/errorFormat";
 import type { Post, SourceCategory, VideoCard } from "../../shared/api/types";
+import { buildCardOpenPage } from "../../shared/model/cardOpen";
 import { useAccountScope, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
@@ -133,17 +135,12 @@ const ChannelVideoRowShelf = memo(function ChannelVideoRowShelf({ label, active,
   latestRef.current = { visible, title, push };
   const handleOpenVideo = useCallback((v: VideoCard) => {
     const { visible: list, title: feedTitle, push: navPush } = latestRef.current;
-    navPush({
-      kind: "feed",
-      videoIds: list.map((x) => x.id),
-      index: list.findIndex((x) => x.id === v.id),
-      title: feedTitle,
-    });
+    navPush(buildCardOpenPage(v, list, feedTitle));
   }, []);
   return (
     <ShelfRow label={label} active={active} itemCount={visible.length}>
       {visible.map((v, idx) => (
-        <RowCard key={v.id} v={v} fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined} onOpenVideo={handleOpenVideo} />
+        <RowCard key={cardIdentityKey(v)} v={v} fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined} onOpenVideo={handleOpenVideo} />
       ))}
     </ShelfRow>
   );
@@ -696,8 +693,11 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
         for (const result of results) all.push(...(result?.items || []));
       }
       if (seq !== requestSeq.current) return;
-      const seen = new Set<number>();
-      const unique = all.filter((item) => !seen.has(item.id) && !!seen.add(item.id));
+      const seen = new Set<string>();
+      const unique = all.filter((item) => {
+        const key = cardIdentityKey(item);
+        return !seen.has(key) && !!seen.add(key);
+      });
       setPageItems([unique]);
       setPage(requestedPages);
       setPages(totalPages);
@@ -707,8 +707,11 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     } catch (e) {
       if (seq !== requestSeq.current) return;
       if (all.length) {
-        const seen = new Set<number>();
-        setPageItems([all.filter((item) => !seen.has(item.id) && !!seen.add(item.id))]);
+        const seen = new Set<string>();
+        setPageItems([all.filter((item) => {
+          const key = cardIdentityKey(item);
+          return !seen.has(key) && !!seen.add(key);
+        })]);
         setPage(requestedPages);
         setPages(totalPages);
         setDisplayedFilter(filterKey(sortOverride, orderOverride, metric));
@@ -762,8 +765,8 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       if (seq !== requestSeq.current) return;
       const incoming = res?.items || [];
       const base = reset ? [] : pageItemsRef.current;
-      const seen = new Set(base.flat().map((x) => x.id));
-      const nextPageItems = [...base, incoming.filter((x) => !seen.has(x.id))];
+      const seen = new Set(base.flat().map((x) => cardIdentityKey(x)));
+      const nextPageItems = [...base, incoming.filter((x) => !seen.has(cardIdentityKey(x)))];
       const nextPages = res?.pagination?.pages || next;
       pageItemsRef.current = nextPageItems;
       setPageItems(nextPageItems);
@@ -1081,7 +1084,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
         )}
         {visibleItems.length ? (
           <div inert={replacing || undefined} className={replacing ? "opacity-60" : undefined}>
-            <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, orderSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
+            <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, orderSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push(buildCardOpenPage(v, visible, name)); }} />
           </div>
         ) : err ? (
           <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true, serverSort, orderSort, true) : loadMetricPages(metricSort))}>

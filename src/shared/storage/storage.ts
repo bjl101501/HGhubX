@@ -2,6 +2,7 @@ export const UPDATE_DISMISSED_KEY = "hghubx_update_dismissed_v1";
 
 export const STORAGE_KEYS = {
   app: "hghubx_app_v1",
+  seasonLinks: "hghubx_season_links_v1",
   swipeEp: "hghubx_swipe_ep_v2",
   theme: "hghubx_theme",
   autoLine: "hghubx_auto_line",

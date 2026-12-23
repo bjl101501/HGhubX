@@ -7,6 +7,7 @@ use objc2_web_kit::WKWebViewConfiguration;
 use tauri::Manager;
 
 extern "C" {
+    fn hghubx_set_status_bar_theme(controller: *mut c_void, dark: std::ffi::c_int);
     fn hghubx_observe_duo_fold(webview: *mut c_void, refresh: std::ffi::c_int);
     fn hghubx_install_ios_file_open_hook(callback: extern "C" fn());
     fn hghubx_drain_ios_file_open_urls(
@@ -164,6 +165,13 @@ fn set_text_interaction(inner: *mut c_void, enabled: bool) {
         }
         let _: () = msg_send![view, setAllowsLinkPreview: false];
     }
+}
+
+/// Only change status bar ink, not WKWebView's system color scheme.
+pub(crate) fn set_status_bar_theme(webview: &tauri::Webview, dark: bool) {
+    let _ = webview.with_webview(move |platform| unsafe {
+        hghubx_set_status_bar_theme(platform.view_controller(), i32::from(dark));
+    });
 }
 
 /// 同步 iOS 全屏播放时的原生系统栏可见性与底部边缘手势延缓。

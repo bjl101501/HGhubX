@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, type ButtonHTMLAttributes } from "react";
 import { fmt } from "../api/api";
+import { cardIdentityKey, isPostCard } from "../api/cardKind";
 import type { VideoCard } from "../api/types";
 import { ICheck, IHeartF, IPlayF, IStarF } from "./icons";
 import { Img } from "./ui";
@@ -171,6 +172,11 @@ export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVide
     if (onOpenVideo) onOpenVideo(v);
     else onOpen?.();
   }, [onOpenVideo, onOpen, v]);
+  if (isPostCard(v)) {
+    return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} coverRole="post" onOpen={handleOpen} priority={priority}
+      badge={tr("common.posts")}
+      subtitle={v.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(v.hot))} />;
+  }
   return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={handleOpen} priority={priority} score={v.score}
     cornerBadges={videoCornerBadges(v, locale)}
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
@@ -179,7 +185,7 @@ export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVide
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
 });
 
-const getVideoCardKey = (v: VideoCard) => v.id;
+const getVideoCardKey = (v: VideoCard) => cardIdentityKey(v);
 
 const MasonryGrid = memo(function MasonryGrid({ visible, onOpen, wide, scopeKey }: {
   visible: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide: boolean; scopeKey?: string | number;
@@ -226,6 +232,12 @@ export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority 
     if (onOpenVideo) onOpenVideo(v);
     else onOpen?.();
   }, [onOpenVideo, onOpen, v]);
+  if (isPostCard(v)) {
+    return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} coverRole="post" priority={priority} fetchPriority={fetchPriority} onOpen={handleOpen}
+      badge={tr("common.posts")}
+      subtitle={v.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(v.hot))} />
+    </div>;
+  }
   const views = fmt(v.hot);
   return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={handleOpen}
     cornerBadges={videoCornerBadges(v, locale)}

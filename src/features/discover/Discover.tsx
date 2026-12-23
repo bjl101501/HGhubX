@@ -2,7 +2,9 @@ import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile } from "../../shared/api/api";
+import { cardIdentityKey } from "../../shared/api/cardKind";
 import type { Post, TagGroup, TopicCard, TopicDetail, VideoCard } from "../../shared/api/types";
+import { buildCardOpenPage } from "../../shared/model/cardOpen";
 import { ACTION_TOAST_SLOT, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_PINNED_TOPICS, MAX_TAG_LENGTH, pinnedTopicsForSource, useContentPreferences, type PinnedTopic } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
@@ -487,9 +489,9 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
   const locale = useLocale();
   const { push } = useNavigationActions();
   const toast = useToast();
-  const { lineEpoch, capabilities, activeSource } = useSourceState();
+  const { lineEpoch, activeSource } = useSourceState();
   // Server list sorts (catalog.sorts): when the source declares them, the
-  // topic page offers them in the header menu (TagPage pattern).
+  // topic page offers them next to the video count row (TagPage pattern).
   const listSorts = useMemo<ServerSortOption[]>(
     () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
     [activeSource?.catalog?.sorts, locale],
@@ -514,9 +516,18 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
   blockReasonRef.current = blockReason;
   const filteringRef = useRef(filtering);
   filteringRef.current = filtering;
-  const [searching, setSearching] = useState(false);
   const [introExpanded, setIntroExpanded] = useState(false);
   const [emptyStreak, setEmptyStreak] = useState(0);
+  // Release-status filter (TagPage pattern): choosing ongoing/finished loads
+  // the whole topic (100/page, at most 30 pages) and filters locally; the
+  // per-status counts only exist once that full load has finished.
+  const [workStatusSelection, setWorkStatusSelection] = useState<{ scope: string; value: WorkStatus } | null>(null);
+  const workStatus: WorkStatus = workStatusSelection?.scope === sortScope ? workStatusSelection.value : "all";
+  const workStatusRef = useRef(workStatus);
+  workStatusRef.current = workStatus;
+  const [allVideosLoaded, setAllVideosLoaded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(20);
+  const allVideosLoading = useRef(false);
   const introId = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -540,7 +551,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     if (busy.current) return;
     busy.current = true;
     const token = reset ? ++sequence.current : sequence.current;
-    if (reset) setEmptyStreak(0);
+    if (reset) { setEmptyStreak(0); setAllVideosLoaded(false); setVisibleCount(20); }
     setState(previous => reset
       ? { ...previous, topic: null, related: [], videos: [], page: 0, pages: 1, total: 0, loading: true, loadingMore: false, error: "" }
       : { ...previous, loading: false, loadingMore: true, error: "" });
@@ -555,8 +566,8 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         setEmptyStreak(0);
       }
       setState(previous => {
-        const seen = new Set(reset ? [] : previous.videos.map(video => video.id));
-        const videos = [...(reset ? [] : previous.videos), ...incoming.filter(video => !seen.has(video.id))];
+        const seen = new Set(reset ? [] : previous.videos.map(video => cardIdentityKey(video)));
+        const videos = [...(reset ? [] : previous.videos), ...incoming.filter(video => !seen.has(cardIdentityKey(video)))];
         return {
           topic: data?.topic ?? previous.topic,
           related: data?.related ?? previous.related,
@@ -589,11 +600,135 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     void load(current.page + 1);
   };
 
+  // Full-topic load for the release-status filter, mirroring TagPage: first
+  // page at 100/page fixes the page count, the rest follow in batches of 4,
+  // capped at 30 pages. A partial failure keeps what already arrived.
+  const loadAllVideos = useCallback(async () => {
+    if (allVideosLoading.current) return;
+    allVideosLoading.current = true;
+    busy.current = true;
+    const token = ++sequence.current;
+    setEmptyStreak(0);
+    setVisibleCount(20);
+    setState(previous => ({ ...previous, loading: true, loadingMore: false, error: "" }));
+    let all: VideoCard[] = [];
+    let totalPages = 1;
+    let requestedPages = 1;
+    let completedPages = 0;
+    let firstTotal = 0;
+    try {
+      const first = await api.topic(slug, 1, TAG_METRIC_PAGE_SIZE, serverSort);
+      if (token !== sequence.current) return;
+      totalPages = Math.max(1, first?.videos?.pagination?.pages ?? 1);
+      requestedPages = Math.min(totalPages, TAG_METRIC_MAX_PAGES);
+      firstTotal = first?.videos?.pagination?.total ?? 0;
+      all = first?.videos?.items ?? [];
+      completedPages = 1;
+      for (let start = 2; start <= requestedPages; start += 4) {
+        const batch: Promise<Awaited<ReturnType<typeof api.topic>>>[] = [];
+        for (let pageNum = start; pageNum < Math.min(start + 4, requestedPages + 1); pageNum += 1) {
+          batch.push(api.topic(slug, pageNum, TAG_METRIC_PAGE_SIZE, serverSort));
+        }
+        const results = await Promise.all(batch);
+        if (token !== sequence.current) return;
+        for (const result of results) all.push(...(result?.videos?.items ?? []));
+        completedPages += results.length;
+      }
+      if (token !== sequence.current) return;
+      const seen = new Set<string>();
+      const videos = all.filter(video => !seen.has(cardIdentityKey(video)) && !!seen.add(cardIdentityKey(video)));
+      setState(previous => ({
+        topic: first?.topic ?? previous.topic,
+        related: first?.related ?? previous.related,
+        videos,
+        page: requestedPages,
+        pages: totalPages,
+        total: Math.max(videos.length, firstTotal),
+        loading: false,
+        loadingMore: false,
+        error: "",
+      }));
+      setAllVideosLoaded(completedPages >= totalPages);
+    } catch (error) {
+      if (token === sequence.current) {
+        setAllVideosLoaded(false);
+        setState(previous => {
+          const seen = new Set<string>();
+          const videos = all.length
+            ? all.filter(video => !seen.has(cardIdentityKey(video)) && !!seen.add(cardIdentityKey(video)))
+            : previous.videos;
+          return {
+            ...previous,
+            videos,
+            page: all.length ? completedPages : previous.page,
+            pages: all.length ? totalPages : previous.pages,
+            total: all.length ? Math.max(videos.length, firstTotal) : previous.total,
+            loading: false,
+            loadingMore: false,
+            error: error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry"),
+          };
+        });
+      }
+    } finally {
+      if (token === sequence.current) {
+        allVideosLoading.current = false;
+        busy.current = false;
+      }
+    }
+  }, [slug, lineEpoch, serverSort]);
+
+  const continueFiltered = async () => {
+    const current = stateRef.current;
+    if (busy.current || current.page >= current.pages) return;
+    busy.current = true;
+    const token = ++sequence.current;
+    setState(previous => ({ ...previous, loadingMore: true, error: "" }));
+    try {
+      const page = current.page + 1;
+      const data = await api.topic(slug, page, TAG_METRIC_PAGE_SIZE, serverSort);
+      if (token !== sequence.current) return;
+      const seen = new Set(current.videos.map(cardIdentityKey));
+      const more = (data.videos?.items ?? []).filter(v => !seen.has(cardIdentityKey(v)) && !!seen.add(cardIdentityKey(v)));
+      const pages = data.videos?.pagination?.pages ?? current.pages;
+      setState(previous => ({ ...previous, videos: [...previous.videos, ...more], page, pages, loadingMore: false }));
+      setAllVideosLoaded(page >= pages);
+      setVisibleCount(count => count + 20);
+    } catch (e) {
+      if (token === sequence.current) setState(previous => ({
+        ...previous, loadingMore: false, error: e instanceof Error ? e.message : tr("common.failedToLoadPleaseRetry"),
+      }));
+    } finally {
+      if (token === sequence.current) busy.current = false;
+    }
+  };
+
+  const changeWorkStatus = (value: WorkStatus) => {
+    if (value === workStatus) return;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setVisibleCount(20);
+    setWorkStatusSelection({ scope: sortScope, value });
+    if (value === "all" && !allVideosLoaded) {
+      // A partial filter snapshot uses 100/page, never resume it at 20/page.
+      allVideosLoading.current = false;
+      busy.current = false;
+      void load(1, true);
+    } else if (value !== "all" && workStatus === "all" && !allVideosLoaded) {
+      void loadAllVideos();
+    }
+  };
+
   const changeOrderSort = (value: string) => {
     if (value === effectiveOrderSort) return;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setOrderSelection({ scope: sortScope, key: value });
-    // The load effect re-runs when the sort changes and reloads from page 1.
+    // The load effect re-runs when the sort changes and reloads from page 1;
+    // in a release-status filter it re-runs the full load instead (TagPage
+    // pattern), discarding the old order's snapshot and counts.
+    setAllVideosLoaded(false);
+    setVisibleCount(20);
+    if (workStatus !== "all") {
+      setState(previous => ({ ...previous, videos: [], page: 0, pages: 1, total: 0, error: "" }));
+    }
   };
 
   const togglePin = useCallback(() => {
@@ -615,26 +750,41 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
 
   useEffect(() => {
     busy.current = false;
+    allVideosLoading.current = false;
     setIntroExpanded(false);
-    setSearching(false);
-    void load(1, true);
-    return () => { sequence.current++; busy.current = false; };
-  }, [load]);
+    setAllVideosLoaded(false);
+    if (workStatusRef.current !== "all") void loadAllVideos();
+    else void load(1, true);
+    return () => { sequence.current++; busy.current = false; allVideosLoading.current = false; };
+  }, [load, loadAllVideos]);
 
   const { topic, related, videos, page, pages, total, loading, loadingMore, error } = state;
   const hasMore = page < pages;
+  const statusCounts = useMemo(() => allVideosLoaded ? {
+    ongoing: videos.filter(video => !video.is_finished).length,
+    finished: videos.filter(video => video.is_finished).length,
+  } : null, [allVideosLoaded, videos]);
+  const statusVideos = useMemo(
+    () => workStatus === "all" ? videos : videos.filter(video => workStatus === "finished" ? video.is_finished : !video.is_finished),
+    [videos, workStatus],
+  );
+  const localPaging = allVideosLoaded || workStatus !== "all";
+  const visibleVideos = localPaging ? statusVideos.slice(0, visibleCount) : statusVideos;
   useEffect(() => { setEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
-  const autoLoadPaused = filtering && emptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
+  const autoLoadPaused = !localPaging && filtering && emptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
 
   useAutoLoadMore({
     scrollRef,
     sentinelRef,
-    enabled: !loading && !loadingMore && !error && hasMore && !autoLoadPaused,
-    watchKey: `${page}:${pages}:${videos.length}`,
-    onLoadMore: loadMore,
+    enabled: !loading && !loadingMore && !error
+      && (localPaging ? visibleCount < statusVideos.length : hasMore && !autoLoadPaused),
+    watchKey: `${page}:${pages}:${videos.length}:${workStatus}:${visibleCount}:${allVideosLoaded}`,
+    onLoadMore: () => {
+      if (localPaging) setVisibleCount(count => Math.min(count + 20, statusVideos.length));
+      else loadMore();
+    },
     rootMargin: "260px",
   });
-  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -644,13 +794,8 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
           <span aria-hidden="true" className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TopicIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={topic?.title || name}>{topic?.title || name}</h1>
-            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading ? tr("common.loading") : tr("discover.loadedTitles", videos.length, total)}</div>
+            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !videos.length ? tr("common.loading") : tr("discover.loadedTitles", statusVideos.length, total)}</div>
           </div>
-          {hasListSorts && (
-            <VideoSortMenu value="default" direction="desc" onChange={() => {}}
-              serverOptions={listSorts} serverValue={effectiveOrderSort} onServerChange={changeOrderSort} />
-          )}
-          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
           <Button onClick={togglePin} aria-pressed={topicPinned} aria-label={topicPinned ? tr("discover.unpinThisCollection") : tr("discover.pinThisCollection")}
             title={topicPinned ? tr("discover.unpinThisCollection") : tr("discover.pinThisCollection")} className="tag-page-pin">
             <IPinF size={18} className="tag-page-pin-icon" />
@@ -684,29 +829,46 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
           </div>
         )}
 
-        {loading && !videos.length ? (
-          <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
-        ) : error && !videos.length ? (
-          <Empty icon={<TopicIcon size={26} />} title={tr("common.loadFailed")} sub={error} action={tr("common.retry")} onAction={() => void load(1, true)}>
-            <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(1, true)} className="mt-3" />
-          </Empty>
-        ) : videos.length ? (
-          <Masonry videos={videos} scopeKey={hasListSorts ? `${slug}:${effectiveOrderSort}` : slug} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: topic?.title || name })} />
-        ) : (
-          <Empty icon={<TopicIcon size={26} />} title={tr("category.noContent")} action={tr("common.refresh")} onAction={() => void load(1, true)} />
+        {(!loading || videos.length > 0 || Boolean(error)) && (
+          <div className="mb-3 flex items-center gap-2">
+            <TagStatusMenu total={total} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
+            {hasListSorts && (
+              <VideoSortMenu className="ml-auto" value="default" direction="desc" onChange={() => {}}
+                serverOptions={listSorts} serverValue={effectiveOrderSort} onServerChange={changeOrderSort} />
+            )}
+          </div>
         )}
-        {error && videos.length > 0 && <div role="alert" className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[13px] text-danger">
+        {loading && !visibleVideos.length ? (
+          <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
+        ) : error && !visibleVideos.length ? (
+          <Empty icon={<TopicIcon size={26} />} title={tr("common.loadFailed")} sub={error}
+            action={workStatus !== "all" && videos.length > 0 ? tr("common.clearFilter") : tr("common.retry")}
+            onAction={() => { if (workStatus !== "all" && videos.length > 0) changeWorkStatus("all"); else void (localPaging ? loadAllVideos() : load(1, true)); }}>
+            <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void (localPaging ? loadAllVideos() : load(1, true))} className="mt-3" />
+          </Empty>
+        ) : visibleVideos.length ? (
+          <Masonry videos={visibleVideos} scopeKey={`${slug}:${workStatus}${hasListSorts ? `:${effectiveOrderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push(buildCardOpenPage(v, visible, topic?.title || name))} />
+        ) : (
+          <Empty icon={<TopicIcon size={26} />} title={tr("category.noContent")}
+            action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
+            onAction={() => { if (workStatus !== "all") changeWorkStatus("all"); else void load(1, true); }} />
+        )}
+        {error && visibleVideos.length > 0 && <div role="alert" className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[13px] text-danger">
           <span className="min-w-0 break-words">{tr("discover.failedToLoadMore", error)}</span>
-          <Button disabled={loadingMore} onClick={loadMore} className="px-3 text-primary">{tr("common.retry")}</Button>
+          <Button disabled={loadingMore} onClick={() => void (localPaging ? loadAllVideos() : load(page + 1))} className="px-3 text-primary">{tr("common.retry")}</Button>
         </div>}
-        {loadingMore && <div className="flex justify-center py-3"><Loader label={tr("discover.loadingMoreCollectionVideos")} className="w-6 h-6" /></div>}
+        {(loadingMore || (loading && visibleVideos.length > 0)) && <div className="flex justify-center py-3"><Loader label={tr("discover.loadingMoreCollectionVideos")} className="w-6 h-6" /></div>}
+        {!loading && !loadingMore && !error && hasMore && workStatus !== "all" && visibleCount >= statusVideos.length && (
+          <Button variant="secondary" onClick={() => void continueFiltered()} className="mt-3 w-full text-[13px]">{tr("discover.loadMore", videos.length, total)}</Button>
+        )}
         {!loading && !loadingMore && !error && hasMore && autoLoadPaused && <Button variant="secondary" onClick={() => { setEmptyStreak(0); loadMore(); }} className="mt-3 w-full text-[13px]">{tr("discover.loadMore", videos.length, total)}</Button>}
-        {!loading && !loadingMore && !hasMore && videos.length > 0 && <div className="py-3 text-center text-[12px] text-dim">{tr("discover.allTitlesLoaded", total)}</div>}
+        {!loading && !loadingMore && !error && visibleVideos.length > 0
+          && (localPaging ? visibleCount >= statusVideos.length && page >= pages : !hasMore)
+          && <div className="py-3 text-center text-[12px] text-dim">{tr("discover.allTitlesLoaded", total)}</div>}
         <div ref={sentinelRef} className="h-6" aria-hidden="true" />
         {wide && <div className="h-2" />}
       </div>
-      <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
-      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("common.search") })} />}
+      <ScrollEdgeButtons target={scrollRef} inset="page" />
     </div>
   );
 }
@@ -1113,8 +1275,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
         for (const result of results) all.push(...(result?.items ?? []));
       }
       if (sequence.current.video !== token) return;
-      const seen = new Set<number>();
-      const unique = all.filter(item => !seen.has(item.id) && !!seen.add(item.id));
+      const seen = new Set<string>();
+      const unique = all.filter(item => {
+        const key = cardIdentityKey(item);
+        return !seen.has(key) && !!seen.add(key);
+      });
       setVideos(unique);
       setLoadedVideoTag(tag);
       setVideoPage(requestedPages);
@@ -1125,8 +1290,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     } catch (error) {
       if (sequence.current.video !== token) return;
       if (all.length) {
-        const seen = new Set<number>();
-        setVideos(all.filter(item => !seen.has(item.id) && !!seen.add(item.id)));
+        const seen = new Set<string>();
+        setVideos(all.filter(item => {
+          const key = cardIdentityKey(item);
+          return !seen.has(key) && !!seen.add(key);
+        }));
         setLoadedVideoTag(tag);
         setVideoPage(requestedPages);
         setVideoPages(totalPages);
@@ -1169,8 +1337,8 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
         const incoming = result?.items ?? [];
         setVideos(previous => {
           const base = reset ? [] : previous;
-          const seen = new Set(base.map(item => item.id));
-          return [...base, ...incoming.filter(item => !seen.has(item.id))];
+          const seen = new Set(base.map(item => cardIdentityKey(item)));
+          return [...base, ...incoming.filter(item => !seen.has(cardIdentityKey(item)))];
         });
         if (filteringRef.current && incoming.length > 0) {
           const visibleCount = incoming.filter(item => !blockReasonRef.current(item.tags)).length;
@@ -1374,7 +1542,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
             <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
               serverOptions={hasListSorts ? listSorts : undefined} serverValue={orderSort} onServerChange={changeOrderSort} />
           </div>
-          <Masonry videos={visibleVideos} scopeKey={`tag-video:${tag}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${orderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: name })} />
+          <Masonry videos={visibleVideos} scopeKey={`tag-video:${tag}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${orderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push(buildCardOpenPage(v, visible, name))} />
         </section>}
         <div ref={videoSentinel} className="h-2" aria-hidden="true" />
         {videoErr && visibleVideos.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("discover.failedToLoadVideosWithValue", videoErr)}</span><Button onClick={() => void (localPaging ? loadAllVideos() : load("video", videoPage + 1))} className="px-3 text-primary">{tr("common.retry")}</Button></div>}

@@ -22,3 +22,7 @@
 .hg-super-resolution-canvas.sr-fit-cover {
   object-fit: cover;
 }
+
+.hg-super-resolution-canvas.sr-fit-fill {
+  object-fit: fill;
+}

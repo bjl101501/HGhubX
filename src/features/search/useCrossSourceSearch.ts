@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { api, type InstalledSourceSummary } from "../../shared/api/api";
+import { resolveCardKind } from "../../shared/api/cardKind";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { organizationEntry, sourceDisplayName, type SourceOrganization } from "../../shared/model/sourceOrganization";
 
@@ -56,8 +57,8 @@ const EMPTY_CROSS_STATE: CrossSearchState = {
 const MAX_CROSS_SEARCH_SOURCES = 6;
 const CROSS_SEARCH_CONCURRENCY = 3;
 
-export function makeCrossSearchKey(sourceId: string, id: number): string {
-  return `${sourceId}\u0000${id}`;
+export function makeCrossSearchKey(sourceId: string, id: number, kind: "video" | "post" = "video"): string {
+  return `${sourceId}\u0000${kind}\u0000${id}`;
 }
 
 export function resolveCrossSearchTargets(
@@ -137,7 +138,7 @@ export function useCrossSourceSearch() {
         : await api.sourceSearch<VideoCard>(target.id, keyword, 1, 20, "video");
       if (seqRef.current !== seq) return;
       const rawItems = Array.isArray(res?.items) ? res.items : [];
-      const seen = new Set<number>();
+      const seen = new Set<string>();
       setState((prev) => {
         if (seqRef.current !== seq) return prev;
         const statuses = prev.statuses.map((row) =>
@@ -149,10 +150,11 @@ export function useCrossSourceSearch() {
           const filtered = prev.posts.filter((item) => item.sourceId !== target.id);
           const added: CrossSearchPostItem[] = [];
           for (const item of rawItems as Post[]) {
-            if (!item || !Number.isSafeInteger(item.id) || seen.has(item.id)) continue;
-            seen.add(item.id);
+            const dedupKey = `post:${item?.id}`;
+            if (!item || !Number.isSafeInteger(item.id) || seen.has(dedupKey)) continue;
+            seen.add(dedupKey);
             added.push({
-              key: makeCrossSearchKey(target.id, item.id),
+              key: makeCrossSearchKey(target.id, item.id, "post"),
               sourceId: target.id,
               sourceName: target.name,
               active: target.active,
@@ -169,10 +171,12 @@ export function useCrossSourceSearch() {
         const filtered = prev.videos.filter((item) => item.sourceId !== target.id);
         const added: CrossSearchVideoItem[] = [];
         for (const item of rawItems as VideoCard[]) {
-          if (!item || !Number.isSafeInteger(item.id) || seen.has(item.id)) continue;
-          seen.add(item.id);
+          const itemKind = resolveCardKind(item);
+          const dedupKey = `${itemKind}:${item?.id}`;
+          if (!item || !Number.isSafeInteger(item.id) || seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
           added.push({
-            key: makeCrossSearchKey(target.id, item.id),
+            key: makeCrossSearchKey(target.id, item.id, itemKind),
             sourceId: target.id,
             sourceName: target.name,
             active: target.active,

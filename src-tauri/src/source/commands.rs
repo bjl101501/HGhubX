@@ -1392,18 +1392,25 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
     };
     let started = Instant::now();
     let q = query.unwrap_or_default().trim().to_string();
+    let caps = &pkg.manifest.capabilities;
+    let is_posts_only = caps.posts
+        && !caps.home
+        && !caps.detail.episodes
+        && !caps.playback.hls
+        && !caps.playback.mp4;
+    let search_kind = if is_posts_only { "post" } else { "video" };
     let (method, input) = if !q.is_empty() {
-        ("search", json!({ "q": q, "page": 1, "size": 5, "kind": "video" }))
-    } else if pkg.manifest.capabilities.home {
+        ("search", json!({ "q": q, "page": 1, "size": 5, "kind": search_kind }))
+    } else if caps.home {
         ("home", json!({ "page": 1, "size": 5 }))
-    } else if pkg.manifest.capabilities.posts {
+    } else if caps.posts {
         ("posts", json!({ "page": 1, "size": 5 }))
-    } else if pkg.manifest.capabilities.catalog.tags {
+    } else if caps.catalog.tags {
         ("hotTags", json!({}))
-    } else if pkg.manifest.capabilities.catalog.rankings {
+    } else if caps.catalog.rankings {
         ("rank", json!({ "kind": "hot" }))
     } else {
-        ("search", json!({ "q": "", "page": 1, "size": 5, "kind": "video" }))
+        ("search", json!({ "q": "", "page": 1, "size": 5, "kind": search_kind }))
     };
     let result = invoke_source_for_check(store, pkg, method, input).await.and_then(|val| {
         let items = val.get("items").and_then(Value::as_array)

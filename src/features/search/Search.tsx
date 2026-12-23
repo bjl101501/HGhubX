@@ -2,8 +2,10 @@ import { Button, Form, Input, SegmentedControl, Surface } from "../../shared/ui/
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
+import { isPostCard, isPostsOnlyCapabilities, shouldDefaultSearchToPosts } from "../../shared/api/cardKind";
 import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api/types";
+import { buildCardOpenPage } from "../../shared/model/cardOpen";
 import { useAccountScope, useNavigationActions, useNavigationStack, useSearchHistory, useSourceState, useToast } from "../../shared/model/store";
 import { blockReason as evaluateBlockReason, useContentPreferences } from "../../shared/model/contentPreferences";
 import { organizationEntry } from "../../shared/model/sourceOrganization";
@@ -104,10 +106,19 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const effectiveSearchScope: CrossSearchScope =
     scopeOptions.some((opt) => opt.value === searchScope) ? searchScope : "current";
   const isCrossMode = effectiveSearchScope !== "current";
+  const postsOnlySource = isPostsOnlyCapabilities(capabilities);
+  const defaultTab: "video" | "post" = shouldDefaultSearchToPosts(capabilities, activeSource) ? "post" : "video";
+  const hasAnyCrossPostSource = useMemo(
+    () => searchableNonArchived.some((src) => src.capabilities.posts),
+    [searchableNonArchived],
+  );
+  const canSwitchResultType = isCrossMode ? hasAnyCrossPostSource : (capabilities.posts && !postsOnlySource);
+  const sourceIdentity = activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
+  const prevSourceIdentityRef = useRef(sourceIdentity);
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [q, setQ] = useState("");
   const [submitted, setSubmitted] = useState("");
-  const [tab, setTab] = useState<"video" | "post">("video");
+  const [tab, setTab] = useState<"video" | "post">(() => defaultTab);
   const [scrolled, setScrolled] = useState(false);
   const results = useSearchResults();
   const { result, request, loading, error: err } = results;
@@ -215,11 +226,27 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   }, [discoveryActive, hotScope, capabilities.catalog.rankings, refreshHot]);
 
   useEffect(() => {
-    if (!capabilities.posts && tab === "post") setTab("video");
-  }, [capabilities.posts, tab]);
+    const sourceChanged = prevSourceIdentityRef.current !== sourceIdentity;
+    if (sourceChanged) {
+      prevSourceIdentityRef.current = sourceIdentity;
+      if (!submitted) {
+        setTab(isCrossMode ? "video" : defaultTab);
+        return;
+      }
+    }
+    if (!isCrossMode && postsOnlySource && tab !== "post") {
+      setTab("post");
+    } else if (!isCrossMode && !capabilities.posts && tab === "post") {
+      setTab("video");
+    } else if (isCrossMode && !hasAnyCrossPostSource && tab === "post") {
+      setTab("video");
+    }
+  }, [sourceIdentity, submitted, isCrossMode, defaultTab, postsOnlySource, capabilities.posts, hasAnyCrossPostSource, tab]);
 
   const changeTab = (next: "video" | "post") => {
     if (next === tab) return;
+    if (!isCrossMode && postsOnlySource && next === "video") return;
+    if (next === "post" && !(isCrossMode ? hasAnyCrossPostSource : capabilities.posts)) return;
     setTab(next);
     setResultSourceFilter("all");
     if (!submitted) return;
@@ -232,15 +259,19 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   };
 
   const selectSearchScope = (nextScope: CrossSearchScope) => {
+    const nextTab: "video" | "post" = nextScope === "current"
+      ? (postsOnlySource ? "post" : !capabilities.posts ? "video" : tab)
+      : (hasAnyCrossPostSource ? tab : "video");
     setSearchScope(nextScope);
+    if (nextTab !== tab) setTab(nextTab);
     setResultSourceFilter("all");
     if (!submitted) return;
     if (nextScope === "current") {
       crossSearch.clear();
-      results.search(submitted, tab, true);
+      results.search(submitted, nextTab, true);
     } else {
-      const targets = resolveCrossSearchTargets(nextScope, installedSources, activeSource?.id, organization, recentIds, tab);
-      crossSearch.search(submitted, tab, targets);
+      const targets = resolveCrossSearchTargets(nextScope, installedSources, activeSource?.id, organization, recentIds, nextTab);
+      crossSearch.search(submitted, nextTab, targets);
     }
   };
 
@@ -267,7 +298,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     setQ("");
     setSubmitted("");
     setResultSourceFilter("all");
-    setTab("video");
+    setTab(isCrossMode ? "video" : defaultTab);
     if (focus) inputRef.current?.focus();
     else inputRef.current?.blur();
     scrollRef.current?.scrollTo({ top: 0 });
@@ -277,9 +308,9 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const querying = submitted.length > 0;
   const tabSwipe = useTabSwipe<HTMLDivElement>({
     rootRef: scrollRef,
-    tabIndex: querying && capabilities.posts && tab === "post" ? 1 : 0,
-    tabCount: querying && capabilities.posts ? 2 : 1,
-    onTabChange: index => { if (capabilities.posts) changeTab(index === 0 ? "video" : "post"); },
+    tabIndex: querying && canSwitchResultType && tab === "post" ? 1 : 0,
+    tabCount: querying && canSwitchResultType ? 2 : 1,
+    onTabChange: index => { if (canSwitchResultType) changeTab(index === 0 ? "video" : "post"); },
   });
   const currentHotTags = hotTagState.scope === hotScope ? hotTagState.tags : {};
   const currentHotFailed = hotTagState.scope === hotScope ? hotTagState.failed : [];
@@ -365,9 +396,16 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     const cur = crossStateRef.current;
     const item = cur.crossVisibleVideos.find((row) => row.key === key);
     if (!item) return;
-    const sameSourceIds = cur.crossVisibleVideos.filter((row) => row.sourceId === item.sourceId).map((row) => row.video.id);
-    const index = Math.max(0, sameSourceIds.indexOf(item.video.id));
-    const page = { kind: "feed" as const, videoIds: sameSourceIds, index, title: tr("common.searchWithValue", cur.submitted) };
+    let page: { kind: "post"; id: number } | { kind: "feed"; videoIds: number[]; index: number; title: string };
+    if (isPostCard(item.video)) {
+      page = { kind: "post" as const, id: item.video.id };
+    } else {
+      const sameSourceIds = cur.crossVisibleVideos
+        .filter((row) => row.sourceId === item.sourceId && !isPostCard(row.video))
+        .map((row) => row.video.id);
+      const index = Math.max(0, sameSourceIds.indexOf(item.video.id));
+      page = { kind: "feed" as const, videoIds: sameSourceIds, index, title: tr("common.searchWithValue", cur.submitted) };
+    }
     if (item.sourceId === cur.activeSourceId) {
       push(page);
       return;
@@ -395,20 +433,38 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
       .catch((error) => toast(error instanceof Error ? error.message : tr("account.failedToSwitchSourceForFavorite"), "info"))
       .finally(() => { switchingSearchRef.current = false; });
   }, [push, activateSourceAndPush, toast]);
-  const renderCrossVideoCard = useCallback((item: CrossSearchVideoItem) => (
-    <MediaCard
-      itemKey={item.key}
-      coverSourceId={item.sourceId}
-      sourceTag={resultSourceFilter === "all" ? item.sourceName : undefined}
-      title={item.video.title}
-      cover={item.video.cover}
-      coverFallbacks={item.video.cover_fallbacks}
-      score={item.video.score}
-      badge={item.video.is_finished ? tr("account.allEps", item.video.episode_count) : tr("account.updatedToEp", item.video.episode_count)}
-      subtitle={item.video.tags?.slice(0, 2).join(" · ")}
-      onOpenKey={handleOpenCrossVideoKey}
-    />
-  ), [resultSourceFilter, handleOpenCrossVideoKey]);
+  const renderCrossVideoCard = useCallback((item: CrossSearchVideoItem) => {
+    if (isPostCard(item.video)) {
+      return (
+        <MediaCard
+          itemKey={item.key}
+          coverSourceId={item.sourceId}
+          sourceTag={resultSourceFilter === "all" ? item.sourceName : undefined}
+          title={item.video.title}
+          cover={item.video.cover}
+          coverFallbacks={item.video.cover_fallbacks}
+          coverRole="post"
+          badge={tr("common.posts")}
+          subtitle={item.video.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(item.video.hot))}
+          onOpenKey={handleOpenCrossVideoKey}
+        />
+      );
+    }
+    return (
+      <MediaCard
+        itemKey={item.key}
+        coverSourceId={item.sourceId}
+        sourceTag={resultSourceFilter === "all" ? item.sourceName : undefined}
+        title={item.video.title}
+        cover={item.video.cover}
+        coverFallbacks={item.video.cover_fallbacks}
+        score={item.video.score}
+        badge={item.video.is_finished ? tr("account.allEps", item.video.episode_count) : tr("account.updatedToEp", item.video.episode_count)}
+        subtitle={item.video.tags?.slice(0, 2).join(" · ")}
+        onOpenKey={handleOpenCrossVideoKey}
+      />
+    );
+  }, [resultSourceFilter, handleOpenCrossVideoKey]);
   const renderCrossPostCard = useCallback((item: CrossSearchPostItem) => (
     <MediaCard
       itemKey={item.key}
@@ -448,13 +504,13 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
           <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"
             onSubmit={(e) => { e.preventDefault(); submit(q); }}>
             <ISearch size={17} className="text-mut shrink-0" />
-            <Input aria-label={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")} ref={inputRef} value={q}
+            <Input aria-label={postsOnlySource && !isCrossMode ? tr("search.searchWithValue", tr("common.posts")) : capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")} ref={inputRef} value={q}
               onChange={(e) => {
                 const next = e.target.value;
                 setQ(next);
                 if (!next && submitted) { setSubmitted(""); setResultSourceFilter("all"); results.clear(); crossSearch.clear(); }
               }}
-              placeholder={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
+              placeholder={postsOnlySource && !isCrossMode ? tr("search.searchWithValue", tr("common.posts")) : capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
               className={`flex-1 min-w-0 bg-transparent ${isMobile ? "text-[16px]" : "text-[16px] sm:text-[14px]"} text-on placeholder-dim outline-none`} />
             {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
           </Form>
@@ -545,7 +601,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
           </>
         ) : (
           <>
-            {capabilities.posts && (
+            {canSwitchResultType && (
               <SegmentedControl className={`mt-1 mb-3 ${!isMobile ? "is-compact" : ""}`.trim()} aria-label={tr("search.searchResultType")} activeIndex={tab === "video" ? 0 : 1}>
                 {([["video", tr("common.video")], ["post", tr("common.posts")]] as const).map(([k, label]) => (
                   <Button aria-pressed={tab === k} key={k} onClick={() => changeTab(k)}>{label}</Button>
@@ -643,7 +699,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 <section aria-label={tr("search.searchResults")} aria-busy={loading}>
                   {result && count > 0 ? <>
                     {result.kind === "video" ? (
-                      <Masonry videos={items} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: tr("common.searchWithValue", result.keyword) })} />
+                      <Masonry videos={items} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => push(buildCardOpenPage(v, visible, tr("common.searchWithValue", result.keyword)))} />
                     ) : (
                       <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}>{visible => (
                         <VirtualMediaGrid

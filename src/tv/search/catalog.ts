@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../../shared/api/api";
+import { resolveCardKind } from "../../shared/api/cardKind";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { N_ } from "../../shared/i18n";
 import { blockReason } from "../../shared/model/contentPreferences";
@@ -243,11 +244,13 @@ export function useCatalogStatus(origin: string) {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 function videoMetadata(video: VideoCard): TvContent {
+  const kind = resolveCardKind(video);
   return {
-    kind: "video", id: video.id, title: video.title, cover: video.cover,
+    kind, id: video.id, title: video.title, cover: video.cover,
     ...(video.cover_fallbacks?.length ? { coverFallbacks: video.cover_fallbacks } : {}),
     tags: video.tags || [], hot: video.hot || 0,
-    score: video.score, description: video.description, episodeCount: video.episode_count,
+    ...(kind === "video" ? { score: video.score, episodeCount: video.episode_count } : {}),
+    description: video.description,
   };
 }
 function postMetadata(post: Post): TvContent {
@@ -289,15 +292,16 @@ async function sync() {
       throw new Error(N_("tv.catalogPaginationStalledSyncStopped"));
     }
     const items = channel.kind === "video" ? (response.items as VideoCard[]).map(videoMetadata) : (response.items as Post[]).map(postMetadata);
-    const signature = items.map(item => item.id).sort((a, b) => a - b).join(",");
+    const signature = items.map(item => `${item.kind}:${item.id}`).sort().join(",");
     const rt = runtimeForChannel(origin, channel);
     const newIds: number[] = [];
     const pageSeen = new Set<number>();
     for (let i = 0; i < items.length; i++) {
-      const id = items[i].id;
-      if (!rt.seen.has(id) && !pageSeen.has(id)) {
-        pageSeen.add(id);
-        newIds.push(id);
+      const item = items[i];
+      const seenKey = item.kind === "post" ? -item.id : item.id;
+      if (!rt.seen.has(seenKey) && !pageSeen.has(seenKey)) {
+        pageSeen.add(seenKey);
+        newIds.push(seenKey);
       }
     }
     if (items.length && (rt.signatures.has(signature) || !newIds.length)) throw new Error(N_("tv.sourceReturnedADuplicateCatalogPage"));

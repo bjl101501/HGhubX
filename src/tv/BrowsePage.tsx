@@ -189,6 +189,16 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
             if (!current()) return;
             allowed = result.items;
             retryCount += result.retryable;
+          } else if (allowed.some((content) => content.kind === "post")) {
+            const result = await qualifyVisiblePosts(
+              allowed,
+              { source, isCurrent: current, allowed: (content) => !prefsRef.current.blockReason(content.tags) },
+              request.retry > 0,
+            );
+            if (!current()) return;
+            const playableKeys = new Set(result.items.map(contentKey));
+            allowed = allowed.filter((content) => content.kind === "video" || playableKeys.has(contentKey(content)));
+            retryCount += result.retryable;
           }
           added.push(...allowed);
           finished = page >= paging.pages;

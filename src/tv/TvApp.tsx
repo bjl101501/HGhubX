@@ -43,7 +43,8 @@ import {
   isDemoOfflineSource,
 } from "../shared/lib/demoSource";
 type Tab = "home"|"browse"|"search"|"library"|"settings";
-type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string;seconds:number};
+// A null part defers selection until the new season's actual episode list is available.
+type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string|null;seconds:number};
 const nav = [{id:"home",label:N_("nav.home"),Icon:IHome},{id:"browse",label:N_("tv.browse"),Icon:IGrid},{id:"search",label:N_("common.search"),Icon:ISearch},{id:"library",label:N_("tv.library"),Icon:IStar},{id:"settings",label:N_("nav.settings"),Icon:ISettings}] as const;
 const registerOledWake = (onWake: () => boolean) => registerRemoteInterceptor(() => onWake());
 function TvLaunchLanguageBar({ suppressed }: { suppressed: boolean }) {
@@ -57,6 +58,7 @@ function TvLaunchLanguageBar({ suppressed }: { suppressed: boolean }) {
 function DetailRoute({
   content,
   sourceKey,
+  onSeason,
   onFavorite,
   onBack,
   onMetadata,
@@ -64,6 +66,7 @@ function DetailRoute({
 }: {
   content: TvContent;
   sourceKey: string;
+  onSeason: (content: TvContent) => void;
   onFavorite: (content: TvContent) => Promise<void>;
   onBack: () => void;
   onMetadata: (content: TvContent) => void;
@@ -76,6 +79,7 @@ function DetailRoute({
       sourceKey={sourceKey}
       progress={entry?.progress}
       favorite={!!entry?.favorite}
+      onSeason={onSeason}
       onFavorite={onFavorite}
       onBack={onBack}
       onMetadata={onMetadata}
@@ -87,6 +91,7 @@ function DetailRoute({
 function PlayerRoute({
   content,
   sourceKey,
+  onSeason,
   preferDirect,
   part,
   resumeSeconds,
@@ -102,8 +107,9 @@ function PlayerRoute({
 }: {
   content: TvContent;
   sourceKey: string;
+  onSeason: (content: TvContent) => void;
   preferDirect: boolean;
-  part: string;
+  part: string | null;
   resumeSeconds: number;
   rate: number;
   quality: "main" | "hevc";
@@ -120,6 +126,7 @@ function PlayerRoute({
     <PlayerPage
       content={content}
       sourceKey={sourceKey}
+      onSeason={onSeason}
       preferDirect={preferDirect}
       part={part}
       resumeSeconds={resumeSeconds}
@@ -355,6 +362,16 @@ export default function TvApp(){
     rememberFocus(pageRef.current);
     setStack(s=>[...s,{kind:"player",content,part,seconds}]);
   },[]);
+  const switchSeason = (content: TvContent) => {
+    if (!current || current.content.kind !== "video" || content.id === current.content.id || prefs.blockReason(content.tags)) return;
+    setStack(routes => {
+      if (routes[routes.length - 1] !== current) return routes;
+      // Replace both levels together: Back from playback must land on the selected season.
+      const detail: Route = { kind: "detail", content };
+      if (current.kind === "detail") return [...routes.slice(0, -1), detail];
+      return [...routes.slice(0, -2), detail, { kind: "player", content, part: null, seconds: 0 }];
+    });
+  };
   const tryDemoOffline=async()=>{
     if(demoBusy)return;
     setDemoBusy(true);setDemoErr("");
@@ -440,8 +457,31 @@ export default function TvApp(){
         </TvErrorBoundary>
       </div>)}
     </main>
-    {current?.kind==="detail"&&<main className="tv-detail-route" data-tv-scroll-id={page}><TvErrorBoundary name="tv-detail" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><DetailRoute key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} onFavorite={actions.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={playFromDetail}/></TvErrorBoundary></main>}
-    {current?.kind==="player"&&<main className="w-full h-full"><TvErrorBoundary name="tv-player" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><PlayerRoute key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} preferDirect={Boolean(activeSource?.capabilities.playback.mp4&&!activeSource?.capabilities.playback.hls)} part={current.part} resumeSeconds={current.seconds} rate={playback.rate} quality={playback.quality} autoNext={playback.autoplayNext} skipIntroSecs={playback.skipIntroSecs} skipOutroSecs={playback.skipOutroSecs} onFavorite={actions.toggleFavorite} onProgress={actions.progress} onMetadata={metadata} onBack={back}/></TvErrorBoundary></main>}
+    {current?.kind==="detail"&&<main key={page} className="tv-detail-route" data-tv-scroll-id={page}><TvErrorBoundary name="tv-detail" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><DetailRoute key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} onSeason={switchSeason} onFavorite={actions.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={playFromDetail}/></TvErrorBoundary></main>}
+    {current?.kind === "player" && (
+      <main className="w-full h-full">
+        <TvErrorBoundary name="tv-player" modal resetKeys={[page, tv.sourceKey]} onBack={back} onHome={() => setStack([])}>
+          <PlayerRoute
+            key={contentKey(current.content)}
+            content={current.content}
+            sourceKey={tv.sourceKey}
+            onSeason={switchSeason}
+            preferDirect={Boolean(activeSource?.capabilities.playback.mp4 && !activeSource?.capabilities.playback.hls)}
+            part={current.part}
+            resumeSeconds={current.seconds}
+            rate={playback.rate}
+            quality={playback.quality}
+            autoNext={playback.autoplayNext}
+            skipIntroSecs={playback.skipIntroSecs}
+            skipOutroSecs={playback.skipOutroSecs}
+            onFavorite={actions.toggleFavorite}
+            onProgress={actions.progress}
+            onMetadata={metadata}
+            onBack={back}
+          />
+        </TvErrorBoundary>
+      </main>
+    )}
     {globalNotice&&<div className="tv-notice" role="alert">{globalNotice}</div>}
     {tv.syncNotice&&<div className="tv-sync-toast" role="status">{tv.syncNotice}</div>}
     {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"sources",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}

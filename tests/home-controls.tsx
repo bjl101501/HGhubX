@@ -6,6 +6,7 @@ import { FeedMobileTopTools, FeedPlayerShellChrome } from "../src/features/feed/
 import { PlaybackSettingsPanel } from "../src/features/feed/PlaybackSettingsPanel";
 import { PanelSwipeArea } from "../src/features/feed/PanelSwipeArea";
 import { resolveFullscreenEpisodeSwipe } from "../src/features/feed/fullscreenEpisodeSwipe";
+import type { VideoFit } from "../src/features/playback/videoFit";
 import { createPlaybackClock } from "../src/features/playback";
 import type { FeedPanel } from "../src/features/feed/useFeedViewport";
 import { Sheet } from "../src/shared/ui/ios/overlays";
@@ -35,7 +36,7 @@ function Probe() {
   const [tagSelection, setTagSelection] = useState<string[]>([]);
   const [rate, setRate] = useState(1);
   const [preferHevc, setPreferHevc] = useState(true);
-  const [portraitFit, setPortraitFit] = useState<"contain" | "cover">("contain");
+  const [portraitFit, setPortraitFit] = useState<VideoFit>("contain");
   const [swipeEp, setSwipeEp] = useState(true);
   const [muted, setMuted] = useState(true);
   const [liked, setLiked] = useState(false);
@@ -62,7 +63,7 @@ function Probe() {
         preferHevc: () => preferHevc,
         setPreferHevc: (value: boolean) => setPreferHevc(value),
         portraitFit: () => portraitFit,
-        setPortraitFit: (value: "contain" | "cover") => setPortraitFit(value),
+        setPortraitFit: (value: VideoFit) => setPortraitFit(value),
         swipeEp: () => swipeEp,
         muted: () => muted,
         liked: () => liked,
@@ -117,7 +118,7 @@ function Probe() {
       gestureCue={null} lockedRate={0} onUnlockSpeed={() => {}}
       muted={muted} setMuted={setMuted} volume={1} setVolume={() => {}}
       swipeEp={swipeEp} setSwipeEp={setSwipeEp} preferHevc={preferHevc} setPreferHevc={setPreferHevc}
-      portraitFit={portraitFit} setPortraitFit={setPortraitFit} playKey="preview"
+      videoFit={portraitFit} onVideoFit={setPortraitFit} playKey="preview"
       curId={1} curEp={1} kind="video" meta={meta}
       liked={liked} collected={collected} onLike={async () => { setLiked(v => !v); }} onFav={async () => { setCollected(v => !v); }}
       likeCount={120} collectCount={36} episodes={meta.episodes} related={[]}
@@ -130,7 +131,7 @@ function Probe() {
     <Sheet open={panel === "more"} label="播放设置" z="playback-settings-overlay" onClose={() => setPanel(null)}>
       <PlaybackSettingsPanel
         rate={rate} onRate={setRate} preferHevc={preferHevc} onPreferHevc={setPreferHevc}
-        portraitFit={portraitFit} onPortraitFit={setPortraitFit}
+        videoFit={portraitFit} onVideoFit={setPortraitFit}
         muted={muted} onToggleMuted={() => setMuted(value => !value)}
         onLock={() => { setPanel(null); setLocked(true); }}
         collected={collected} onFav={() => setCollected(value => !value)}

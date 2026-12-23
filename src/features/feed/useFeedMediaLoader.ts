@@ -30,8 +30,17 @@ type PlayGuard = {
   playKey: string;
 };
 
+function episodeDisplayTitle(episode: Episode | undefined): string | undefined {
+  if (typeof episode?.title !== "string") return undefined;
+  const title = episode.title.trim();
+  if (!title) return undefined;
+  // The player already shows the episode number separately.
+  const numberOnly = /^(?:第\s*(\d+)\s*集|(?:ep(?:isode)?\.?\s*)?(\d+))$/i.exec(title);
+  return numberOnly && Number(numberOnly[1] ?? numberOnly[2]) === episode.ep_num ? undefined : title;
+}
+
 /** 统一视图模型：视频与图文帖子共用同一套播放界面 */
-export function buildFeedMeta(kind: "video" | "post", detail: Detail | undefined, post: Post | undefined): FeedMeta {
+export function buildFeedMeta(kind: "video" | "post", detail: Detail | undefined, post: Post | undefined, currentEpisode: Episode | undefined): FeedMeta {
   return kind === "post"
     ? {
         title: post?.title || "",
@@ -48,6 +57,7 @@ export function buildFeedMeta(kind: "video" | "post", detail: Detail | undefined
       }
     : {
         title: detail?.title || "",
+        episodeTitle: (detail?.episodes?.length ?? 0) > 1 ? episodeDisplayTitle(currentEpisode) : undefined,
         cover: detail?.cover?.trim() || "", cover_fallbacks: detail?.cover_fallbacks,
         desc: detail?.description || "",
         author: detail?.author?.name || "",
@@ -479,6 +489,7 @@ export function useFeedMediaLoader({
 
   /* 当前集起播后按 episodes 数组顺序与有效片尾窗口预取下一集，进入预热窗口再预热下一集媒体与（含跳过片头时的）目标分片。 */
   const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
+  const currentEpisode = curEpIndex >= 0 ? episodes[curEpIndex] : undefined;
   const nextEpisodeNum = curEpIndex >= 0 ? episodes[curEpIndex + 1]?.ep_num : undefined;
   const nextEpKey = nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
   const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
@@ -544,5 +555,5 @@ export function useFeedMediaLoader({
     playDanmaku: playDanmaku[playKey],
   });
 
-  return { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities, danmaku };
+  return { currentEpisode, nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities, danmaku };
 }

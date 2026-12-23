@@ -415,7 +415,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     onClick={() => void selectSource(src.id, displayName, src.active)}
                     className={`${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
                       src.active
-                        ? "bg-primary/14 ring-1 ring-primary/45 text-on"
+                        ? "bg-pc text-on-pc inset-ring inset-ring-accent"
                         : "bg-s2 text-on"
                     }`}
                   >
@@ -440,7 +440,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                           </>
                         )}
                         <span className="text-[14px] font-semibold truncate">{displayName}</span>
-                        <span className="shrink-0 text-[11px] font-mono text-dim">v{src.version}</span>
+                        <span className={`shrink-0 text-[11px] font-mono ${src.active ? "text-on-pc" : "text-dim"}`}>v{src.version}</span>
                         {isDemoOfflineSource(src) && (
                           <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("common.demo")}</span>
                         )}
@@ -457,7 +457,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                       {switching ? (
                         <span className="text-mut">{tr("settings.switching")}</span>
                       ) : src.active ? (
-                        <span className="inline-flex items-center gap-1 text-primary">
+                        <span className="inline-flex items-center gap-1">
                           <ICheck size={15} aria-hidden="true" />
                           <span>{tr("common.active")}</span>
                         </span>

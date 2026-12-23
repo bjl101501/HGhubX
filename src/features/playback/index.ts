@@ -1,3 +1,4 @@
+export { useVideoFit } from "./videoFit";
 export { default as Player } from "./Player";
 export { default as PlayerControls } from "./PlayerControls";
 export { default as PlaybackLock, playbackLockRightInset } from "./PlaybackLock";

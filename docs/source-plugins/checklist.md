@@ -44,10 +44,10 @@
 | 模块 | 必须核实并做全的细节（防偷懒 / 防漏项） |
 | :--- | :--- |
 | **首页功能**（`home` / `shortcuts`） | 锁定正文列表主容器与独立卡片节点（禁整页裸抓 `<a>`、禁误取作者头像当封面）；完整提取标题、缩略图 `cover`（优先 `srcset`）+ `cover_fallbacks`、简介、标签、集数、热度、评分、完结态；按海报比例设置 `media.coverAspect`（竖版短剧填 `"portrait"`）；核实第 1/2 页真实分页参数且越界返空；站点首页有「最新/热门/推荐」等分区时配齐 `manifest.catalog.shortcuts` |
-| **搜索功能**（`search`） | 接入真实搜索接口/页面并核实**搜索第 2 页真实分页路径**（禁硬猜 `?page=`）；固定回传 `keyword: q`，空词或 0 命中严格返 `items: [], pages: 0, total: 0`；限定搜索结果主容器（排除底部猜你喜欢/热榜），避免仅按标题子串误杀标签/演员命中；开 `posts: true` 时同步处理 `kind: "post"`；仅支持精确编号时在 `manifest.description` 明示 |
+| **搜索功能**（`search`） | 接入真实搜索接口/页面并核实**搜索第 2 页真实分页路径**（禁硬猜 `?page=`）；固定回传 `keyword: q`，空词或 0 命中严格返 `items: [], pages: 0, total: 0`；限定搜索结果主容器（排除底部猜你喜欢/热榜），避免仅按标题子串误杀标签/演员命中；开 `posts: true` 时同步处理 `kind: "post"`（纯图文源默认接收 `kind: "post"`，混合站在 `kind: "video"` 或各列表混排帖子须加 `kind: "post"`）；仅支持精确编号时在 `manifest.description` 明示 |
 | **分类体系**（`catalog.categories`） | 站点有频道/分区/剧种时**必须开启**并接入全部主要频道（不得只配 1～2 个敷衍）：成对声明非空 `manifest.catalog.channels`（含频道内二级分类 `sorts`），有动态全部分类接口另实现 `categories()`；支持列表排序（最新/最热/评分）时在顶层声明 `manifest.catalog.sorts` 并在 `category({ cate, page, size, sort, order })` 同时正确消费 `sort` 与 `order`；多频道实测返回各自真实数据 |
 | **标签体系**（`catalog.tags` 与 `tags` 字段） | 站点有标签页/按标签筛选时**必须开启**并做全 `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` 三件套（含翻页与顶层 `catalog.sorts`）；注意客户端传给 `tagVideos` 的 `tag` 是 **`TagItem.name`（显示名）而非 `slug`/`id`**，脚本须维护名称到上游参数的映射；`tags()` 建议填准 `video_count`；同时确保列表卡片与 `detail()` 的 `tags` 真实提取非空 |
-| **详情与多集播放**（`detail` / `playback`） | 详情元数据（简介、标签、完结态、作者、计数）限定在详情主区域提取并剥离「剧情简介：」等前缀；`episodes[].ep_num` 为 1 起始真实集号（不为纯图文贴造假集）；`playback({ id, ep })` 按真实 `ep` 定位且越界 `ep` 必须 `throw`，**实测第 1 集与第 2+ 集**，`capabilities.playback` 开关覆盖全部真实流格式；扩展能力（专题 `topics`、榜单 `rank`+`searchHot` 按 `kind` 映射、相关 `related`、评论 `comments`/`commentSend`、作者、图文 `posts`）站点有就按[参考 A](#参考-a能力声明与导出方法-11-对照表)补全 |
+| **详情与多集播放**（`detail` / `playback`） | 详情元数据（简介、标签、完结态、作者、计数）限定在详情主区域提取并剥离「剧情简介：」等前缀；`episodes[].ep_num` 为 1 起始真实集号（纯图文源无需声明 `detail.episodes`/`playback`，直接声明 `search: true` + `posts: true` 并导出 `post({ id })`，严禁为纯图文贴造假集）；`playback({ id, ep })` 按真实 `ep` 定位且越界 `ep` 必须 `throw`，**实测第 1 集与第 2+ 集**，`capabilities.playback` 开关覆盖全部真实流格式；扩展能力（专题 `topics`、榜单 `rank`+`searchHot` 按 `kind` 映射、相关 `related`、评论 `comments`/`commentSend`、作者、图文 `posts`）站点有就按[参考 A](#参考-a能力声明与导出方法-11-对照表)补全 |
 | **是否需要登录与注册细节**（`account` / `manifest.account`） | 必须实查**第 2 集及以上**、高清画质、评论、收藏/历史是否需登录（勿因第 1 集免费就误判无需登录）；站点开放登录/注册且可解锁内容时开启 `account: true` 并按真实页面声明 `manifest.account`：① 登录标识（用户名/邮箱/手机号）与密码长度规则（`minLength`/`maxLength`/`hint`）；② **注册确认密码（输入两次）**：HGhubX 软件默认注册页**只需输入一次密码**，若站点注册需要输入两次确认密码，**必须在源清单 `manifest.account.register.fields` 中通过 `confirmOf` 声明确认密码字段**，若不需要输入两次则保持单次密码字段即可，不开放注册设 `register.enabled: false`；③ 核实邮箱/短信验证码（`type: "code"` + `authSendCode`）、图形验证码（`type: "captcha"` + `authCaptcha`）及邀请码等字段；④ 按实有云端能力设置 `manifest.account.features`（`favorites`/`history`/`following`/`profile`）；⑤ 凭据一律走宿主 `SessionStore`（`host.auth.token`），禁写 `host.storage`，并按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)完成真实端到端闭环验收 |
 
 ### 步骤 2：同时写入 `./mysource/manifest.json` 与 `./mysource/source.js`
@@ -230,9 +230,9 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 | `manifest.capabilities` 开关 | 必选导出方法 | 最容易写错的点 |
 | :--- | :--- | :--- |
 | `home: true` | `home({ page, size })` | 客户端「检测」默认调它，第 1 页必须返回 ≥ 1 条；翻页越界须返回 `items: []` |
-| `search: true` | `search({ q, page, size, kind })` | 必须回传 `keyword: q`；仅当上游乱码词兜底吐热榜时加本地过滤，避免误杀演员/别名命中 |
-| `detail.episodes: true` | `detail({ id })` | `episodes[].ep_num` 是从 1 起始的正整数集号；未知 ID 必须 `throw`，禁回退第 1 条 |
-| `playback.hls` 或 `mp4: true` | `playback({ id, ep })` | 按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
+| `search: true` | `search({ q, page, size, kind })` | 必须回传 `keyword: q`；纯图文源默认接收 `kind: "post"`；混合站若在视频结果混排帖子须标注 `kind: "post"` 并启用 `posts: true`；仅当上游乱码词兜底吐热榜时加本地过滤，避免误杀演员/别名命中 |
+| `detail.episodes: true` | `detail({ id })` | 仅在线视频源必选（纯图文源可省略）；`episodes[].ep_num` 是从 1 起始的正整数集号；未知 ID 必须 `throw`，禁回退第 1 条 |
+| `playback.hls` 或 `mp4: true` | `playback({ id, ep })` | 仅在线视频源必选（纯图文源可省略）；按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
 | `catalog.categories: true` | `category({ cate, page, size, sort, order?, jsonOnly })`（可选 `categories()`） | 须在 `manifest.catalog.channels` 声明频道列表 `[{ id, label, icon? }]`（满足 `verify-source.mjs` 校验与频道展示）；另可实现可选 `categories()` 返回 `{ items: { id, name }[] }`，在标准版分类总览顶部额外展示「全部分类」；`category()` 只返回 `{ items, pagination }`；不支持专题须显式写 `"topics": false` |
 | `catalog.topics: true` | `topics()`、`topic({ slug, page, size })` | `TopicCard` 须有 `id`、`slug`、`title`、`cover`；`topic()` 返回 `{ topic, videos }` |
 | `catalog.tags: true` | `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` | `tagVideos` 收到的 `tag` 是 `TagItem.name`（显示名）而非 `slug`；`tags()` 建议填准 `video_count` |
@@ -240,7 +240,7 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 | `catalog.authors: true` | `popularAuthors()`、`user()`、`userStats()`、`userVideos()` | 作者主页与列表均使用稳定正整数作者 ID |
 | `detail.related: true` | `related({ id })` | 返回 `{ items: VideoCard[] }`，去重并排除失效条目 |
 | `detail.comments: true` | `comments({ id, ep, page, size })`（有 `posts` 时补 `postComments`） | 返回 `{ ep, items, pagination }`；评论时间字段是 `time`，头像字段是 `avatar` |
-| `posts: true` | `posts()`、`post()`（按需补分类/标签/播放方法） | 同步在 `search` 中处理 `kind: "post"` |
+| `posts: true` | `posts()`、`post()`（按需补分类/标签/播放方法） | 同步在 `search` 中处理 `kind: "post"`；列表/搜索混排帖子时为条目加 `kind: "post"`；纯图文源仅需 `search: true` + `posts: true` |
 | `account: true` | `login()`、`logout()`、`me()` 与实际支持的互动/历史方法 | 多集源第 2 集起仅需登录即可解锁时必须启用本能力并声明 `manifest.account`；登录态交由宿主 `SessionStore`（`host.auth.token`），禁存 `host.storage` |
 | `lines: true` | `discoverMirrors()`、`probeLine({ baseUrl })` | `discoverMirrors` 只返回业务镜像 HTTPS origin，不返回媒体 CDN |
 
@@ -599,9 +599,9 @@ login: function (input) {
 
 - [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、填写真实署名禁留占位词 `"author"`、`description` 与实际开启的能力一致、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路、`media.coverAspect` 匹配实际海报比例），`source.js` QuickJS 禁用 API 为 0。
 - [ ] **首页完善度**：锁定主列表与单卡容器（无轮播隐藏链接占位、白图假标题或误取作者头像），卡片元数据（标题、缩略图 `cover`、简介、标签、集数、热度、完结态）完整；第 1 页 ≥ 1 条且第 1/2 页无重复、越界返空；站点有首页快捷分区时已配 `manifest.catalog.shortcuts`。
-- [ ] **搜索完善度**：`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`（且不误杀标签/演员命中）；启用 `posts` 时支持 `kind: "post"`。
+- [ ] **搜索完善度**：`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`（且不误杀标签/演员命中）；启用 `posts` 时支持 `kind: "post"`（混排帖子条目带 `kind: "post"` 且按 `kind:id` 去重，纯图文源默认以 `kind: "post"` 验收）。
 - [ ] **分类与标签完善度**：凡站点存在导航分类、频道栏或分类接口，已启用 `catalog.categories: true`、完整配置非空 `manifest.catalog.channels`（含频道内二级 `sorts`）、顶层 `catalog.sorts` 及按需 `categories()`，实测多个频道与排序均返回差异化真实数据；站点有标签筛选时已启用 `catalog.tags: true` 并做全 `tags()`、`hotTags()`、`tagVideos()`（正确处理 `TagItem.name` 入参与分页/排序，卡片与详情 `tags` 非空）。
-- [ ] **详情、多集播放与扩展模块**：冷沙箱直调 `detail({ id })` 返回准确详情元数据与 1 起始真实 `episodes`（不为纯图文贴造假集），未知 ID 与越界 `ep` 均明确抛错；封面返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达，并实测**第 1 集与第 2+ 集**；站点真实具备的专题、榜单+热搜（按 `kind` 映射）、相关推荐、评论、作者或图文帖子均已接入不漏项。
+- [ ] **详情、多集播放与扩展模块**：视频源冷沙箱直调 `detail({ id })` 返回准确详情元数据与 1 起始真实 `episodes`（纯图文源无需 `detail.episodes`/`playback`，冷沙箱直调 `post({ id })` 验证），未知 ID 与越界 `ep` 均明确抛错；混排站须确保 `kind: "post"` 条目可被 `post({ id })` 直开；封面返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；视频源 `playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达，并实测**第 1 集与第 2+ 集**；站点真实具备的专题、榜单+热搜（按 `kind` 映射）、相关推荐、评论、作者或图文帖子均已接入不漏项。
 - [ ] **账号与注册表单细节（多集源第 2 集起需登录时必须启用 `account: true`）**：已按站点真实页面声明 `manifest.account`（登录标识、密码长度、验证码、`features`，以及注册需要输入两次确认密码时在源清单 `register.fields` 声明 `confirmOf`、不需要时保持单次密码、不开放注册设 `register.enabled: false`），并通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，清理测试互动记录且未把凭据写入 `host.storage` 或日志。
 - [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读校验与 SHA-256 一致且 ≤ 2 MiB。
 - [ ] **教训沉淀**：本次抓取、解析或排障若遇到 [`lessons.md`](lessons.md) 未覆盖的新通用坑，已按脱敏格式追加记录（或仓库外交付时在总结中列出建议沉淀条目）。

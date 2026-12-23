@@ -174,8 +174,9 @@ export interface SourceCapabilities {
   home?: boolean;
   search: true;
   catalog?: { categories?: boolean; topics?: boolean; tags?: boolean; rankings?: boolean; authors?: boolean };
-  detail: { episodes: true; related?: boolean; comments?: boolean };
-  /** 声明任意 network origin 的包至少要支持 hls、mp4 之一；qualities 表示源会返回动态多档画质列表；subtitles 为保留字段，当前暂未启用。 */
+  /** 在线视频源须启用 `detail.episodes: true` 与至少一种播放格式；纯图文源只需 `search: true` 与 `posts: true`，无需伪造 `detail.episodes` 或 `playback`。 */
+  detail?: { episodes?: boolean; related?: boolean; comments?: boolean };
+  /** 联网视频源至少要支持 hls、mp4 之一；纯图文源可省略或全置 false；qualities 表示源会返回动态多档画质列表；subtitles 为保留字段，当前暂未启用。 */
   playback?: { hls?: boolean; mp4?: boolean; subtitles?: boolean; qualities?: boolean };
   posts?: boolean;
   account?: boolean;
@@ -580,7 +581,12 @@ export interface SourceAuthor {
   followers?: number;
 }
 export interface SourceVideoCard {
+  /** Stable series identifier within this source; preserve large IDs as strings. */
+  series_id?: string;
+  season?: number;
   id: SourceId;
+  /** 可选内容类型：缺省为 `"video"`；设为 `"post"` 时须同时开启 `capabilities.posts: true` 并实现 `post({ id })`。在搜索与列表（频道、专题、标签、关注、作者作品、相关推荐）中会渲染为帖子卡片并直接打开图文详情，按 `kind:id` 独立去重且不会混入视频滑动 Feed；竖屏全屏 `home()` 会自动跳过 `"post"` 条目。 */
+  kind?: "video" | "post";
   title: string;
   cover: string;
   /** 主封面加载失败时客户端按序尝试的备选 HTTPS 封面地址。 */
@@ -605,6 +611,10 @@ export interface SourceVideoCard {
 }
 export interface SourceEpisode { ep_num: number; title: string; duration: number; status: number }
 export interface SourceVideoDetail {
+  /** Stable series identifier within this source; preserve large IDs as strings. */
+  series_id?: string;
+  season?: number;
+  seasons?: SourceVideoCard[];
   id: SourceId;
   title: string;
   description: string;
@@ -820,7 +830,7 @@ export interface SourcePost {
 }
 export interface SourceSearchRequest extends SourcePageRequest {
   q: string;
-  /** 省略或为 null 时搜索视频。 */
+  /** 省略或为 null 时搜索视频；纯图文源默认传入 `"post"`；混合站可在 `"video"` 结果条目中标注 `kind: "post"` 以直开图文详情。 */
   kind?: "video" | "post" | null;
 }
 export interface SourceSearchResult<T> extends SourcePage<T> { keyword: string }
@@ -997,7 +1007,8 @@ export interface SourcePlugin {
   init?: SourceMethod<NoInput, WriteResult>;
   home?: SourceMethod<SourcePageRequest, SourcePage<SourceVideoCard>>;
   search: SourceMethod<SourceSearchRequest, SourceSearchResult<SourceVideoCard> | SourceSearchResult<SourcePost>>;
-  detail: SourceMethod<ById, SourceVideoDetail>;
+  /** 在线视频源必选；纯图文源可省略（改为实现 `post({ id })`）。 */
+  detail?: SourceMethod<ById, SourceVideoDetail>;
   playback?: SourceMethod<ByEpisode, SourcePlayback>;
 
   category?: SourceMethod<CategoryRequest, SourcePage<SourceVideoCard>>;

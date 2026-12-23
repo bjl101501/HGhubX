@@ -1,5 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../shared/api/api";
+import { isPostsOnlyCapabilities, resolveCardKind } from "../shared/api/cardKind";
 import type { VideoCard } from "../shared/api/types";
 import { tr, trDynamic, useLocale } from "../shared/i18n";
 import { organizationEntry, sourceDisplayName } from "../shared/model/sourceOrganization";
@@ -407,23 +408,25 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
           if (!target) break;
           const label = sourceDisplayName(target, organization);
           try {
-            const res = await api.sourceSearch<VideoCard>(target.id, kw, 1, 12, "video");
+            const queryKind = isPostsOnlyCapabilities(target.capabilities) ? "post" : "video";
+            const res = await api.sourceSearch<VideoCard>(target.id, kw, 1, 12, queryKind);
             if (crossSeqRef.current !== seq) return;
             const raw = Array.isArray(res?.items) ? res.items : [];
             const mapped: CrossTvItem[] = [];
-            const seen = new Set<number>();
+            const seen = new Set<string>();
             for (const video of raw) {
-              if (!video || !Number.isSafeInteger(video.id) || seen.has(video.id)) continue;
-              seen.add(video.id);
+              const itemKind = queryKind === "post" ? "post" : resolveCardKind(video);
+              const dedupKey = `${itemKind}:${video?.id}`;
+              if (!video || !Number.isSafeInteger(video.id) || seen.has(dedupKey)) continue;
+              seen.add(dedupKey);
               const content: TvContent = {
                 id: video.id,
-                kind: "video",
+                kind: itemKind,
                 title: video.title,
                 cover: video.cover,
                 coverFallbacks: video.cover_fallbacks,
                 tags: Array.isArray(video.tags) ? video.tags : [],
-                score: video.score,
-                episodeCount: video.episode_count,
+                ...(itemKind === "video" ? { score: video.score, episodeCount: video.episode_count } : {}),
                 hot: video.hot ?? 0,
               };
               if (blockReason(content.tags, context.current.preferences)) continue;

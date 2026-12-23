@@ -1,0 +1,26 @@
+.season-bar .ios-shelf-wrap.is-contained .ios-shelf-rail {
+  position: relative;
+  margin-inline: 0;
+  padding: 4px;
+  scroll-padding-inline: 4px;
+  gap: 6px;
+}
+
+.season-bar .ios-filter-pill {
+  max-width: min(10rem, 100%);
+  padding: 0 10px;
+  font-size: 12px;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.season-bar .ios-filter-pill:focus-visible {
+  outline-offset: 0;
+}
+
+.season-bar .ios-shelf-arrow.ios-icon-button {
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 36px;
+}

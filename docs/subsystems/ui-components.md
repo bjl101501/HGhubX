@@ -17,6 +17,7 @@
 ## 平台和评审规则
 
 - 标准版共享语义组件和主题变量，主题与端形态差异在组件或样式层处理，不在页面硬编码颜色、复制组件外观。Android 原生主题及 WebView 降级见[平台壳](platform-shells.md)。
+- [快捷切源](../../src/features/settings/SourceQuickSwitcher.tsx)的当前源使用配对的 `bg-pc` / `text-on-pc`，名称、版本号和「使用中」标记均按选中容器配色，不依赖主色的透明度混合。
 - 移动端窄屏多选项与操作按钮组优先使用等宽网格而非零散换行：设置与弹幕密度等 4–6 项单选复用 `.ios-option-grid`（`data-count` 12 列平衡排布，避免长文案截断和单颗孤儿按钮）；[`ErrorRecoveryActions`](../../src/shared/ui/ErrorRecoveryActions.tsx) 在非紧凑 `variant="overlay"` 卡片内自动铺开为对称双列网格（3 项时较宽的站点验证按钮占满整行），并与全宽主按钮对齐。
 - 桌面与移动端播放器控制条按语义分组并保持高度一致：桌面右侧依次为「流与弹幕 → 分隔线 → 音量与工具 → 分隔线 → 视口与全屏」；移动端全屏底栏右侧按「文字参数胶囊 → 圆形图标按钮」收拢并统一 38px 可见高度（触控热区保留 44px）。
 - TV 是独立版，复用 [`TvModal`、`TvStatus`、`TvCard`、`TvCoverImg`](../../src/tv/ui.tsx) 和[遥控器焦点管理](../../src/tv/remote.ts)；不把触屏 `Sheet` 或普通网页下拉直接搬到 TV。

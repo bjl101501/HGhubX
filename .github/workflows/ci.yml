@@ -111,6 +111,8 @@ jobs:
         run: pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json
       - name: Shell purity
         run: node scripts/check-shell-purity.mjs
+      - name: Telegram delivery (offline)
+        run: python3 scripts/test-telegram-release.py
       - name: Apple workflows
         run: node scripts/check-apple-workflows.mjs
       - name: Build frontend

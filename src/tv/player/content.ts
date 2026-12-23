@@ -1,9 +1,27 @@
 import type { Detail, PlayInfo, Post } from "../../shared/api/types";
 import { tr } from "../../shared/i18n";
-import { needsLibraryMetadata, type TvContent } from "../model";
+import { needsLibraryMetadata, type TvContent, type TvProgress } from "../model";
 
 export type TvPart = { id: string; label: string; duration?: number };
 export type TvStreams = { main: string; hevc?: string };
+
+/** Season changes use exactly the same resume point as the detail play button. */
+export function resolveTvResume(parts: TvPart[], key: string, progress?: TvProgress) {
+  const index = progress?.key === key ? parts.findIndex(part => part.id === progress.part) : -1;
+  const matched = parts[index];
+  if (!matched || !progress) {
+    return { firstPart: parts[0]?.id, resumeSeconds: 0, resumable: false, nextPart: undefined };
+  }
+  const duration = matched.duration ?? 0;
+  const finished = duration > 0 && progress.seconds >= Math.max(1, duration - 3);
+  const nextPart = finished ? parts[index + 1] : undefined;
+  return {
+    firstPart: nextPart?.id ?? matched.id,
+    resumeSeconds: !finished && progress.seconds > 0 ? progress.seconds : 0,
+    resumable: true,
+    nextPart,
+  };
+}
 
 export function detailContent(base: TvContent, value: Detail | Post): TvContent {
   const coverFallbacks = value.cover_fallbacks?.length ? value.cover_fallbacks : base.coverFallbacks;

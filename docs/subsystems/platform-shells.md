@@ -89,6 +89,9 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    对每个 selector 均经 `respondsToSelector:` 守卫后设置 `setPrefersStatusBarHidden:`、
    `setPrefersHomeIndicatorAutoHidden:` 与 `setPreferredScreenEdgesDeferringSystemGestures:`（全屏开启时为
    `UIRectEdgeBottom` = `4`，退出恢复 `0`）；无需 method swizzling，也不新增 Cargo 依赖。
+   状态栏图标颜色独立于显隐。`set_system_bar_theme` 将应用当前深浅色（含视频、扫码等黑底界面的临时覆盖）传给
+   [ios_status_bar.m](../../src-tauri/src/ios_status_bar.m)，仅给 Tao 根控制器补充 `preferredStatusBarStyle`，按实例保存并刷新。
+   深色背景使用浅色图标，浅色背景使用深色图标，回到前台重新同步。不要覆盖整窗外观，否则会干扰「跟随系统」读取的 `prefers-color-scheme`。
 4. `VideoSurface` 在 iOS 上不使用 `hg://`，而是先调 `media_http_origin()`，并在 `connectNativeMedia` 赋值 `video.src` 前设置 `crossOrigin="anonymous"`（与 `ios_media_http` 的 CORS 校验/响应头配合支持「微光效果」等画布采样）。后端在第一次请求时
    绑定 `127.0.0.1:0`，生成 32 字节随机 capability，返回
    `http://127.0.0.1:<port>/<capability>`；URL 必须带这个前缀，Host 必须精确等于该端口，

@@ -4,6 +4,8 @@ import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
 import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
 import type { PlaybackClock } from "./playbackClock";
+import { VideoFitButton } from "./VideoFitButton";
+import type { VideoFit } from "./videoFit";
 import { PLAYBACK_RATES } from "./playbackRates";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
@@ -23,6 +25,8 @@ function IHelpCircle({ size = 18, strokeWidth = 1.7 }: { size?: number; strokeWi
 }
 
 type Props = {
+  videoFit: VideoFit;
+  onVideoFit: (fit: VideoFit) => void;
   paused: boolean;
   clock: PlaybackClock;
   duration: number;
@@ -201,7 +205,7 @@ function DesktopTimecode({ clock, previewStore, duration, active }: {
 }
 
 export default function PlayerControls({
-  paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
+  videoFit, onVideoFit, paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
   portraitDockVisible = false, portraitDocked = false, portraitDockBusy = false, pipVisible = false, pipActive = false, hasDock = false, dockInset = 0,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
@@ -472,6 +476,7 @@ export default function PlayerControls({
         )}
         {infoExtraControls}
         <span className="player-control-sep" aria-hidden="true" />
+        <VideoFitButton fit={videoFit} onChange={onVideoFit} />
         {!fullscreen && !portraitDocked && onTheater && (
           <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("feed.theaterMode")} aria-pressed={theater}
             data-tooltip={tr("player.theaterModeT")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>

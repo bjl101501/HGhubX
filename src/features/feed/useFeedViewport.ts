@@ -218,8 +218,6 @@ export function useFeedViewport({
   }, [isDesktop]);
   /* 进出全屏过渡期多次续播，防止 iOS 把播放打断 */
   const keepAliveTimers = useRef<number[]>([]);
-  /* 竖屏下看横屏视频：contain = 完整显示，cover = 放大铺满 */
-  const [portraitFit, setPortraitFit] = useState<"contain" | "cover">("contain");
 
   const curId = effectiveVideoIds[index];
   const allowed = isItemAllowed(curId);
@@ -1191,8 +1189,6 @@ export function useFeedViewport({
     vpLandscape,
     duo,
     orientTransition,
-    portraitFit,
-    setPortraitFit,
     onScroll,
     go,
     dragFeed,

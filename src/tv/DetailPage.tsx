@@ -8,7 +8,8 @@ import { useTvDisplay } from "./display";
 import { useTvActions, useTvSource } from "./TvProvider";
 import { focusElement, useRemoteScope } from "./remote";
 import { TvCoverImg, TvModal, useTvLanCookieSync } from "./ui";
-import { detailContent, postParts, videoParts, type TvPart } from "./player/content";
+import { detailContent, postParts, resolveTvResume, videoParts, type TvPart } from "./player/content";
+import { TvSeasonModal, useTvSeasons } from "./TvSeasons";
 import { hasPlaybackCapability, isDemoOfflineSource } from "../shared/lib/demoSource";
 import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
 import TvHandoffModal from "./TvHandoffModal";
@@ -21,13 +22,14 @@ type Props = {
   favorite: boolean;
   onFavorite: (content: TvContent) => void | Promise<void>;
   onPlay: (content: TvContent, part: string, resumeSeconds?: number) => void;
+  onSeason?: (content: TvContent) => void;
   onBack: () => void;
   onMetadata?: (content: TvContent) => void;
 };
 
-type Loaded = { request: string; content: TvContent; parts: TvPart[] };
+type Loaded = { request: string; content: TvContent; parts: TvPart[]; detail?: Detail };
 
-export default function DetailPage({ content, sourceKey, progress, favorite, onFavorite, onPlay, onBack, onMetadata }: Props) {
+export default function DetailPage({ content, sourceKey, progress, favorite, onFavorite, onPlay, onSeason, onBack, onMetadata }: Props) {
   const { activeSource } = useTvSource();
   const { notifySyncNotice } = useTvActions();
   const openLanCookieSync = useTvLanCookieSync();
@@ -42,6 +44,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const [more, setMore] = useState(false);
   const [synopsis, setSynopsis] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
+  const [seasonRequest, setSeasonRequest] = useState("");
   const [descOverflows, setDescOverflows] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [favoritePending, setFavoritePending] = useState(false);
@@ -59,9 +62,12 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const displayed = sourceReady && loaded?.request === request ? loaded : null;
   const item = displayed?.content ?? { ...content, title: tr("tv.loadingFromCurrentSource"), cover: "", description: undefined, score: undefined };
   const blocked = preferences.blockReason(item.tags);
+  const seasonDetail = !blocked && onSeason ? displayed?.detail : undefined;
+  const seasonOpen = seasonRequest === request && !!seasonDetail;
+  const series = useTvSeasons(seasonDetail, sourceKey, seasonOpen);
 
   useEffect(() => {
-    const changed = () => { transportEpoch.current++; setLoaded(null); setMore(false); setSynopsis(false); };
+    const changed = () => { transportEpoch.current++; setLoaded(null); setMore(false); setSynopsis(false); setSeasonRequest(""); };
     window.addEventListener("hg:line-changed", changed);
     window.addEventListener("hg:proxy-changed", changed);
     window.addEventListener("hg:source-changed", changed);
@@ -92,7 +98,8 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
         setLoaded({ request, content: resolved, parts: [] }); return;
       }
       if (content.kind === "video") {
-        setLoaded({ request, content: resolved, parts: videoParts(value as Detail) });
+        const detail = value as Detail;
+        setLoaded({ request, content: resolved, parts: videoParts(detail), detail });
       } else {
         // Resolve segment identities only. The URLs stay in this request and are never saved.
         const playback = await api.postPlayback(content.id);
@@ -146,14 +153,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   });
 
   const parts = displayed?.parts ?? [];
-  const matchedIndex = progress?.key === key ? parts.findIndex(part => part.id === progress.part) : -1;
-  const matchedPart = matchedIndex >= 0 ? parts[matchedIndex] : undefined;
-  const resumable = !!matchedPart;
-  const finishedCurrent = resumable && !!matchedPart?.duration && matchedPart.duration > 0
-    && progress!.seconds >= Math.max(1, matchedPart.duration - 3);
-  const nextPart = finishedCurrent ? parts[matchedIndex + 1] : undefined;
-  const resumeSeconds = resumable && !finishedCurrent && progress!.seconds > 0 ? progress!.seconds : 0;
-  const firstPart = nextPart ? nextPart.id : resumable ? progress!.part : parts[0]?.id;
+  const { firstPart, resumeSeconds, resumable, nextPart } = resolveTvResume(parts, key, progress);
 
   useEffect(() => {
     if (!displayed || !firstPart || !allowPlayback || blocked) return;
@@ -272,6 +272,11 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                 >
                   {favorite ? tr("account.unfavorite") : tr("common.favorite")}
                 </button>
+                {seasonDetail && (
+                  <button data-tv-focus={`detail:${key}:seasons`} onClick={() => setSeasonRequest(request)}>
+                    {tr("series.seasons")}
+                  </button>
+                )}
                 {displayed && item.description && descOverflows && (
                   <button data-tv-focus={`detail:${key}:synopsis`} onClick={() => setSynopsis(true)}>
                     {tr("tv.fullIntro")}
@@ -351,6 +356,14 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
             </div>
           )}
         </>
+      )}
+      {seasonOpen && onSeason && (
+        <TvSeasonModal
+          series={series}
+          currentId={content.id}
+          onSeason={onSeason}
+          onClose={() => setSeasonRequest("")}
+        />
       )}
       {synopsis && !blocked && item.description && (
         <TvModal id={`detail-synopsis:${key}`} title={tr("tv.fullIntro")} onClose={() => setSynopsis(false)}>

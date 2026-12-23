@@ -1,6 +1,7 @@
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isMobile } from "../../shared/api/api";
+import { isPostCard } from "../../shared/api/cardKind";
 import { isSiteAccessError, isSiteVerificationRequired } from "../../shared/api/errorFormat";
 import type { VideoCard } from "../../shared/api/types";
 import { playbackLogEnabled, tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
@@ -107,11 +108,11 @@ async function fetchPinnedTagsBatch(
       visited.add(nextPage);
       try {
         let res = await api.tagVideos(tag, nextPage, 30);
-        let list = res?.items || [];
+        let list = (res?.items || []).filter((x) => !isPostCard(x));
         if (!list.length && nextPage > 1 && !visited.has(1)) {
           visited.add(1);
           res = await api.tagVideos(tag, 1, 30);
-          list = res?.items || [];
+          list = (res?.items || []).filter((x) => !isPostCard(x));
         }
         succeeded++;
         collected.push(...list);
@@ -314,7 +315,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             retryAfterScopeChange = requestPinnedKey !== pinnedKeyRef.current || !itemsRef.current.length;
             return;
           }
-          let list = res?.items || [];
+          let list = (res?.items || []).filter((x) => !isPostCard(x));
           if (!list.length && targetPage > 1 && !feedVisitedRef.current.has(1)) {
             pendingFeedPage = 1;
             feedVisitedRef.current.add(1);
@@ -323,7 +324,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
               retryAfterScopeChange = requestPinnedKey !== pinnedKeyRef.current || !itemsRef.current.length;
               return;
             }
-            list = res?.items || [];
+            list = (res?.items || []).filter((x) => !isPostCard(x));
           }
           const totalPages = res?.pagination?.pages ?? 0;
           if (totalPages >= 1) {

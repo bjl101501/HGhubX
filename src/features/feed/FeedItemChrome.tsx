@@ -1,5 +1,6 @@
 import { memo, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from "react";
 import { Button } from "../../shared/ui/ios/controls";
+import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
 import { Loader } from "../../shared/ui/ios/effects";
 import { fmt } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
@@ -31,6 +32,20 @@ function MobileTagHint() {
     <span>{tr("feed.tapToBrowseHoldToBlock")}</span>
     <Button type="button" className="current-video-tags-hint-dismiss"
       aria-label={tr("feed.dismissTagActionHint")} onClick={tagHint.dismiss}>{tr("feed.dontShowAgain")}</Button>
+  </div>;
+}
+
+export function FeedSkippingBlocked({ active }: { active: boolean }) {
+  return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
+    {active && <Loader className="w-9 h-9 spinner" label={tr("feed.skippingBlockedItem")} />}
+  </div>;
+}
+
+export function FeedEmpty({ active, onBack }: { active: boolean; onBack?: () => void }) {
+  return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
+    <span className="text-[14px] text-white/70">{tr("feed.noPlayableItemsInCurrentList")}</span>
+    <PreferenceStorageNotice className="mx-4 max-w-sm" />
+    {onBack && <Button onClick={onBack} className="min-h-11 rounded-full bg-white/10 px-5 text-white">{tr("common.back")}</Button>}
   </div>;
 }
 
@@ -321,7 +336,7 @@ const FeedItemChrome = memo(function FeedItemChrome({
               )}
             </div>
 
-            <p className="mt-1 text-[14px] leading-snug hg-ink-2 hg-ov-shadow clamp-2">{meta.title}</p>
+            <p className="mt-1 text-[14px] leading-snug hg-ink-2 hg-ov-shadow clamp-2">{meta.episodeTitle || meta.title}</p>
 
             {meta.desc && <p className="mt-1 text-[12px] leading-relaxed hg-ink-4 clamp-1">{meta.desc}</p>}
             <div className="mt-2 flex flex-wrap gap-2">
@@ -362,7 +377,7 @@ const FeedItemChrome = memo(function FeedItemChrome({
                 ) : (
                   <div className="mobile-video-author truncate">@{meta.author}</div>
                 ))}
-                <p className="text-[15px] font-semibold leading-snug hg-ink-2 hg-ov-shadow-strong clamp-2">{meta.title}</p>
+                <p className="text-[15px] font-semibold leading-snug hg-ink-2 hg-ov-shadow-strong clamp-2">{meta.episodeTitle || meta.title}</p>
                 {kind === "video" && (capabilities.detail.episodes ? (
                   <div className="min-w-0">
                     <Button type="button" onClick={() => setPanel("episodes")}

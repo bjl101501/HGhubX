@@ -143,8 +143,8 @@ mod imp {
     use std::sync::Mutex;
     use tauri::window::Color;
     use tauri::{
-        AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, Size, Theme,
-        WebviewUrl, WebviewWindowBuilder, WindowEvent,
+        AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition,
+        Position, Size, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
     };
 
     const GEOMETRY_FILE_NAME: &str = "ext_player_state.json";
@@ -164,6 +164,10 @@ mod imp {
         #[serde(default)]
         last_pos_y: Option<i32>,
         #[serde(default)]
+        last_center_x: Option<i32>,
+        #[serde(default)]
+        last_center_y: Option<i32>,
+        #[serde(default)]
         last_x_ratio: Option<f64>,
         #[serde(default)]
         last_y_ratio: Option<f64>,
@@ -177,6 +181,7 @@ mod imp {
         suppressed_destroy_gen: u64,
         open_seq: u64,
         last_pos: Option<PhysicalPosition<i32>>,
+        anchor_center: Option<PhysicalPosition<i32>>,
         last_ratio: Option<f64>,
         geometry: PersistedGeometry,
         geometry_loaded: bool,
@@ -200,6 +205,43 @@ mod imp {
         width: f64,
         height: f64,
         scale: f64,
+        phys_x: i32,
+        phys_y: i32,
+        phys_w: i32,
+        phys_h: i32,
+    }
+
+    impl WorkArea {
+        fn contains_phys_point(&self, px: i32, py: i32) -> bool {
+            px >= self.phys_x
+                && px <= self.phys_x.saturating_add(self.phys_w)
+                && py >= self.phys_y
+                && py <= self.phys_y.saturating_add(self.phys_h)
+        }
+
+        fn clamp_logical_pos(&self, raw_x: f64, raw_y: f64, win_w: f64, win_h: f64) -> (f64, f64) {
+            let max_x = (self.x + self.width - win_w).max(self.x);
+            let max_y = (self.y + self.height - win_h).max(self.y);
+            (
+                raw_x.clamp(self.x, max_x).round(),
+                raw_y.clamp(self.y, max_y).round(),
+            )
+        }
+
+        fn centered_logical_pos(
+            &self,
+            cx_logical: f64,
+            cy_logical: f64,
+            win_w: f64,
+            win_h: f64,
+        ) -> (f64, f64) {
+            self.clamp_logical_pos(
+                cx_logical - win_w * 0.5,
+                cy_logical - win_h * 0.5,
+                win_w,
+                win_h,
+            )
+        }
     }
 
     fn lock_runtime() -> std::sync::MutexGuard<'static, ExtPlayerRuntime> {
@@ -209,6 +251,11 @@ mod imp {
     fn arm_settle_grace(st: &mut ExtPlayerRuntime) {
         st.settle_until =
             Some(std::time::Instant::now() + std::time::Duration::from_millis(PROGRAMMATIC_SETTLE_MS));
+    }
+
+    fn in_settle_grace(st: &ExtPlayerRuntime) -> bool {
+        st.settle_until
+            .is_some_and(|until| std::time::Instant::now() < until)
     }
 
     fn compute_position_ratios(
@@ -284,6 +331,13 @@ mod imp {
                         }
                     }
                 }
+                if st.anchor_center.is_none() {
+                    if let (Some(cx), Some(cy)) = (geo.last_center_x, geo.last_center_y) {
+                        if cx > -10000 && cy > -10000 {
+                            st.anchor_center = Some(PhysicalPosition::new(cx, cy));
+                        }
+                    }
+                }
                 st.geometry = geo;
             }
             st.geometry_loaded = true;
@@ -312,17 +366,12 @@ mod imp {
         my_gen: u64,
         logical_size: Option<(f64, f64)>,
         outer_pos: Option<PhysicalPosition<i32>>,
+        outer_center: Option<PhysicalPosition<i32>>,
     ) {
         let pos_ratios = outer_pos.and_then(|p| compute_position_ratios(app, p, logical_size));
         let snapshot = {
             let mut st = lock_runtime();
-            if st.active_gen != my_gen {
-                return;
-            }
-            if st
-                .settle_until
-                .is_some_and(|until| std::time::Instant::now() < until)
-            {
+            if st.active_gen != my_gen || in_settle_grace(&st) {
                 return;
             }
             let mut changed = false;
@@ -368,6 +417,18 @@ mod imp {
                             st.geometry.last_y_ratio = Some(ry);
                             changed = true;
                         }
+                    }
+                }
+            }
+            if let Some(center) = outer_center {
+                if center.x > -10000 && center.y > -10000 {
+                    st.anchor_center = Some(center);
+                    if st.geometry.last_center_x != Some(center.x)
+                        || st.geometry.last_center_y != Some(center.y)
+                    {
+                        st.geometry.last_center_x = Some(center.x);
+                        st.geometry.last_center_y = Some(center.y);
+                        changed = true;
                     }
                 }
             }
@@ -682,10 +743,24 @@ mod imp {
                         } else {
                             None
                         };
-                        let outer_pos = GetWindowRect(hwnd, &mut wr)
-                            .ok()
-                            .map(|_| PhysicalPosition::new(wr.left, wr.top));
-                        record_user_geometry(&state.app, state.my_gen, logical_size, outer_pos);
+                        let (outer_pos, outer_center) = if GetWindowRect(hwnd, &mut wr).is_ok() {
+                            (
+                                Some(PhysicalPosition::new(wr.left, wr.top)),
+                                Some(PhysicalPosition::new(
+                                    (wr.left + wr.right) / 2,
+                                    (wr.top + wr.bottom) / 2,
+                                )),
+                            )
+                        } else {
+                            (None, None)
+                        };
+                        record_user_geometry(
+                            &state.app,
+                            state.my_gen,
+                            logical_size,
+                            outer_pos,
+                            outer_center,
+                        );
                     }
                     res
                 }
@@ -712,6 +787,64 @@ mod imp {
 
                 _ => DefSubclassProc(hwnd, msg, wparam, lparam),
             }
+        }
+
+        pub fn set_bounds_atomic(
+            win: &WebviewWindow,
+            anchor_center_phys: (f64, f64),
+            client_phys_size: (i32, i32),
+            area_phys: (i32, i32, i32, i32),
+        ) -> bool {
+            let (anchor_cx, anchor_cy) = anchor_center_phys;
+            let (client_phys_w, client_phys_h) = client_phys_size;
+            let (area_phys_x, area_phys_y, area_phys_w, area_phys_h) = area_phys;
+            win.with_webview(move |platform| unsafe {
+                let controller = platform.controller();
+                let mut wv_hwnd = HWND::default();
+                if controller.ParentWindow(&mut wv_hwnd).is_err() || wv_hwnd.is_invalid() {
+                    return;
+                }
+                let Ok(parent_hwnd) = GetParent(wv_hwnd) else {
+                    return;
+                };
+                if parent_hwnd.is_invalid() {
+                    return;
+                }
+                let mut cur_win = RECT::default();
+                let mut cur_cli = RECT::default();
+                let (nc_w, nc_h) = if GetWindowRect(parent_hwnd, &mut cur_win).is_ok()
+                    && GetClientRect(parent_hwnd, &mut cur_cli).is_ok()
+                {
+                    (
+                        ((cur_win.right - cur_win.left) - (cur_cli.right - cur_cli.left)).max(0),
+                        ((cur_win.bottom - cur_win.top) - (cur_cli.bottom - cur_cli.top)).max(0),
+                    )
+                } else {
+                    (0, 0)
+                };
+                let outer_w = (client_phys_w + nc_w).min(area_phys_w.max(1)).max(1);
+                let outer_h = (client_phys_h + nc_h).min(area_phys_h.max(1)).max(1);
+                let raw_x = (anchor_cx - (outer_w as f64) * 0.5).round() as i32;
+                let raw_y = (anchor_cy - (outer_h as f64) * 0.5).round() as i32;
+                let max_x = area_phys_x.saturating_add(area_phys_w - outer_w).max(area_phys_x);
+                let max_y = area_phys_y.saturating_add(area_phys_h - outer_h).max(area_phys_y);
+                let px = raw_x.clamp(area_phys_x, max_x);
+                let py = raw_y.clamp(area_phys_y, max_y);
+                {
+                    let mut st = super::lock_runtime();
+                    super::arm_settle_grace(&mut st);
+                }
+                let _ = SetWindowPos(
+                    parent_hwnd,
+                    None,
+                    px,
+                    py,
+                    outer_w,
+                    outer_h,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                );
+            })
+            .is_ok()
         }
 
         pub fn install(app: AppHandle, win: &WebviewWindow, my_gen: u64, initial_scale: f64) {
@@ -780,6 +913,10 @@ mod imp {
             width,
             height,
             scale,
+            phys_x: pos.x,
+            phys_y: pos.y,
+            phys_w: (size.width.min(i32::MAX as u32)) as i32,
+            phys_h: (size.height.min(i32::MAX as u32)) as i32,
         })
     }
 
@@ -807,6 +944,10 @@ mod imp {
             width: 1440.0,
             height: 900.0,
             scale: 1.0,
+            phys_x: 0,
+            phys_y: 0,
+            phys_w: 1440,
+            phys_h: 900,
         }
     }
 
@@ -891,12 +1032,36 @@ mod imp {
         (w, h, ratio)
     }
 
+    fn resolve_saved_center_pos(
+        app: &AppHandle,
+        center: PhysicalPosition<i32>,
+        win_w: f64,
+        win_h: f64,
+    ) -> Option<(f64, f64, WorkArea)> {
+        if center.x <= -10000 || center.y <= -10000 {
+            return None;
+        }
+        let monitors = app.available_monitors().ok()?;
+        for monitor in &monitors {
+            let Some(area) = work_area_from_monitor(monitor) else {
+                continue;
+            };
+            if area.contains_phys_point(center.x, center.y) {
+                let cx = (center.x as f64) / area.scale;
+                let cy = (center.y as f64) / area.scale;
+                let (x, y) = area.centered_logical_pos(cx, cy, win_w, win_h);
+                return Some((x, y, area));
+            }
+        }
+        None
+    }
+
     fn resolve_saved_logical_pos(
         app: &AppHandle,
         saved: PhysicalPosition<i32>,
         win_w: f64,
         win_h: f64,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<(f64, f64, WorkArea)> {
         if saved.x <= -10000 || saved.y <= -10000 {
             return None;
         }
@@ -910,7 +1075,8 @@ mod imp {
             let overlap_x = (lx + win_w).min(area.x + area.width) - lx.max(area.x);
             let overlap_y = (ly + win_h).min(area.y + area.height) - ly.max(area.y);
             if overlap_x >= 100.0 && overlap_y >= 60.0 {
-                return Some((lx.round(), ly.round()));
+                let (cx, cy) = area.clamp_logical_pos(lx, ly, win_w, win_h);
+                return Some((cx, cy, area));
             }
         }
         None
@@ -921,21 +1087,28 @@ mod imp {
         win_w: f64,
         win_h: f64,
         area: WorkArea,
+        anchor_center: Option<PhysicalPosition<i32>>,
         last_pos: Option<PhysicalPosition<i32>>,
         geometry: &PersistedGeometry,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, WorkArea) {
+        if let Some(center) = anchor_center {
+            if let Some(resolved) = resolve_saved_center_pos(app, center, win_w, win_h) {
+                return resolved;
+            }
+        }
         if let Some(saved) = last_pos {
-            if let Some(pos) = resolve_saved_logical_pos(app, saved, win_w, win_h) {
-                return pos;
+            if let Some(resolved) = resolve_saved_logical_pos(app, saved, win_w, win_h) {
+                return resolved;
             }
         }
         if let (Some(rx), Some(ry)) = (geometry.last_x_ratio, geometry.last_y_ratio) {
             if rx.is_finite() && ry.is_finite() {
                 let span_x = (area.width.max(win_w) - win_w).max(0.0);
                 let span_y = (area.height.max(win_h) - win_h).max(0.0);
-                let x = area.x + (span_x * rx.clamp(0.0, 1.0)).round();
-                let y = area.y + (span_y * ry.clamp(0.0, 1.0)).round();
-                return (x.round(), y.round());
+                let raw_x = area.x + (span_x * rx.clamp(0.0, 1.0)).round();
+                let raw_y = area.y + (span_y * ry.clamp(0.0, 1.0)).round();
+                let (x, y) = area.clamp_logical_pos(raw_x, raw_y, win_w, win_h);
+                return (x, y, area);
             }
         }
         let gap = 16.0;
@@ -952,17 +1125,86 @@ mod imp {
                 let mw = (size.width as f64) / scale;
                 let right_x = mx + mw + gap;
                 if right_x + win_w <= area.x + area.width {
-                    return (right_x.round(), my.clamp(area.y, max_y).round());
+                    let (x, y) = area.clamp_logical_pos(right_x, my.clamp(area.y, max_y), win_w, win_h);
+                    return (x, y, area);
                 }
                 let left_x = mx - gap - win_w;
                 if left_x >= area.x {
-                    return (left_x.round(), my.clamp(area.y, max_y).round());
+                    let (x, y) = area.clamp_logical_pos(left_x, my.clamp(area.y, max_y), win_w, win_h);
+                    return (x, y, area);
                 }
             }
         }
         let fallback_x = area.x + ((area.width - win_w) * 0.72).max(16.0);
         let fallback_y = area.y + ((area.height - win_h - 12.0) * 0.46).max(16.0);
-        (fallback_x.round(), fallback_y.round())
+        let (x, y) = area.clamp_logical_pos(fallback_x, fallback_y, win_w, win_h);
+        (x, y, area)
+    }
+
+    fn resolve_anchor_center_phys(win: &WebviewWindow, area: WorkArea) -> (f64, f64) {
+        let saved_anchor = {
+            let st = lock_runtime();
+            st.anchor_center
+        };
+        if let Some(anchor) = saved_anchor {
+            if area.contains_phys_point(anchor.x, anchor.y) {
+                return (anchor.x as f64, anchor.y as f64);
+            }
+        }
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            let cx = (pos.x as f64) + (size.width as f64) * 0.5;
+            let cy = (pos.y as f64) + (size.height as f64) * 0.5;
+            if cx.is_finite() && cy.is_finite() {
+                let mut st = lock_runtime();
+                st.anchor_center = Some(PhysicalPosition::new(cx.round() as i32, cy.round() as i32));
+                return (cx, cy);
+            }
+        }
+        (
+            (area.phys_x as f64) + (area.phys_w as f64) * 0.5,
+            (area.phys_y as f64) + (area.phys_h as f64) * 0.5,
+        )
+    }
+
+    fn reposition_and_resize_window(
+        win: &WebviewWindow,
+        target_w: f64,
+        target_h: f64,
+        area: WorkArea,
+    ) {
+        let (anchor_cx, anchor_cy) = resolve_anchor_center_phys(win, area);
+        {
+            let mut st = lock_runtime();
+            arm_settle_grace(&mut st);
+            #[cfg(not(target_os = "windows"))]
+            {
+                st.ignore_resize_once = true;
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let scale = win
+                .scale_factor()
+                .ok()
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(area.scale);
+            let client_phys_w = (target_w * scale).round() as i32;
+            let client_phys_h = (target_h * scale).round() as i32;
+            if win_aspect::set_bounds_atomic(
+                win,
+                (anchor_cx, anchor_cy),
+                (client_phys_w, client_phys_h),
+                (area.phys_x, area.phys_y, area.phys_w, area.phys_h),
+            ) {
+                return;
+            }
+        }
+
+        let (lx, ly) =
+            area.centered_logical_pos(anchor_cx / area.scale, anchor_cy / area.scale, target_w, target_h);
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(lx, ly)));
+        let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
     }
 
     fn focus_main(app: &AppHandle) {
@@ -1115,9 +1357,15 @@ mod imp {
                 }
                 let cur_ratio = lw / lh;
                 let (final_w, final_h) = if (cur_ratio - ratio).abs() / ratio > 0.025 {
-                    let target_w = lw.max(380.0).round();
-                    let target_h = (target_w / ratio).max(220.0).round();
-                    let final_w = (target_h * ratio).max(380.0).round();
+                    let area = win
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .and_then(|m| work_area_from_monitor(&m))
+                        .unwrap_or_else(|| main_work_area(&app));
+                    let target_w = lw.max(380.0).min(area.width).round();
+                    let target_h = (target_w / ratio).max(220.0).min(area.height).round();
+                    let final_w = (target_h * ratio).max(380.0).min(area.width).round();
                     {
                         let mut st = lock_runtime();
                         if st.active_gen == my_gen {
@@ -1125,12 +1373,28 @@ mod imp {
                         }
                     }
                     let _ = win.set_size(Size::Logical(LogicalSize::new(final_w, target_h)));
+                    if let Ok(pos) = win.outer_position() {
+                        let lx = (pos.x as f64) / area.scale;
+                        let ly = (pos.y as f64) / area.scale;
+                        let (cx, cy) = area.clamp_logical_pos(lx, ly, final_w, target_h);
+                        if (cx - lx).abs() > 1.0 || (cy - ly).abs() > 1.0 {
+                            let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+                        }
+                    }
                     (final_w, target_h)
                 } else {
                     (lw, lh)
                 };
                 let pos = win.outer_position().ok();
-                record_user_geometry(&app, my_gen, Some((final_w, final_h)), pos);
+                let center = pos.and_then(|p| {
+                    win.outer_size().ok().map(|s| {
+                        PhysicalPosition::new(
+                            p.x + (s.width as i32) / 2,
+                            p.y + (s.height as i32) / 2,
+                        )
+                    })
+                });
+                record_user_geometry(&app, my_gen, Some((final_w, final_h)), pos, center);
             })
             .await;
         });
@@ -1138,7 +1402,12 @@ mod imp {
 
     fn open_blocking(app: AppHandle, mut payload: ExtPlayerSessionPayload) -> Result<(), String> {
         ensure_geometry_loaded(&app);
-        let area = main_work_area(&app);
+        let existing_win = app.get_webview_window(EXT_PLAYER_LABEL);
+        let area = existing_win
+            .as_ref()
+            .and_then(|w| w.current_monitor().ok().flatten())
+            .and_then(|m| work_area_from_monitor(&m))
+            .unwrap_or_else(|| main_work_area(&app));
         let saved_geo = {
             let st = lock_runtime();
             st.geometry.clone()
@@ -1154,34 +1423,27 @@ mod imp {
         );
         ACTIVE_RATIO_BITS.store(new_ratio.to_bits(), Ordering::Release);
 
-        let (last_pos, prev_ratio) = {
+        let (anchor_center, last_pos, prev_ratio) = {
             let mut st = lock_runtime();
             st.open_seq = st.open_seq.wrapping_add(1);
             payload.open_seq = st.open_seq;
             st.suppressed_destroy_gen = 0;
+            let ac = st.anchor_center;
             let lp = st.last_pos;
             let pr = st.last_ratio;
             st.last_ratio = Some(new_ratio);
             st.live = Some(live_from_session(&payload));
             st.session = Some(payload.clone());
-            (lp, pr)
+            (ac, lp, pr)
         };
 
-        if let Some(existing) = app.get_webview_window(EXT_PLAYER_LABEL) {
+        if let Some(existing) = existing_win {
             let _ = existing.set_title(&payload.window_title);
             let _ = existing.set_always_on_top(payload.always_on_top);
             let is_max = existing.is_maximized().unwrap_or(false);
             let is_fs = existing.is_fullscreen().unwrap_or(false);
             if !is_max && !is_fs && prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025) {
-                {
-                    let mut st = lock_runtime();
-                    arm_settle_grace(&mut st);
-                    #[cfg(not(target_os = "windows"))]
-                    {
-                        st.ignore_resize_once = true;
-                    }
-                }
-                let _ = existing.set_size(Size::Logical(LogicalSize::new(win_w, win_h)));
+                reposition_and_resize_window(&existing, win_w, win_h, area);
             }
             if existing.is_minimized().unwrap_or(false) {
                 let _ = existing.unminimize();
@@ -1194,11 +1456,26 @@ mod imp {
             return Ok(());
         }
 
-        let (pos_x, pos_y) = compute_initial_position(&app, win_w, win_h, area, last_pos, &saved_geo);
+        let (pos_x, pos_y, chosen_area) = compute_initial_position(
+            &app,
+            win_w,
+            win_h,
+            area,
+            anchor_center,
+            last_pos,
+            &saved_geo,
+        );
+        let initial_center = PhysicalPosition::new(
+            ((pos_x + win_w * 0.5) * chosen_area.scale).round() as i32,
+            ((pos_y + win_h * 0.5) * chosen_area.scale).round() as i32,
+        );
         let my_gen = {
             let mut st = lock_runtime();
             st.active_gen = st.active_gen.wrapping_add(1);
             st.suppressed_destroy_gen = 0;
+            if st.anchor_center.is_none() {
+                st.anchor_center = Some(initial_center);
+            }
             arm_settle_grace(&mut st);
             st.active_gen
         };
@@ -1241,7 +1518,7 @@ mod imp {
 
         #[cfg(target_os = "windows")]
         {
-            let initial_scale = win.scale_factor().unwrap_or(area.scale);
+            let initial_scale = win.scale_factor().unwrap_or(chosen_area.scale);
             win_aspect::install(app.clone(), &win, my_gen, initial_scale);
         }
 
@@ -1255,8 +1532,11 @@ mod imp {
             WindowEvent::Moved(pos) => {
                 if pos.x > -10000 && pos.y > -10000 {
                     let mut st = lock_runtime();
-                    if st.active_gen == my_gen {
+                    if st.active_gen == my_gen && !in_settle_grace(&st) {
                         st.last_pos = Some(*pos);
+                        // Invalidate cached anchor center on user move so non-WM_EXITSIZEMOVE moves
+                        // (e.g. Win+Arrow / macOS / Linux) re-anchor from the window's new live center.
+                        st.anchor_center = None;
                     }
                 }
             }
@@ -1477,15 +1757,7 @@ mod imp {
             .unwrap_or_else(|| main_work_area(app));
         let (target_w, target_h, _) =
             compute_target_size(width, height, width >= height, stage_w, stage_h, area, &saved_geo);
-        {
-            let mut st = lock_runtime();
-            arm_settle_grace(&mut st);
-            #[cfg(not(target_os = "windows"))]
-            {
-                st.ignore_resize_once = true;
-            }
-        }
-        let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+        reposition_and_resize_window(&win, target_w, target_h, area);
     }
 
     pub async fn resize_for_video(app: AppHandle, width: u32, height: u32) -> Result<(), String> {

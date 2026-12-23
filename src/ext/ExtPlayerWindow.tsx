@@ -7,7 +7,7 @@ import {
 } from "react";
 import ResizeHandles from "../app/shell/ResizeHandles";
 import { api, fmt, platform } from "../shared/api/api";
-import type { Detail, PlayDanmakuSource, PlayInfo, PlayQuality } from "../shared/api/types";
+import type { Detail, Episode, PlayDanmakuSource, PlayInfo, PlayQuality } from "../shared/api/types";
 import { tr, useLocale } from "../shared/i18n";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
 import {
@@ -21,6 +21,7 @@ import { ToastHost } from "../shared/ui/ui";
 import {
   BufferingIndicator, createPlaybackClock, PlaybackLock, PlayerControls, VideoSurface, type VideoHandle,
 } from "../features/playback";
+import { useVideoFit } from "../features/playback/videoFit";
 import { usePlaybackQuality, useQuickLines } from "../features/playback/LandscapeGestureHud";
 import { stepPlaybackRate } from "../features/playback/playbackRates";
 import { useDanmakuSession } from "../features/danmaku/useDanmakuSession";
@@ -150,6 +151,14 @@ function extractStreamsFromPlayInfo(info: PlayInfo): ExtractedStreams {
   };
 }
 
+function episodeDisplayTitle(episode: Episode | undefined): string | undefined {
+  if (typeof episode?.title !== "string") return undefined;
+  const title = episode.title.trim();
+  if (!title) return undefined;
+  const numberOnly = /^(?:第\s*(\d+)\s*集|(?:ep(?:isode)?\.?\s*)?(\d+))$/i.exec(title);
+  return numberOnly && Number(numberOnly[1] ?? numberOnly[2]) === episode.ep_num ? undefined : title;
+}
+
 export default function ExtPlayerWindow() {
   useLocale();
   const pinned = usePopoutPinned();
@@ -179,6 +188,7 @@ export default function ExtPlayerWindow() {
   const [controlsLocked, setControlsLocked] = useState(false);
   const [desktopScrubbing, setDesktopScrubbing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [volPopoverOpen, setVolPopoverOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [danmakuOpen, setDanmakuOpen] = useState(false);
   const [playingKey, setPlayingKey] = useState("");
@@ -203,6 +213,8 @@ export default function ExtPlayerWindow() {
   const lastNonZeroVolRef = useRef(0.7);
   const selfPrefWriteUntilRef = useRef(0);
   const lastNeedMoreMsRef = useRef(0);
+  const volCloseTimerRef = useRef<number | null>(null);
+  const volDraggingRef = useRef(false);
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -313,7 +325,7 @@ export default function ExtPlayerWindow() {
   const [mouseLeft, setMouseLeft] = useState(false);
   const mouseLeftRef = useRef(false);
   mouseLeftRef.current = mouseLeft;
-  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen || shortcutsOpen || danmakuOpen;
+  const idleSuspended = paused || waiting || !duration || Boolean(err) || controlsLocked || desktopScrubbing || menuOpen || volPopoverOpen || shortcutsOpen || danmakuOpen;
   const { idle, wake, phase, stageProps } = useFsIdle(
     true,
     fullscreen,
@@ -331,6 +343,95 @@ export default function ExtPlayerWindow() {
     }
     wake();
   }, [wake]);
+
+  // Keep the floating volume popover open across slight pointer slips and throughout slider dragging.
+  useEffect(() => {
+    if (controlsLocked || menuOpen) {
+      if (volCloseTimerRef.current !== null) {
+        window.clearTimeout(volCloseTimerRef.current);
+        volCloseTimerRef.current = null;
+      }
+      volDraggingRef.current = false;
+      setVolPopoverOpen(false);
+    }
+  }, [controlsLocked, menuOpen]);
+
+  useEffect(() => {
+    const root = playerRootRef.current;
+    if (!root) return undefined;
+
+    const clearCloseTimer = () => {
+      if (volCloseTimerRef.current !== null) {
+        window.clearTimeout(volCloseTimerRef.current);
+        volCloseTimerRef.current = null;
+      }
+    };
+
+    const scheduleClose = () => {
+      clearCloseTimer();
+      volCloseTimerRef.current = window.setTimeout(() => {
+        volCloseTimerRef.current = null;
+        if (!volDraggingRef.current) {
+          setVolPopoverOpen(false);
+        }
+      }, 260);
+    };
+
+    const onPointerOver = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      if (target?.closest?.(".player-volume")) {
+        clearCloseTimer();
+        setVolPopoverOpen(true);
+      }
+    };
+
+    const onPointerOut = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      if (!target?.closest?.(".player-volume")) return;
+      const related = ev.relatedTarget as Element | null;
+      if (related?.closest?.(".player-volume")) return;
+      if (!volDraggingRef.current) {
+        scheduleClose();
+      }
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      if (target?.closest?.(".player-volume-slider")) {
+        clearCloseTimer();
+        volDraggingRef.current = true;
+        setVolPopoverOpen(true);
+      } else if (!target?.closest?.(".player-volume")) {
+        clearCloseTimer();
+        volDraggingRef.current = false;
+        setVolPopoverOpen(false);
+      }
+    };
+
+    const onPointerUp = () => {
+      if (!volDraggingRef.current) return;
+      volDraggingRef.current = false;
+      const hovering = Boolean(root.querySelector(".player-volume:hover"));
+      if (!hovering) {
+        scheduleClose();
+      }
+    };
+
+    root.addEventListener("pointerover", onPointerOver);
+    root.addEventListener("pointerout", onPointerOut);
+    root.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      clearCloseTimer();
+      volDraggingRef.current = false;
+      root.removeEventListener("pointerover", onPointerOver);
+      root.removeEventListener("pointerout", onPointerOut);
+      root.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, [Boolean(session)]);
 
   const requestMoreHomeDeckIfNeeded = useCallback((originKind: "home" | "detail", deck: number[], currentId: number) => {
     if (originKind !== "home" || deck.length === 0) return;
@@ -684,6 +785,10 @@ export default function ExtPlayerWindow() {
   const streamKey = session
     ? `ext-popout:${session.openSeq ?? 0}:${session.lineEpoch}:${session.videoId}:${session.ep}:${retrySeq}`
     : "ext-popout:none";
+
+  const [videoFit, setVideoFit] = useVideoFit(
+    session ? `${session.openSeq ?? 0}:${session.videoId}` : "none",
+  );
 
   const danmaku = useDanmakuSession({
     active: Boolean(session && session.kind === "video"),
@@ -1630,6 +1735,8 @@ export default function ExtPlayerWindow() {
   }
 
   const epIdx = session.episodes.findIndex((e) => e.ep_num === session.ep);
+  const currentEpisode = epIdx >= 0 ? session.episodes[epIdx] : undefined;
+  const playbackTitle = (session.episodes.length > 1 ? episodeDisplayTitle(currentEpisode) : undefined) || session.title;
   const feedIdx = feedVideoIds.indexOf(session.videoId);
   const canPrevEp = session.episodes.length > 1 && epIdx > 0;
   const canNextEp = session.episodes.length > 1 && epIdx >= 0 && epIdx < session.episodes.length - 1;
@@ -1685,6 +1792,7 @@ export default function ExtPlayerWindow() {
       ref={playerRootRef}
       className={`hg-player-ui fixed inset-0 overflow-hidden bg-black player-root player-surface ext-popout-surface ${controlsLocked ? "is-locked" : ""} ${chromeIdle && !controlsLocked ? "is-idle" : ""}`}
       data-scrubbing={desktopScrubbing ? "true" : undefined}
+      data-ext-vol-open={volPopoverOpen ? "true" : undefined}
       {...stageProps}
       style={rootStyle}
       onPointerEnter={() => {
@@ -1714,7 +1822,7 @@ export default function ExtPlayerWindow() {
         stageProps.onPointerDownCapture?.(e);
       }}
       onMouseLeave={() => {
-        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !shortcutsOpen && !danmakuOpen && !controlsLocked && !waiting && !err) {
+        if (!pausedRef.current && !desktopScrubbing && !menuOpen && !volPopoverOpen && !shortcutsOpen && !danmakuOpen && !controlsLocked && !waiting && !err) {
           mouseLeftRef.current = true;
           setMouseLeft(true);
         }
@@ -1747,7 +1855,7 @@ export default function ExtPlayerWindow() {
             muted={muted}
             volume={volume}
             rate={rate}
-            fit="contain"
+            fit={videoFit}
             initialStartTime={session.startTime}
             initialStartKey={streamKey}
             initialStartDuration={session.duration}
@@ -1819,7 +1927,7 @@ export default function ExtPlayerWindow() {
           >
             <IBack size={17} />
           </Button>
-          <span data-tauri-drag-region>{session.title}</span>
+          <span data-tauri-drag-region>{playbackTitle}</span>
           {session.episodes.length > 1 && epIdx >= 0 && (
             <small data-tauri-drag-region>
               {String(epIdx + 1).padStart(2, "0")} / {String(session.episodes.length).padStart(2, "0")}
@@ -1953,7 +2061,7 @@ export default function ExtPlayerWindow() {
               </span>
             )}
           </div>
-          <p className="mt-1 text-[14px] leading-snug hg-ink-2 hg-ov-shadow clamp-2">{session.title}</p>
+          <p className="mt-1 text-[14px] leading-snug hg-ink-2 hg-ov-shadow clamp-2">{playbackTitle}</p>
           {session.desc && (
             <p className="mt-1 text-[12px] leading-relaxed hg-ink-4 clamp-1">{session.desc}</p>
           )}
@@ -2015,6 +2123,8 @@ export default function ExtPlayerWindow() {
 
         {/* 直接复用原版桌面控制条 PlayerControls（单行不换行，完整支持弹幕、滚轮切集/切剧、画质、线路、倍速、音量、锁屏、快捷键、视频信息、小窗归还、全屏） */}
         <PlayerControls
+          videoFit={videoFit}
+          onVideoFit={setVideoFit}
           paused={paused}
           clock={clock}
           duration={duration}

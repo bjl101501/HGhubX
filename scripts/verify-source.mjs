@@ -2020,8 +2020,23 @@ async function main() {
     emitRow("PASS", "插件初始化 init", Date.now() - t0, JSON.stringify(initRes));
   }
 
-  // 4. home
+  // 4. home (or posts for posts-only sources)
+  const isPostsOnly = Boolean(manifest.capabilities?.posts)
+    && !manifest.capabilities?.home
+    && !manifest.capabilities?.detail?.episodes
+    && !(manifest.capabilities?.playback?.hls || manifest.capabilities?.playback?.mp4);
+  const cardKey = (x) => `${x?.kind === "post" ? "post" : "video"}:${x?.id}`;
+  const assertNoUndeclaredPostCard = (items, label) => {
+    if (manifest.capabilities?.posts || !Array.isArray(items)) return;
+    if (items.some((x) => x && x.kind === "post")) {
+      throw new VerifyError(
+        `${label} 返回了 kind="post" 的图文卡片，但 manifest.capabilities.posts 为 false`,
+        "启用 manifest.capabilities.posts: true 并导出 post({ id })，否则请不要返回 kind=\"post\"",
+      );
+    }
+  };
   let sampleId = 0;
+  let samplePostId = 0;
   let sampleTitle = "";
   let sampleCover = "";
   if (manifest.capabilities?.home) {
@@ -2033,16 +2048,27 @@ async function main() {
         "检查 home() 请求路径与响应数组提取逻辑，对照 probe-site.mjs 第 [2] 节样例字段",
       );
     }
-    assertPositiveSafeInt(h1.items[0].id, "home(1).items[0].id");
-    sampleId = h1.items[0].id;
-    sampleTitle = String(h1.items[0].title || "");
-    sampleCover = String(h1.items[0].cover || "");
+    assertNoUndeclaredPostCard(h1.items, "home(1)");
+    const firstVideo = h1.items.find((x) => x && x.kind !== "post");
+    const firstPost = h1.items.find((x) => x && x.kind === "post");
+    if (firstVideo) {
+      assertPositiveSafeInt(firstVideo.id, "home(1).items[video].id");
+      sampleId = firstVideo.id;
+      sampleTitle = String(firstVideo.title || "");
+      sampleCover = String(firstVideo.cover || "");
+    }
+    if (firstPost) {
+      assertPositiveSafeInt(firstPost.id, "home(1).items[post].id");
+      samplePostId = firstPost.id;
+      if (!sampleTitle) sampleTitle = String(firstPost.title || "");
+      if (!sampleCover) sampleCover = String(firstPost.cover || "");
+    }
     let dupWithPage1 = 0;
     if ((h1.pagination?.pages || 0) >= 2) {
       const h2 = await sandbox.call("home", { page: 2, size: 20 });
-      const ids1 = new Set(h1.items.map((x) => x.id));
+      const ids1 = new Set(h1.items.map(cardKey));
       const h2Items = Array.isArray(h2?.items) ? h2.items : [];
-      dupWithPage1 = h2Items.filter((x) => ids1.has(x.id)).length;
+      dupWithPage1 = h2Items.filter((x) => ids1.has(cardKey(x))).length;
       if (h2Items.length >= 3 && dupWithPage1 === h2Items.length) {
         throw new VerifyError(
           `home() 第 2 页全部 ${h2Items.length} 条 ID 与第 1 页完全重复（假分页）`,
@@ -2051,14 +2077,36 @@ async function main() {
       }
       if (dupWithPage1 > 0) warnings.push(`home 第 2 页与第 1 页存在 ${dupWithPage1} 条重复 ID`);
     }
-    report.checks.home = { count: h1.items.length, firstId: sampleId, pagination: h1.pagination, dupWithPage1 };
-    emitRow("PASS", "首页与翻页去重", Date.now() - t0, `${h1.items.length} 条，首条=${sampleId}，第 2 页重复=${dupWithPage1}`);
+    report.checks.home = { count: h1.items.length, firstId: sampleId || samplePostId, pagination: h1.pagination, dupWithPage1 };
+    emitRow("PASS", "首页与翻页去重", Date.now() - t0, `${h1.items.length} 条，首条=${sampleId || samplePostId}，第 2 页重复=${dupWithPage1}`);
+  } else if (isPostsOnly) {
+    t0 = Date.now();
+    let ps = null;
+    if (typeof sandbox.exports?.posts === "function") {
+      ps = await sandbox.call("posts", { page: 1, size: 20, sort: null });
+    }
+    if ((!Array.isArray(ps?.items) || ps.items.length < 1) && typeof sandbox.exports?.postCategories === "function" && typeof sandbox.exports?.postCategory === "function") {
+      const cats = await sandbox.call("postCategories", {});
+      const firstRoute = cats?.items?.[0]?.route;
+      if (firstRoute) {
+        ps = await sandbox.call("postCategory", { route: firstRoute, page: 1, size: 20, sort: null });
+      }
+    }
+    if (Array.isArray(ps?.items) && ps.items[0]) {
+      assertPositiveSafeInt(ps.items[0].id, "posts(1).items[0].id");
+      samplePostId = ps.items[0].id;
+      sampleTitle = String(ps.items[0].title || "");
+      sampleCover = String(ps.items[0].cover || "");
+      report.checks.posts = { count: ps.items.length, firstId: samplePostId };
+      emitRow("PASS", "纯图文帖子列表", Date.now() - t0, `${ps.items.length} 条，首条=${samplePostId}`);
+    }
   }
 
   // 5. search (hit + miss)
+  const searchKind = isPostsOnly ? "post" : "video";
   const searchKw = args.search || deriveDefaultSearchKeyword(sampleTitle);
   t0 = Date.now();
-  const sr = await sandbox.call("search", { q: searchKw, page: 1, size: 10, kind: "video" });
+  const sr = await sandbox.call("search", { q: searchKw, page: 1, size: 10, kind: searchKind });
   if (sr?.keyword !== searchKw) {
     throw new VerifyError(
       `search() 必须回传 keyword="${searchKw}"，实际为 ${JSON.stringify(sr?.keyword)}`,
@@ -2071,17 +2119,31 @@ async function main() {
       "按标准 Page 结构返回 { keyword: q, items, pagination: { page, pages, size, total } }",
     );
   }
-  if (!sampleId && sr.items[0]) {
+  if (searchKind === "video") {
+    assertNoUndeclaredPostCard(sr.items, "search(1)");
+    const srVideo = sr.items.find((x) => x && x.kind !== "post");
+    const srPost = sr.items.find((x) => x && x.kind === "post");
+    if (!sampleId && srVideo) {
+      assertPositiveSafeInt(srVideo.id, "search.items[video].id");
+      sampleId = srVideo.id;
+      if (!sampleCover) sampleCover = String(srVideo.cover || "");
+    }
+    if (!samplePostId && srPost) {
+      assertPositiveSafeInt(srPost.id, "search.items[post].id");
+      samplePostId = srPost.id;
+      if (!sampleCover) sampleCover = String(srPost.cover || "");
+    }
+  } else if (!samplePostId && sr.items[0]) {
     assertPositiveSafeInt(sr.items[0].id, "search.items[0].id");
-    sampleId = sr.items[0].id;
-    sampleCover = String(sr.items[0].cover || "");
+    samplePostId = sr.items[0].id;
+    if (!sampleCover) sampleCover = String(sr.items[0].cover || "");
   }
   let searchDupWithPage1 = 0;
   if ((sr.pagination?.pages || 0) >= 2 && sr.items.length >= 3) {
-    const sr2 = await sandbox.call("search", { q: searchKw, page: 2, size: 10, kind: "video" });
-    const sIds1 = new Set(sr.items.map((x) => x.id));
+    const sr2 = await sandbox.call("search", { q: searchKw, page: 2, size: 10, kind: searchKind });
+    const sIds1 = new Set(sr.items.map(cardKey));
     const sr2Items = Array.isArray(sr2?.items) ? sr2.items : [];
-    searchDupWithPage1 = sr2Items.filter((x) => sIds1.has(x.id)).length;
+    searchDupWithPage1 = sr2Items.filter((x) => sIds1.has(cardKey(x))).length;
     if (sr2Items.length >= 3 && searchDupWithPage1 === sr2Items.length) {
       throw new VerifyError(
         `search("${searchKw}") 第 2 页全部 ${sr2Items.length} 条 ID 与第 1 页完全重复（搜索假分页或漏传 page 参数）`,
@@ -2090,14 +2152,14 @@ async function main() {
     }
     if (searchDupWithPage1 > 0) warnings.push(`search 第 2 页与第 1 页存在 ${searchDupWithPage1} 条重复 ID`);
   }
-  const miss = await sandbox.call("search", { q: "__hghubx_no_match_998877__", page: 1, size: 10, kind: "video" });
+  const miss = await sandbox.call("search", { q: "__hghubx_no_match_998877__", page: 1, size: 10, kind: searchKind });
   const missCount = Array.isArray(miss?.items) ? miss.items.length : -1;
   if (missCount > 0) warnings.push(`冷门乱码词搜索返回了 ${missCount} 条结果，请检查是否泄露了上游兜底热榜`);
   if (missCount === 0 && ((miss?.pagination?.pages || 0) > 0 || (miss?.pagination?.total || 0) > 0)) {
     warnings.push(`空搜索结果仍返回非零分页（pages=${miss?.pagination?.pages}, total=${miss?.pagination?.total}），无结果时应严格归零为 pages: 0, total: 0`);
   }
-  report.checks.search = { query: searchKw, hits: sr.items.length, dupWithPage1: searchDupWithPage1, missCount };
-  emitRow("PASS", "搜索命中与防兜底", Date.now() - t0, `命中("${searchKw}")=${sr.items.length} 条，第 2 页重复=${searchDupWithPage1}，乱码词=${missCount} 条`);
+  report.checks.search = { kind: searchKind, query: searchKw, hits: sr.items.length, dupWithPage1: searchDupWithPage1, missCount };
+  emitRow("PASS", "搜索命中与防兜底", Date.now() - t0, `kind=${searchKind}，命中("${searchKw}")=${sr.items.length} 条，第 2 页重复=${searchDupWithPage1}，乱码词=${missCount} 条`);
 
   // 6. Extended capabilities
   if (!args.skipExtended) {
@@ -2111,6 +2173,12 @@ async function main() {
           : null;
         const catRes = await sandbox.call("category", { cate: ch.id, page: 1, size: 10, sort: firstSort, jsonOnly: false });
         if (!Array.isArray(catRes?.items)) throw new VerifyError(`category("${ch.id}") 未返回 items 数组`, "返回 { items, pagination }");
+        assertNoUndeclaredPostCard(catRes.items, `category("${ch.id}")`);
+        const catPost = catRes.items.find((x) => x && x.kind === "post");
+        if (!samplePostId && catPost) {
+          assertPositiveSafeInt(catPost.id, `category("${ch.id}").items[post].id`);
+          samplePostId = catPost.id;
+        }
         report.checks.category = { cate: ch.id, count: catRes.items.length };
         emitRow("PASS", "分类列表扩展  ", Date.now() - t0, `cate="${ch.id}" -> ${catRes.items.length} 条`);
       }
@@ -2151,65 +2219,113 @@ async function main() {
       report.checks.topics = { count: tp.items.length };
       emitRow("PASS", "专题列表扩展  ", Date.now() - t0, `${tp.items.length} 个专题`);
     }
-    if (cap.posts) {
+    if (cap.posts && !isPostsOnly) {
       t0 = Date.now();
       const ps = await sandbox.call("posts", { page: 1, size: 10, sort: null });
       if (!Array.isArray(ps?.items)) throw new VerifyError("posts() 未返回 items 数组", "返回 { items, pagination }");
       if (ps.items[0]) {
         assertPositiveSafeInt(ps.items[0].id, "posts.items[0].id");
+        if (!samplePostId) samplePostId = ps.items[0].id;
         await sandbox.call("post", { id: ps.items[0].id });
       }
-      report.checks.posts = { count: ps.items.length };
-      emitRow("PASS", "图文帖子扩展  ", Date.now() - t0, `${ps.items.length} 条`);
+      const srPost = await sandbox.call("search", { q: searchKw, page: 1, size: 10, kind: "post" });
+      if (srPost?.keyword !== searchKw || !Array.isArray(srPost?.items) || !srPost?.pagination) {
+        throw new VerifyError(
+          "启用 posts 后 search({ kind: \"post\" }) 必须返回 { keyword, items, pagination }",
+          "在 search() 中处理 kind === \"post\" 并回传 keyword: q",
+        );
+      }
+      report.checks.posts = { count: ps.items.length, searchCount: srPost.items.length };
+      emitRow("PASS", "图文帖子扩展  ", Date.now() - t0, `posts=${ps.items.length} 条，search(post)=${srPost.items.length} 条`);
     }
   }
 
-  if (!sampleId) {
-    throw new VerifyError("home() 与 search() 均未返回可测试的 sampleId", "检查列表/搜索响应解析，确保返回至少 1 条正整数 id 条目");
+  if (isPostsOnly) {
+    if (!samplePostId) {
+      throw new VerifyError("posts()、postCategory() 与 search(kind=\"post\") 均未返回可测试的 samplePostId", "检查帖子列表或搜索响应解析，确保返回至少 1 条正整数 id 帖子");
+    }
+  } else if (!sampleId) {
+    throw new VerifyError("home() 与 search() 均未返回可测试的 sampleId", "检查列表/搜索响应解析，确保返回至少 1 条正整数 id 视频条目");
   }
 
-  // 7. Cold sandbox direct detail + playback (no shared in-memory state!)
+  // 7. Cold sandbox direct detail/post + playback (no shared in-memory state!)
   t0 = Date.now();
   const coldSandbox = createStrictSandbox(pkg, entryLabel, storage, stats);
-  const det = await coldSandbox.call("detail", { id: sampleId });
-  if (!det || !Array.isArray(det.episodes) || det.episodes.length < 1) {
-    throw new VerifyError(
-      "冷沙箱 detail({ id }) 未返回有效 episodes",
-      "检查 detail() 响应解析，确保 episodes 非空且每集含正整数 ep_num（从 1 起）",
-    );
-  }
-  assertPositiveSafeInt(det.episodes[0].ep_num, "detail.episodes[0].ep_num");
-  if (det.episodes.some((e) => /暂无视频|暫無視頻|无视频|無視頻|no\s*video/i.test(String(e?.title || "")))) {
-    warnings.push("detail() 分集标题包含「暂无视频」类占位文案，请过滤无视频纯图文条目或通过 posts: true 分轨建模");
-  }
-  let unknownThrew = false;
-  let unknownResult = null;
-  try {
-    unknownResult = await coldSandbox.call("detail", { id: 9007199254740001 });
-  } catch {
-    unknownThrew = true;
-  }
-  if (!unknownThrew) {
-    if (!isOfflineSource && unknownResult && unknownResult.id === sampleId) {
+  let det = null;
+  if (isPostsOnly) {
+    const postDet = await coldSandbox.call("post", { id: samplePostId });
+    if (!postDet || typeof postDet !== "object" || Number(postDet.id) !== samplePostId) {
+      throw new VerifyError("冷沙箱 post({ id }) 未返回匹配帖子详情", "检查 post() 响应解析，确保返回含同 id 的 Post 对象");
+    }
+    let unknownPostThrew = false;
+    let unknownPostResult = null;
+    try {
+      unknownPostResult = await coldSandbox.call("post", { id: 9007199254740001 });
+    } catch {
+      unknownPostThrew = true;
+    }
+    if (!unknownPostThrew) {
+      if (!isOfflineSource && unknownPostResult && unknownPostResult.id === samplePostId) {
+        throw new VerifyError(
+          `post() 传入不存在的 ID 时未抛错，反而回退返回了样本帖子 id=${samplePostId}`,
+          "检查上游错误信封并 throw makeUserError(\"未找到该帖子\")，严禁回退第 1 条",
+        );
+      }
+      warnings.push("post() 传入不存在的 ID 时未抛错（请校验上游错误信封并 throw，勿回退第 1 条）");
+    }
+    report.checks.coldPost = { id: postDet.id, title: postDet.title, unknownThrew: unknownPostThrew };
+    emitRow("PASS", "冷沙箱帖子直开", Date.now() - t0, `id=${postDet.id}，未知 ID 抛错=${unknownPostThrew}`);
+    if (!sampleCover && postDet?.cover) sampleCover = String(postDet.cover);
+  } else {
+    det = await coldSandbox.call("detail", { id: sampleId });
+    if (!det || !Array.isArray(det.episodes) || det.episodes.length < 1) {
       throw new VerifyError(
-        `detail() 传入不存在的 ID 时未抛错，反而回退返回了样本影片 id=${sampleId}`,
-        "检查上游错误信封（如 status === 0 或空 list）并 throw makeUserError(\"未找到该影片\")，严禁回退第 1 条",
+        "冷沙箱 detail({ id }) 未返回有效 episodes",
+        "检查 detail() 响应解析，确保 episodes 非空且每集含正整数 ep_num（从 1 起）",
       );
     }
-    warnings.push("detail() 传入不存在的 ID 时未抛错（请校验上游错误信封如 status===0 并 throw，勿回退第 1 条）");
+    assertPositiveSafeInt(det.episodes[0].ep_num, "detail.episodes[0].ep_num");
+    if (det.episodes.some((e) => /暂无视频|暫無視頻|无视频|無視頻|no\s*video/i.test(String(e?.title || "")))) {
+      warnings.push("detail() 分集标题包含「暂无视频」类占位文案，请过滤无视频纯图文条目或通过 posts: true 分轨建模");
+    }
+    let unknownThrew = false;
+    let unknownResult = null;
+    try {
+      unknownResult = await coldSandbox.call("detail", { id: 9007199254740001 });
+    } catch {
+      unknownThrew = true;
+    }
+    if (!unknownThrew) {
+      if (!isOfflineSource && unknownResult && unknownResult.id === sampleId) {
+        throw new VerifyError(
+          `detail() 传入不存在的 ID 时未抛错，反而回退返回了样本影片 id=${sampleId}`,
+          "检查上游错误信封（如 status === 0 或空 list）并 throw makeUserError(\"未找到该影片\")，严禁回退第 1 条",
+        );
+      }
+      warnings.push("detail() 传入不存在的 ID 时未抛错（请校验上游错误信封如 status===0 并 throw，勿回退第 1 条）");
+    }
+    report.checks.coldDetail = { id: det.id, title: det.title, episodes: det.episodes.length, firstEp: det.episodes[0].ep_num, unknownThrew };
+    emitRow("PASS", "冷沙箱详情直开", Date.now() - t0, `id=${det.id}，${det.episodes.length} 集，未知 ID 抛错=${unknownThrew}`);
+    if (!sampleCover && det?.cover) sampleCover = String(det.cover);
+    if (samplePostId && manifest.capabilities?.posts) {
+      t0 = Date.now();
+      const postDet = await coldSandbox.call("post", { id: samplePostId });
+      if (!postDet || typeof postDet !== "object" || Number(postDet.id) !== samplePostId) {
+        throw new VerifyError("冷沙箱 post({ id }) 未返回匹配混排帖子详情", "检查 post() 响应解析，确保混排 kind=\"post\" 的 id 可被 post({ id }) 直开");
+      }
+      report.checks.coldPost = { id: postDet.id, title: postDet.title };
+      emitRow("PASS", "混排帖子冷直开", Date.now() - t0, `id=${postDet.id}`);
+    }
   }
-  report.checks.coldDetail = { id: det.id, title: det.title, episodes: det.episodes.length, firstEp: det.episodes[0].ep_num, unknownThrew };
-  emitRow("PASS", "冷沙箱详情直开", Date.now() - t0, `id=${det.id}，${det.episodes.length} 集，未知 ID 抛错=${unknownThrew}`);
-  if (!sampleCover && det?.cover) sampleCover = String(det.cover);
 
-  if (!args.skipExtended && manifest.capabilities?.detail?.related) {
+  if (!isPostsOnly && !args.skipExtended && manifest.capabilities?.detail?.related) {
     t0 = Date.now();
     const rel = await coldSandbox.call("related", { id: sampleId });
     if (!Array.isArray(rel?.items)) throw new VerifyError("related({ id }) 未返回 items 数组", "返回 { items: VideoCard[] }");
     report.checks.related = { count: rel.items.length };
     emitRow("PASS", "相关推荐扩展  ", Date.now() - t0, `${rel.items.length} 条`);
   }
-  if (!args.skipExtended && manifest.capabilities?.detail?.comments) {
+  if (!isPostsOnly && det && !args.skipExtended && manifest.capabilities?.detail?.comments) {
     t0 = Date.now();
     const cmt = await coldSandbox.call("comments", { id: sampleId, ep: det.episodes[0].ep_num, page: 1, size: 10 });
     if (!Array.isArray(cmt?.items) || !cmt?.pagination) throw new VerifyError("comments() 未返回 { ep, items, pagination }", "返回 { ep, items, pagination }");

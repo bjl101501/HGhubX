@@ -10,6 +10,8 @@ import PlaybackLock from "./PlaybackLock";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
 import { useMediaSession, getActivePlaybackControlsSnapshot } from "./mediaSession";
 import { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
+import { useVideoFit } from "./videoFit";
+import { VideoFitButton } from "./VideoFitButton";
 import { nextQuickRate, stepPlaybackRate } from "./playbackRates";
 import { isManualPipSupported, toggleUniversalPip } from "./pip";
 import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../../shared/model/desktopMiniPip";
@@ -126,6 +128,7 @@ export default function Player({
   const handleTogglePip = useCallback(() => {
     toggleUniversalPip(videoRef.current);
   }, []);
+  const [videoFit, setVideoFit] = useVideoFit(scopeKey ?? src);
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(false);
   /* 短暂 HLS 缓冲（waiting→playing 几百毫秒内结束）不闪整屏转圈（issue #165）：
@@ -333,6 +336,7 @@ export default function Player({
             ref={surfaceRef}
             videoElementRef={videoRef}
             src={src}
+            fit={videoFit}
             preferDirect={preferDirect}
             poster={poster}
             autoPlay={!!autoPlay}
@@ -411,6 +415,7 @@ export default function Player({
                   <ILockF size={16} />
                 </Button>
                 <Button onClick={cycleRate} aria-label={tr("player.playbackSpeedX", rate)} className="text-[12px] font-bold text-white/85 pressable tabular-nums">{rate}x</Button>
+                <VideoFitButton inline fit={videoFit} onChange={setVideoFit} />
                 {pipSupported && (
                   <Button onClick={handleTogglePip} aria-label={tr("player.pip")} title={tr("player.pip")} className="pressable player-pip-btn"> {/* [fork-ext] */}
                     <IPip size={16} />

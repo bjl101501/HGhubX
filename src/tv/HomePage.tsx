@@ -4,6 +4,7 @@ import { N_, tr, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, needsLibraryMetadata, type TvContent } from "./model";
 import { rankCard, videoCard } from "./catalogCards";
+import { qualifyVisiblePosts } from "./postEligibility";
 import { indexMetadata } from "./search/catalog";
 import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
 import { useTvLibrary, useTvSource } from "./TvProvider";
@@ -12,6 +13,19 @@ import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./Libr
 
 const SPOTLIGHT_RAPID_WINDOW_MS = 120;
 const SPOTLIGHT_DEBOUNCE_MS = 100;
+
+async function resolveTvHomeRowItems(
+  rawItems: TvContent[],
+  source: string,
+  isCurrent: () => boolean,
+  isAllowed: (content: TvContent) => boolean,
+): Promise<TvContent[]> {
+  if (!rawItems.some((item) => item.kind === "post")) return rawItems;
+  const eligible = await qualifyVisiblePosts(rawItems, { source, isCurrent, allowed: isAllowed });
+  if (!isCurrent()) return [];
+  const playableKeys = new Set(eligible.items.map(contentKey));
+  return rawItems.filter((item) => item.kind === "video" || playableKeys.has(contentKey(item)));
+}
 
 type HomeRow = (
   | { kind: "history" | "builtin"; title: MessageKey }
@@ -143,8 +157,13 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
         for (let idx = 0; idx < shelfChannels.length; idx++) {
           const ch = shelfChannels[idx];
           extraTasks.push(
-            api.category(ch.id, 1, 15, catalogSortDefaultKey(ch.sorts) || undefined).then((res) => {
-              const items = res.items.map(videoCard);
+            api.category(ch.id, 1, 15, catalogSortDefaultKey(ch.sorts) || undefined).then(async (res) => {
+              const items = await resolveTvHomeRowItems(
+                res.items.map(videoCard),
+                source,
+                () => current,
+                (content) => !blockReason(content.tags),
+              );
               return items.length > 0
                 ? { id: `ch-${idx}-${ch.id}`, title: ch.label, items }
                 : null;
@@ -155,7 +174,13 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
         const recommendation = await feedTask;
         if (!current) return;
         const next: HomeRow[] = [];
-        const recItems = recommendation.items.map(videoCard);
+        const recItems = await resolveTvHomeRowItems(
+          recommendation.items.map(videoCard),
+          source,
+          () => current,
+          (content) => !blockReason(content.tags),
+        );
+        if (!current) return;
         if (recItems.length > 0) {
           next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recItems });
         }

@@ -157,6 +157,8 @@ jobs:
           if-no-files-found: error
 
   release:
+    outputs:
+      notify_tag: ${{ steps.announcement.outputs.tag }}
     name: Publish TV GitHub Release
     needs: [package]
     if: >-
@@ -201,6 +203,7 @@ jobs:
       - name: 列出待发布 TV 产物
         run: ls -lh artifacts
       - name: 创建或更新 TV GitHub Release（不抢占 Latest）
+        id: announcement
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -226,3 +229,18 @@ jobs:
             EXTRA+=(--prerelease)
           fi
           gh release create "$TAG" artifacts/* --title "HGhubX TV ${TAG}" --target "$GITHUB_SHA" "${EXTRA[@]}" -R "$GITHUB_REPOSITORY"
+          if [[ "$PRERELEASE" != true && "${TAG#tv-v}" != *-* ]]; then
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+  telegram:
+    needs: release
+    if: >-
+      !cancelled() && github.repository == 'zxsos/HGhubX' &&
+      needs.release.result == 'success' && needs.release.outputs.notify_tag != ''
+    uses: ./.github/workflows/telegram-release.yml
+    with:
+      tag: ${{ needs.release.outputs.notify_tag }}
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

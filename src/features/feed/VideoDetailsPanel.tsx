@@ -1,5 +1,6 @@
 import { memo, useCallback, useRef } from "react";
 import { fmt, isMobile } from "../../shared/api/api";
+import { cardIdentityKey } from "../../shared/api/cardKind";
 import type { VideoCard } from "../../shared/api/types";
 import { IClose } from "../../shared/ui/icons";
 import { Button, Surface } from "../../shared/ui/ios/controls";
@@ -28,7 +29,7 @@ const RelatedVideosShelf = memo(function RelatedVideosShelf({ visible, onRelated
   }, []);
   return (
     <HorizontalShelf label={tr("feed.relatedVideos")} bleed={false} itemCount={visible.length}>
-      {visible.map(video => <RowCard key={video.id} v={video} onOpenVideo={handleOpenVideo} />)}
+      {visible.map(video => <RowCard key={cardIdentityKey(video)} v={video} onOpenVideo={handleOpenVideo} />)}
     </HorizontalShelf>
   );
 });

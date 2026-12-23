@@ -1,7 +1,12 @@
 export type Author = { id: number; name: string; avatar?: string; followers?: number };
 
 export type VideoCard = {
+  /** Stable series identifier within this source; preserve large IDs as strings. */
+  series_id?: string;
+  season?: number;
   id: number;
+  /** Optional content kind: defaults to `"video"`; `"post"` renders as a post card and opens PostDetail. */
+  kind?: "video" | "post";
   title: string;
   cover: string;
   cover_fallbacks?: string[];
@@ -30,6 +35,10 @@ export type Paged<T> = { items: T[]; pagination: Pagination };
 export type Episode = { ep_num: number; title: string; duration: number; status: number };
 
 export type Detail = {
+  /** Stable series identifier within this source; preserve large IDs as strings. */
+  series_id?: string;
+  season?: number;
+  seasons?: VideoCard[];
   id: number;
   title: string;
   description: string;

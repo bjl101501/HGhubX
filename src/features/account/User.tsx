@@ -2,7 +2,9 @@ import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, catalogSortDefaultKey, fmt } from "../../shared/api/api";
+import { cardIdentityKey } from "../../shared/api/cardKind";
 import type { Paged, UserProfile, VideoCard } from "../../shared/api/types";
+import { buildCardOpenPage } from "../../shared/model/cardOpen";
 import { useAccount, useAccountScope, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { usePaginatedList } from "../../shared/lib/usePaginatedList";
@@ -40,7 +42,7 @@ function useUserVideos(enabled: boolean, resetKey: string | number, request: (pa
     isVisible: (item) => !blockReason(item.tags),
     resetKey,
     rootMargin: "200px",
-    getId: (item) => item.id,
+    getId: (item) => cardIdentityKey(item),
     request,
   });
 }
@@ -182,7 +184,7 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
           )
           : state.items.length ? <>
             {followSlice.length > 0 && <h2 className="mb-2.5 text-[14px] font-bold text-on">{tr("account.latestUpdates")}</h2>}
-            <Masonry videos={state.items} scopeKey={`following:${accountScope}`} wide={wide} onOpen={(video, visible) => push({ kind: "feed", videoIds: visible.map(item => item.id), index: visible.findIndex(item => item.id === video.id), title: tr("account.following") })} />
+            <Masonry videos={state.items} scopeKey={`following:${accountScope}`} wide={wide} onOpen={(video, visible) => push(buildCardOpenPage(video, visible, tr("account.following")))} />
           </>
           : follows.length > 0 ? <Empty icon={<IGrid size={26} />} title={tr("account.followedCreatorsHaventPostedNewContent")} sub={tr("account.tapAnAvatarAboveToView")} action={tr("account.browseCategories")} onAction={() => setTab("category")} />
           : <Empty icon={<IGrid size={26} />} title={tr("account.noFollowedCreatorsYet")} sub={tr("account.discoverWorksInCategoriesAndFollow")} action={tr("account.browseCategories")} onAction={() => setTab("category")} />}
@@ -222,7 +224,8 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const followVersion = useRef(0);
   const forceWorksRef = useRef(false);
   // Server list sorts (catalog.sorts): when the source declares them, the
-  // profile offers them next to the local metric menu (TagPage pattern).
+  // profile sort menu shows them instead of the local metric sorts
+  // (Category/TagPage pattern: one menu, never both).
   const listSorts = useMemo<ServerSortOption[]>(
     () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
     [activeSource?.catalog?.sorts, locale],
@@ -282,8 +285,11 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         for (const result of results) all.push(...(result?.items ?? []));
       }
       if (metricSequence.current !== token) return;
-      const seen = new Set<number>();
-      const unique = all.filter(item => !seen.has(item.id) && !!seen.add(item.id));
+      const seen = new Set<string>();
+      const unique = all.filter(item => {
+        const key = cardIdentityKey(item);
+        return !seen.has(key) && !!seen.add(key);
+      });
       setMetricItems(unique);
       metricLoaded.current = true;
     } catch (error) {
@@ -389,7 +395,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     setOrderSort(value);
     setMetricVisible(20);
     // The full-list snapshot was fetched in the old server order; drop it and
-    // fall back to the server order (the local metric menu stays available).
+    // fall back to the server order.
     metricSequence.current++;
     metricLoadingRef.current = false;
     metricLoaded.current = false;
@@ -478,11 +484,12 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       {profile?.sign && <details className="group mt-3 text-[13px] text-mut"><summary className="cursor-pointer min-h-11 flex items-center gap-2 text-on">{tr("account.creatorBio")}<IChevronDown size={16} className="group-open:rotate-180" /></summary><p className="select-text leading-relaxed whitespace-pre-wrap break-words">{profile.sign}</p></details>}
       <div className="mt-4 mb-2.5 flex items-center gap-2">
         <WorkStatusMenu total={worksTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
-        {hasListSorts && (
-          <VideoSortMenu className="ml-auto" value="default" direction="desc" onChange={() => {}}
+        {hasListSorts ? (
+          <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
             serverOptions={listSorts} serverValue={effectiveOrderSort} onServerChange={changeOrderSort} />
+        ) : (
+          <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
         )}
-        <VideoSortMenu className={hasListSorts ? "" : "ml-auto"} value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
       </div>
       {worksLoading && !works.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         : worksError && !works.length ? (
@@ -490,7 +497,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
             <ErrorRecoveryActions variant="surface" error={worksError} onRetry={() => void (needsAllWorks ? loadAllWorks() : forceReloadWorks())} className="mt-3" />
           </Empty>
         )
-        : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${effectiveOrderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
+        : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${effectiveOrderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push(buildCardOpenPage(v, visible, profile?.nickname || name || tr("account.userWorks")))} />
         : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")}
           action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
           onAction={() => {

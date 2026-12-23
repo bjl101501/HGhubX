@@ -2,8 +2,9 @@ import { Button, Form, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { fmt, isMobile } from "../../shared/api/api";
+import { isPostCard, isPostsOnlyCapabilities } from "../../shared/api/cardKind";
 import type { Post, VideoCard } from "../../shared/api/types";
-import { useSearchHistory } from "../../shared/model/store";
+import { useNavigationActions, useSearchHistory, useSourceState } from "../../shared/model/store";
 import { MediaCard, Masonry, VirtualMediaGrid } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty } from "../../shared/ui/ui";
@@ -82,6 +83,9 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
   wide?: boolean;
 }) {
   const { searchHist, addSearch, removeSearch, clearSearchHist } = useSearchHistory();
+  const { capabilities } = useSourceState();
+  const { push } = useNavigationActions();
+  const effectiveKind: "video" | "post" = kind === "video" && isPostsOnlyCapabilities(capabilities) ? "post" : kind;
   const onOpenPostRef = useRef(onOpenPost);
   onOpenPostRef.current = onOpenPost;
   const renderPostCard = useCallback((post: Post) => (
@@ -108,14 +112,14 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
   const items = result?.kind === "video" ? result.items as VideoCard[] : [];
   const posts = result?.kind === "post" ? result.items as Post[] : [];
   const count = result?.items.length ?? 0;
-  const label = kind === "post" ? postLabel : tr("common.video");
+  const label = effectiveKind === "post" ? postLabel : tr("common.video");
   useDialogFocusTrap(true, rootRef, onClose);
   const submit = (keyword: string) => {
     const trimmed = keyword.trim();
     if (!trimmed) return;
     setQ(trimmed); setSubmitted(trimmed);
     addSearch(trimmed);
-    results.search(trimmed, kind);
+    results.search(trimmed, effectiveKind);
   };
 
   useEffect(() => registerOverlayBack(() => {
@@ -186,17 +190,31 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
           </div>}
           <section aria-label={tr("search.sectionSearchResults")} aria-busy={loading}>
             {result && count > 0 ? <>
-              {kind === "post" ? (
-                <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])}>{visible => (
+              {effectiveKind === "post" ? (
+                <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, effectiveKind, result.keyword, result.kind])}>{visible => (
                   <VirtualMediaGrid
                     items={visible}
                     wide={wide}
-                    scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])}
+                    scopeKey={JSON.stringify([submitted, effectiveKind, result.keyword, result.kind])}
                     getKey={getInplacePostKey}
                     renderItem={renderPostCard}
                   />
                 )}</FilteredContent>
-              ) : <Masonry videos={items} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => onOpenVideo?.(v, visible, result.keyword)} />}
+              ) : (
+                <Masonry
+                  videos={items}
+                  scopeKey={JSON.stringify([submitted, effectiveKind, result.keyword, result.kind])}
+                  wide={wide}
+                  onOpen={(v, visible) => {
+                    if (isPostCard(v)) {
+                      if (onOpenPostRef.current) onOpenPostRef.current(v as unknown as Post);
+                      else push({ kind: "post", id: v.id });
+                      return;
+                    }
+                    onOpenVideo?.(v, visible.filter((item) => !isPostCard(item)), result.keyword);
+                  }}
+                />
+              )}
             </> : loading ? <div className="flex justify-center py-12"><Loader label={tr("search.searching")} className="w-8 h-8 spinner" /></div>
               : !error && <Empty icon={<ISearch size={26} />}
                 title={result && result.page < result.pages ? tr("search.noMatchingItemsInLoadedPages") : tr("search.noMatchingContentFound")}

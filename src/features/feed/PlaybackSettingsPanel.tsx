@@ -7,6 +7,7 @@ import {
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
+import { VIDEO_FITS, videoFitLabel, type VideoFit } from "../playback/videoFit";
 import type { ResolvedQualityOption } from "../playback/qualityPolicy";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
@@ -33,9 +34,8 @@ export type PlaybackSettingsPanelProps = {
   qualityOptions?: readonly ResolvedQualityOption[];
   activeQualityId?: string | null;
   onSelectQuality?: (option: ResolvedQualityOption) => void;
-  portraitFit: "contain" | "cover";
-  onPortraitFit: (fit: "contain" | "cover") => void;
-  showPortraitFit?: boolean;
+  videoFit: VideoFit;
+  onVideoFit: (fit: VideoFit) => void;
   hasMedia?: boolean;
   playbackDisabled?: boolean;
   muted?: boolean;
@@ -68,8 +68,8 @@ export type PlaybackSettingsPanelProps = {
 };
 
 export function PlaybackSettingsPanel({
-  rate, onRate, preferHevc, onPreferHevc, qualityOptions, activeQualityId = null, onSelectQuality, portraitFit, onPortraitFit,
-  showPortraitFit = true, hasMedia = true, playbackDisabled = false,
+  rate, onRate, preferHevc, onPreferHevc, qualityOptions, activeQualityId = null, onSelectQuality, videoFit, onVideoFit,
+  hasMedia = true, playbackDisabled = false,
   muted = false, onToggleMuted, onLock,
   collected = false, collectPending = false, onFav,
   liked = false, likePending = false, onLike,
@@ -266,19 +266,15 @@ export function PlaybackSettingsPanel({
             </div>
             <Toggle desktop on={preferHevc} onChange={onPreferHevc} label={tr("feed.preferHd")} />
           </div>
-          {showPortraitFit && (
-            <div className="ios-settings-row playback-setting-row playback-setting-fit-row">
-              <span className="ios-setting-icon"><IExpand size={16} /></span>
-              <div className="playback-setting-copy flex-1 min-w-0">
-                <div className="playback-setting-title text-[14px] text-on">{tr("feed.aspectFit")}</div>
-                <div className="playback-setting-desc text-[12px] text-mut">{tr("feed.appliesToLandscapeVideosViewedIn")}</div>
-              </div>
-              <SegmentedControl className="playback-setting-size" aria-label={tr("feed.aspectFit")} activeIndex={portraitFit === "contain" ? 0 : 1}>
-                <Button aria-pressed={portraitFit === "contain"} onClick={() => onPortraitFit("contain")}>{tr("feed.fit")}</Button>
-                <Button aria-pressed={portraitFit === "cover"} onClick={() => onPortraitFit("cover")}>{tr("feed.fill")}</Button>
-              </SegmentedControl>
-            </div>
-          )}
+          <div className="ios-settings-row playback-setting-row playback-setting-fit-row">
+            <span className="ios-setting-icon"><IExpand size={16} /></span>
+            <div className="playback-setting-title text-[14px] text-on">{tr("feed.aspectFit")}</div>
+            <SegmentedControl className="playback-setting-size" aria-label={tr("feed.aspectFit")} activeIndex={VIDEO_FITS.indexOf(videoFit)}>
+              {VIDEO_FITS.map(value => (
+                <Button key={value} aria-pressed={videoFit === value} onClick={() => onVideoFit(value)}>{videoFitLabel(value)}</Button>
+              ))}
+            </SegmentedControl>
+          </div>
           <div className="ios-settings-row playback-setting-row playback-setting-rate-row">
             <span className="ios-setting-icon"><IClock size={16} /></span>
             <div className="playback-setting-copy flex-1 min-w-0">

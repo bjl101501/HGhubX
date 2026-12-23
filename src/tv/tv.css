@@ -2637,3 +2637,17 @@ html[data-legacy-flex-gap] .tv-lan-modal-actions > *,
 html[data-legacy-flex-gap] .tv-lan-pull-top > * { margin-right: .55rem; margin-bottom: .35rem; }
 html[data-legacy-flex-gap] .hg-agreement-check-btn > * + * { margin-left: .65rem; }
 html[data-legacy-flex-gap] .tv-lan-pull-view > * + * { margin-top: .65rem; }
+
+.tv-season-row, .tv-season-search {
+  display: flex;
+  align-items: center;
+  margin: .8rem 0;
+}
+.tv-season-row > :first-child, .tv-season-search input {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.tv-season-row > * + *, .tv-season-search > * + * { margin-left: .8rem; }
+.tv-season-search input { padding: .7rem; border-radius: .6rem; color: inherit; background: #ffffff18; }

@@ -1,3 +1,4 @@
+import SeasonBar from "./SeasonBar";
 import { Button, Form, Image, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +17,8 @@ import { tr } from "../../shared/i18n";
 const EPISODE_CHUNK_SIZE = 50;
 
 /* ================= 选集 ================= */
-export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bare = false }: {
+export function EpisodesPanel({ videoId, seasonPicker, episodes, current, onPick, onClose, bare = false }: {
+  seasonPicker?: Parameters<typeof SeasonBar>[0];
   videoId: number; episodes: Episode[]; current: number; onPick: (ep: number) => void; onClose: () => void;
   /** 嵌在双栏抽屉里时，隐藏自带的标题栏 */
   bare?: boolean;
@@ -82,12 +84,14 @@ export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bar
       {bare ? (
         <div className="shrink-0 flex items-center gap-2 px-4 pt-2.5 pb-2">
           <span className="text-[12px] text-mut">{tr("feed.epsTotalWithValue", episodes.length)}</span>
+          {seasonPicker && <SeasonBar {...seasonPicker} />}
           <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
         </div>
       ) : (
         <div className="shrink-0 flex items-center gap-2 px-4 py-2 min-h-[52px]">
           <span className="text-[14px] font-bold text-on">{tr("common.episodes")}</span>
           <span className="text-[12px] text-mut">{tr("feed.epsTotalWithValue", episodes.length)}</span>
+          {seasonPicker && <SeasonBar {...seasonPicker} />}
           <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
           <Button onClick={onClose} aria-label={tr("common.close")} className="ios-icon-button">
             <IClose size={15} />

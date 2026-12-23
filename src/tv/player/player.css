@@ -169,7 +169,6 @@ html[data-cover-aspect="square"] .tv-detail-cover { flex-basis: 10.6rem; width: 
   z-index: 1;
   width: 100%;
   height: 100%;
-  object-fit: contain;
   background: #000;
 }
 .tv-player-controls {

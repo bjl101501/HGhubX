@@ -364,25 +364,107 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   height: calc(16px * var(--s));
 }
 
-.ext-popout-surface .player-volume:hover .player-volume-slider,
+.ext-popout-surface .player-fit-btn {
+  min-width: 0;
+  font-size: calc(12px * var(--s));
+  padding: 0 calc(6px * var(--s));
+}
+
+.ext-popout-surface .player-volume {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* Suppress mute button tooltip in ext-player so it never overlaps the floating volume slider */
+.ext-popout-surface .player-volume [data-tooltip]::after,
+.ext-popout-surface .player-volume [data-tooltip]:hover::after,
+.ext-popout-surface .player-volume [data-tooltip]:focus-visible::after {
+  display: none !important;
+  content: none !important;
+}
+
+/* Floating vertical volume popover (both landscape & portrait): zero control-bar shift, continuous hover bridge */
+.ext-popout-surface .player-volume-slider {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  right: auto;
+  width: 38px;
+  height: 118px;
+  padding: 0;
+  overflow: visible;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgb(22 25 32 / 0.96);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.54);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 6px);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0.14s;
+  z-index: 62;
+}
+
+/* Invisible hover bridge spanning the gap between the mute button and the floating slider pill */
+.ext-popout-surface .player-volume-slider::after {
+  content: "";
+  position: absolute;
+  left: -10px;
+  right: -10px;
+  top: 100%;
+  height: 16px;
+}
+
+/* Override upstream :focus-within inline expansion so clicking Mute never freezes the popover open */
 .ext-popout-surface .player-volume:focus-within .player-volume-slider {
-  width: calc(74px * var(--s));
+  width: 38px;
+}
+
+.ext-popout-surface .player-volume:hover .player-volume-slider,
+.ext-popout-surface[data-ext-vol-open="true"] .player-volume .player-volume-slider,
+.ext-popout-surface .player-volume:has(:focus-visible) .player-volume-slider {
+  width: 38px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0s;
 }
 
 .ext-popout-surface .player-volume-slider input {
-  width: calc(68px * var(--s));
-  height: calc(28px * var(--s));
-  min-height: calc(28px * var(--s));
+  width: 92px;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  transform-origin: center center;
 }
 
 .ext-popout-surface .player-volume-slider input::-webkit-slider-runnable-track {
-  height: calc(3px * var(--s));
+  height: 4px;
+  border-radius: 99px;
 }
 
 .ext-popout-surface .player-volume-slider input::-webkit-slider-thumb {
-  width: calc(10px * var(--s));
-  height: calc(10px * var(--s));
-  margin-top: calc(-3.5px * var(--s));
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.ext-popout-surface .player-volume-slider input::-moz-range-track,
+.ext-popout-surface .player-volume-slider input::-moz-range-progress {
+  height: 4px;
+  border-radius: 99px;
+}
+
+.ext-popout-surface .player-volume-slider input::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
 }
 
 .ext-popout-surface [data-tooltip]:hover::after,
@@ -558,6 +640,12 @@ html[data-desktop-fs="true"] .ext-popout-surface {
     padding: 0 4.5px;
   }
 
+  .ext-popout-surface .player-fit-btn {
+    min-width: 0;
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
   .ext-popout-surface .player-line-btn {
     padding: 0 4.5px;
   }
@@ -566,34 +654,6 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   .ext-popout-surface .player-shortcuts-btn,
   .ext-popout-surface .player-control-sep {
     display: none;
-  }
-
-  .ext-popout-surface .player-volume {
-    position: relative;
-  }
-
-  .ext-popout-surface .player-volume-slider {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    right: 0;
-    width: 0;
-    padding: 0;
-    border-radius: 999px;
-    background: rgb(22 25 32 / 0.96);
-    border: 1px solid transparent;
-    opacity: 0;
-    pointer-events: none;
-    z-index: 55;
-  }
-
-  .ext-popout-surface .player-volume:hover .player-volume-slider,
-  .ext-popout-surface .player-volume:focus-within .player-volume-slider {
-    width: 92px;
-    padding: 4px 10px;
-    border-color: rgb(255 255 255 / 0.16);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-    opacity: 1;
-    pointer-events: auto;
   }
 
   .ext-popout-surface .player-speed-menu,
@@ -607,7 +667,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 
 @media (max-width: 620px) {
   .ext-popout-surface .player-replay-btn,
-  .ext-popout-surface .player-lock-btn {
+  .ext-popout-surface .player-lock-btn,
+  .ext-popout-surface .player-fit-btn {
     display: none;
   }
 
@@ -737,6 +798,16 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   .ext-popout-surface .desktop-browse-inline small,
   .ext-popout-surface .desktop-video-meta > p:nth-of-type(2) {
     display: none;
+  }
+}
+
+@media (max-height: 360px) {
+  .ext-popout-surface .player-volume-slider {
+    height: 96px;
+  }
+
+  .ext-popout-surface .player-volume-slider input {
+    width: 74px;
   }
 }
 

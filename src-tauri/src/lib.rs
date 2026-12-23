@@ -238,12 +238,18 @@ fn system_theme() -> Option<String> {
     }
 }
 
-/// 同步 HarmonyOS 原生状态栏/导航栏图标色与窗口底色，避免深色主题下系统栏图标发黑。
+/// 同步 iOS 状态栏图标色，以及 HarmonyOS 系统栏图标色与窗口底色。
 #[tauri::command]
-async fn set_system_bar_theme(dark: bool) -> Result<(), String> {
+async fn set_system_bar_theme(app: tauri::AppHandle, dark: bool) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    if let Some(window) = app.get_webview_window("main") {
+        ios_layout::set_status_bar_theme(window.as_ref(), dark);
+    }
     #[cfg(target_env = "ohos")]
     ohos_window::set_system_bar_theme(dark).await;
-    #[cfg(not(target_env = "ohos"))]
+    #[cfg(not(target_os = "ios"))]
+    let _ = &app;
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     let _ = dark;
     Ok(())
 }

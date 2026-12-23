@@ -33,6 +33,7 @@ import { disposeBalanceVolume, setBalanceVolume } from "./balanceVolume";
 import type { HlsQualityLevel } from "./qualityPolicy";
 import { tr } from "../../shared/i18n";
 import { DanmakuCanvas, type DanmakuCanvasProps } from "../danmaku/DanmakuCanvas";
+import type { VideoFit } from "./videoFit";
 
 export type { HlsQualityLevel } from "./qualityPolicy";
 
@@ -597,7 +598,7 @@ type Props = {
   diagnosticContext?: Record<string, unknown>;
   muted?: boolean;
   loop?: boolean;
-  fit?: "contain" | "cover";
+  fit?: VideoFit;
   /** 换源后重新套用，避免切集时音量/倍速被浏览器重置 */
   volume?: number;
   rate?: number;
@@ -1915,7 +1916,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     maybeSkipIntro(v);
   };
 
-  const showAmbientGlow = ambientGlow && fit !== "cover" && isAmbientGlowSupported();
+  const showAmbientGlow = ambientGlow && fit === "contain" && isAmbientGlowSupported();
   const ambientGlowMounted = showAmbientGlow && active && !suspended;
   const outroPortalHost = outroCountdown !== null && outroCountdown > 0 && active
     ? (hostRef.current?.closest(".player-root") as HTMLElement | null)
@@ -1942,8 +1943,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         preload={active ? "auto" : "metadata"}
         loop={loop}
         onClick={onClick}
-        className={`relative z-[1] w-full h-full ${ambientGlowMounted ? "bg-transparent" : "bg-black"} ${fit === "cover" ? "object-cover" : "object-contain"} ${className}`}
-        style={{ zIndex: 1, ...(fadeIn ? { opacity: ready ? 1 : 0, transition: ready ? "opacity .12s ease-out" : "none" } : undefined) }}
+        className={`relative z-[1] w-full h-full ${ambientGlowMounted ? "bg-transparent" : "bg-black"} ${className}`}
+        style={{ zIndex: 1, objectFit: fit, ...(fadeIn ? { opacity: ready ? 1 : 0, transition: ready ? "opacity .12s ease-out" : "none" } : undefined) }}
         onLoadedData={(e) => {
           const v = e.target as HTMLVideoElement;
           setReady(true);
