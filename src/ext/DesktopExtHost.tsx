@@ -563,6 +563,104 @@ export function DesktopExtHost() {
     }
   }, [tab, stack, inPlayback, nativeWindowMode, pop]);
 
+  // Keep the main window floating volume card open across slight pointer slips and slider dragging.
+  useEffect(() => {
+    if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return undefined;
+    let closeTimer: number | null = null;
+    let dragging = false;
+    let activeRoot: HTMLElement | null = null;
+
+    const clearTimer = () => {
+      if (closeTimer !== null) {
+        window.clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    };
+
+    const setOpen = (root: HTMLElement | null, open: boolean) => {
+      if (activeRoot && activeRoot !== root) {
+        delete activeRoot.dataset.extVolOpen;
+      }
+      if (open && root) {
+        activeRoot = root;
+        root.dataset.extVolOpen = "true";
+      } else {
+        if (activeRoot) {
+          delete activeRoot.dataset.extVolOpen;
+          activeRoot = null;
+        }
+        if (root) {
+          delete root.dataset.extVolOpen;
+        }
+      }
+    };
+
+    const scheduleClose = () => {
+      clearTimer();
+      closeTimer = window.setTimeout(() => {
+        closeTimer = null;
+        if (!dragging) setOpen(null, false);
+      }, 260);
+    };
+
+    const onPointerOver = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      const vol = target?.closest?.(".win-root .player-volume");
+      if (!vol) return;
+      const root = vol.closest(".player-root") as HTMLElement | null;
+      if (!root) return;
+      clearTimer();
+      setOpen(root, true);
+    };
+
+    const onPointerOut = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      const vol = target?.closest?.(".win-root .player-volume");
+      if (!vol) return;
+      const related = ev.relatedTarget as Element | null;
+      if (related?.closest?.(".player-volume") === vol) return;
+      if (!dragging) scheduleClose();
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      const slider = target?.closest?.(".win-root .player-volume-slider");
+      if (slider) {
+        const root = slider.closest(".player-root") as HTMLElement | null;
+        clearTimer();
+        dragging = true;
+        if (root) setOpen(root, true);
+      } else if (!target?.closest?.(".win-root .player-volume")) {
+        clearTimer();
+        dragging = false;
+        setOpen(null, false);
+      }
+    };
+
+    const onPointerUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      const hovering = Boolean(activeRoot?.querySelector(".player-volume:hover"));
+      if (!hovering) scheduleClose();
+    };
+
+    document.addEventListener("pointerover", onPointerOver);
+    document.addEventListener("pointerout", onPointerOut);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      clearTimer();
+      dragging = false;
+      setOpen(null, false);
+      document.removeEventListener("pointerover", onPointerOver);
+      document.removeEventListener("pointerout", onPointerOut);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, []);
+
   if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return null;
 
   return (
