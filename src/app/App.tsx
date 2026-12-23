@@ -79,6 +79,7 @@ const DesktopMiniPipOverlay = lazy(() => import("./shell/DesktopMiniPipOverlay")
 const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
 const QuickLanguageBar = lazy(() => import("../shared/ui/QuickLanguageBar"));
 const LazyAppUpdatePrompt = lazy(() => import("../features/settings/AppUpdatePrompt"));
+const DesktopExtHost = lazy(() => import("../ext/DesktopExtHost").then(m => ({ default: m.DesktopExtHost }))); // [fork-ext]
 
 // Local chunks load on first visit; visited tabs stay mounted as before.
 // Feed (+ hls.js) is separated from the initial shell so cold start mounts chrome and
@@ -1317,6 +1318,7 @@ const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromp
     >
       <DesktopPortraitDockGuard />
       <DesktopMiniPipGuard sourceOverlayOpen={sourceOverlayOpen} />
+      <Suspense fallback={null}><DesktopExtHost /></Suspense> {/* [fork-ext] */}
       <Suspense fallback={<div className="win-titlebar shrink-0 w-full" aria-hidden />}>
         <DesktopTitleBar collapsed={collapsed} onToggle={toggleCollapsed} />
       </Suspense>

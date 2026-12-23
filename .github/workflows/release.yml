@@ -80,7 +80,11 @@ jobs:
               echo "::error::版本 tag 无效"
               exit 1
             fi
-            V="${TAG#v}"
+            if [[ "$TAG" == ext-v* ]]; then # [fork-ext]
+              V="${TAG#ext-v}" # [fork-ext]
+            else
+              V="${TAG#v}"
+            fi
           else
             V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           fi
@@ -97,15 +101,15 @@ jobs:
           RELEASE_TAG=""
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]] ||
              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$INPUT_TAG" &&
-                "$INPUT_PLATFORMS" == all && "$QUICK" == false && "$VERIFY_UPDATER" != true ]]; then
+                ( "$INPUT_PLATFORMS" == all || "$INPUT_PLATFORMS" == windows ) && "$QUICK" == false && "$VERIFY_UPDATER" != true ]]; then # [fork-ext]
             RELEASE_TAG="$TAG"
           fi
-          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != v* ]]; then
-            echo "::error::标准版发布标签必须以 v 开头"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != v* && "$RELEASE_TAG" != ext-v* ]]; then # [fork-ext]
+            echo "::error::标准版发布标签必须以 v 或 ext-v 开头"
             exit 1
           fi
           IS_PRERELEASE=false
-          if [[ "$PRERELEASE" == true || "$RELEASE_TAG" == *-* ]]; then
+          if [[ "$PRERELEASE" == true || "$V" == *-* ]]; then # [fork-ext]
             IS_PRERELEASE=true
           fi
 
@@ -193,9 +197,9 @@ jobs:
           if (-not (Test-Path $bin)) {
             $bin = (Get-ChildItem "src-tauri/target/release" -Filter *.exe | Select-Object -First 1).FullName
           }
-          Copy-Item $bin "artifacts/HGhubX.exe"
-          Compress-Archive -Path "artifacts/HGhubX.exe" -DestinationPath "artifacts/HGhubX_${v}_x64_portable.zip" -Force
-          Remove-Item "artifacts/HGhubX.exe"
+          Copy-Item $bin "artifacts/HGhubX-extensions.exe" # [fork-ext]
+          Compress-Archive -Path "artifacts/HGhubX-extensions.exe" -DestinationPath "artifacts/HGhubX-extensions_${v}_x64_portable.zip" -Force # [fork-ext]
+          Remove-Item "artifacts/HGhubX-extensions.exe" # [fork-ext]
           Get-ChildItem artifacts | Select-Object Name, Length
       - name: 使用临时密钥验证 NSIS 更新签名
         if: needs.preflight.outputs.updater_mode == 'verify'
@@ -766,7 +770,7 @@ jobs:
       notify_tag: ${{ steps.announcement.outputs.tag }}
     name: Publish GitHub Release
     needs: [preflight, windows, android, macos, linux, ios, harmonyos, sign-desktop-update]
-    # iOS 与 HarmonyOS 未签包失败时不阻断其余正式平台，成功时随同一 Release 一并发布
+    # [fork-ext] iOS/HarmonyOS 失败不阻断；手选 platforms=windows 发版时允许其余平台 skipped
     if: >-
       always() &&
       !cancelled() &&
@@ -774,11 +778,11 @@ jobs:
       needs.preflight.outputs.release_tag != '' &&
       (needs.preflight.outputs.updater_mode != 'release' || needs.sign-desktop-update.result == 'success') &&
       needs.windows.result == 'success' &&
-      needs.android.result == 'success' &&
-      needs.macos.result == 'success' &&
-      needs.linux.result == 'success' &&
-      (needs.ios.result == 'success' || needs.ios.result == 'failure') &&
-      (needs.harmonyos.result == 'success' || needs.harmonyos.result == 'failure')
+      (needs.android.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.android.result == 'skipped')) &&
+      (needs.macos.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.macos.result == 'skipped')) &&
+      (needs.linux.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.linux.result == 'skipped')) &&
+      (needs.ios.result == 'success' || needs.ios.result == 'failure' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.ios.result == 'skipped')) &&
+      (needs.harmonyos.result == 'success' || needs.harmonyos.result == 'failure' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.harmonyos.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -848,7 +852,7 @@ jobs:
         with:
           tag_name: ${{ needs.preflight.outputs.release_tag }}
           target_commitish: ${{ github.sha }}
-          name: ${{ needs.preflight.outputs.release_tag }}
+          name: ${{ startsWith(needs.preflight.outputs.release_tag, 'ext-v') && format('HGhubX Extensions v{0}', needs.preflight.outputs.version) || needs.preflight.outputs.release_tag }}
           body_path: ${{ steps.notes.outputs.body_path }}
           files: artifacts/*
           generate_release_notes: ${{ steps.notes.outputs.body_path == '' }}

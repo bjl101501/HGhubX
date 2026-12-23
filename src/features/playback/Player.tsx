@@ -18,6 +18,7 @@ import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../../shared/model/d
 import "../../styles/post-player.css";
 import { ICompress, IExpand, ILockF, IPauseF, IPip, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
+import { DesktopInlineCopyUrlButton, DesktopInlineSeekButtons } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 import { tr } from "../../shared/i18n";
 
 type Props = {
@@ -405,16 +406,18 @@ export default function Player({
                 <Button onClick={toggle} aria-label={playing ? tr("common.pause") : tr("settings.group.playback")} className="pressable">
                   {playing ? <IPauseF size={16} /> : <IPlayF size={16} />}
                 </Button>
+                <DesktopInlineSeekButtons clock={playbackClock} duration={duration} onSeek={(t) => handleSeekCommit(t, "btn")} /> {/* [fork-ext] */}
                 <Button onClick={() => onToggleMute?.()} aria-label={muted ? tr("feed.unmute") : tr("common.mute")} className="pressable">
                   {muted ? <IVolMute size={16} /> : <IVol size={16} />}
                 </Button>
+                <DesktopInlineCopyUrlButton url={src} /> {/* [fork-ext] */}
                 <Button onClick={() => setControlsLocked(true)} aria-label={tr("player.lockPlaybackControls")} title={tr("player.lockPlaybackControls")} aria-pressed={false} className="pressable">
                   <ILockF size={16} />
                 </Button>
                 <Button onClick={cycleRate} aria-label={tr("player.playbackSpeedX", rate)} className="text-[12px] font-bold text-white/85 pressable tabular-nums">{rate}x</Button>
                 <VideoFitButton inline fit={videoFit} onChange={setVideoFit} />
                 {pipSupported && (
-                  <Button onClick={handleTogglePip} aria-label={tr("player.pip")} title={tr("player.pip")} className="pressable">
+                  <Button onClick={handleTogglePip} aria-label={tr("player.pip")} title={tr("player.pip")} className="pressable player-pip-btn"> {/* [fork-ext] */}
                     <IPip size={16} />
                   </Button>
                 )}

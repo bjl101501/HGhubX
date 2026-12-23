@@ -17,6 +17,7 @@ import { tr } from "../../shared/i18n";
 import { isDesktopPortraitDockSupported, togglePortraitDock, usePortraitDock } from "../../shared/model/portraitDock";
 import { useLongPress } from "../../shared/ui/hooks/useLongPress";
 import { DesktopWindowBar, ResizeHandles } from "./DesktopWindowBar";
+import { DesktopDownloadRailItem } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 import "./desktop-chrome.css";
 
 export { DesktopWindowBar, ResizeHandles };
@@ -267,6 +268,7 @@ export const DesktopRail = memo(function DesktopRail({ collapsed, onOpenSourceSw
             <span className="win-nav-symbol relative"><ISettings size={21} strokeWidth={1.7} /><AppUpdateDot descriptionId={updateDescription} /></span>
             <span className="win-nav-copy">{tr("nav.settings")}</span>
           </Button>
+          <DesktopDownloadRailItem /> {/* [fork-ext] */}
         </div>
         <div className="win-sidebar-bottom">
           <Button

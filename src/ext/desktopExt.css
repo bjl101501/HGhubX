@@ -1,0 +1,1320 @@
+/* Desktop Fork Extensions: video-info toggle, reused borderless standalone player, social rail, and downloads */
+
+/* Desktop uses the standalone mini-player window instead of upstream main-window shrink PiP */
+.win-root .player-pip-btn,
+.ext-popout-surface .player-pip-btn {
+  display: none !important;
+}
+
+/* Main window single-row control bar (prevents upstream 3.9.2 flex-wrap & adapts to window/dock width) */
+.win-root .desktop-controls {
+  container-type: inline-size;
+}
+
+.win-root .desktop-control-row {
+  flex-wrap: nowrap;
+  gap: 3px;
+}
+
+.win-root .desktop-control-row .player-control {
+  flex-shrink: 0;
+  min-width: 32px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 6px;
+}
+
+.win-root .desktop-control-row .player-fit-btn {
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.win-root .desktop-control-row .player-timecode {
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: 4px;
+}
+
+@container (max-width: 860px) {
+  .win-root .desktop-control-row {
+    gap: 2px;
+    min-height: 38px;
+  }
+
+  .win-root .desktop-control-row .player-control {
+    min-width: 28px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0 4.5px;
+  }
+
+  .win-root .desktop-control-row .player-control svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .win-root .desktop-control-row .player-control.primary-play svg {
+    width: 18.5px;
+    height: 18.5px;
+  }
+
+  .win-root .desktop-control-row .player-timecode {
+    font-size: 11.5px;
+    gap: 2px;
+    margin-left: 2px;
+  }
+
+  .win-root .desktop-control-row .player-quality-btn {
+    font-size: 11.5px;
+    padding: 0 5px;
+    max-width: 60px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .win-root .desktop-control-row .player-speed,
+  .win-root .desktop-control-row .player-fit-btn {
+    font-size: 11.5px;
+    padding: 0 4.5px;
+  }
+
+  .win-root .desktop-control-row .player-line-btn {
+    padding: 0 4.5px;
+  }
+
+  .win-root .desktop-control-row .player-line-btn-label,
+  .win-root .desktop-control-row .player-shortcuts-btn,
+  .win-root .desktop-control-row .player-control-sep {
+    display: none;
+  }
+}
+
+@container (max-width: 660px) {
+  .win-root .desktop-control-row .player-replay-btn,
+  .win-root .desktop-control-row .player-lock-btn,
+  .win-root .desktop-control-row .player-fit-btn {
+    display: none;
+  }
+
+  .win-root .desktop-control-row .player-control {
+    min-width: 26px;
+    height: 29px;
+    min-height: 29px;
+    padding: 0 3.5px;
+  }
+
+  .win-root .desktop-control-row .player-timecode {
+    font-size: 11px;
+  }
+
+  .win-root .desktop-control-row .player-quality-btn {
+    font-size: 11px;
+    padding: 0 4px;
+    max-width: 52px;
+  }
+
+  .win-root .desktop-control-row .player-speed {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+}
+
+@container (max-width: 520px) {
+  .win-root .desktop-control-row {
+    gap: 1px;
+  }
+
+  .win-root .desktop-control-row .player-next-btn {
+    display: none;
+  }
+
+  .win-root .desktop-control-row .player-control {
+    min-width: 22px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0 2px;
+  }
+
+  .win-root .desktop-control-row .player-control svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .win-root .desktop-control-row .player-timecode {
+    font-size: 0;
+    gap: 0;
+    margin-left: 1px;
+  }
+
+  .win-root .desktop-control-row .player-timecode > span:first-child {
+    font-size: 10px;
+  }
+}
+
+/* Unified sleek vertical volume popover for both main window (.win-root) and standalone player (.ext-popout-surface).
+   Matches .player-popover-menu / .player-speed-menu visual tokens, clears the seek bar, never shifts controls, and bridges hover. */
+.win-root .player-volume,
+.win-root[data-portrait-dock="true"] .player-volume,
+.ext-popout-surface .player-volume {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.win-root .player-volume [data-tooltip]::after,
+.win-root .player-volume [data-tooltip]:hover::after,
+.win-root .player-volume [data-tooltip]:focus-visible::after,
+.win-root[data-portrait-dock="true"] .player-volume [data-tooltip]::after,
+.win-root[data-portrait-dock="true"] .player-volume [data-tooltip]:hover::after,
+.win-root[data-portrait-dock="true"] .player-volume [data-tooltip]:focus-visible::after,
+.ext-popout-surface .player-volume [data-tooltip]::after,
+.ext-popout-surface .player-volume [data-tooltip]:hover::after,
+.ext-popout-surface .player-volume [data-tooltip]:focus-visible::after {
+  display: none !important;
+  content: none !important;
+}
+
+.win-root .player-volume-slider,
+.win-root[data-portrait-dock="true"] .player-volume-slider,
+.ext-popout-surface .player-volume-slider {
+  position: absolute;
+  bottom: calc(100% + 14px);
+  left: 50%;
+  right: auto;
+  width: 30px;
+  height: 98px;
+  padding: 0;
+  overflow: visible;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 6px);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0.14s;
+  z-index: 62;
+}
+
+/* Invisible hover bridge spanning the gap across the seek bar down to the mute button */
+.win-root .player-volume-slider::after,
+.win-root[data-portrait-dock="true"] .player-volume-slider::after,
+.ext-popout-surface .player-volume-slider::after {
+  content: "";
+  position: absolute;
+  left: -8px;
+  right: -8px;
+  top: 100%;
+  height: 22px;
+}
+
+/* Override upstream :focus-within inline/horizontal expansion so clicking Mute never shifts controls or freezes open */
+.win-root .player-volume:focus-within .player-volume-slider,
+.win-root[data-portrait-dock="true"] .player-volume:focus-within .player-volume-slider,
+.ext-popout-surface .player-volume:focus-within .player-volume-slider {
+  width: 30px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.win-root .player-volume:hover .player-volume-slider,
+.win-root[data-portrait-dock="true"] .player-volume:hover .player-volume-slider,
+.win-root .player-root[data-ext-vol-open="true"] .player-volume .player-volume-slider,
+.win-root .player-volume:has(:focus-visible) .player-volume-slider,
+.ext-popout-surface .player-volume:hover .player-volume-slider,
+.ext-popout-surface[data-ext-vol-open="true"] .player-volume .player-volume-slider,
+.ext-popout-surface .player-volume:has(:focus-visible) .player-volume-slider {
+  width: 30px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0s;
+}
+
+.win-root .player-volume-slider input,
+.win-root[data-portrait-dock="true"] .player-volume-slider input,
+.ext-popout-surface .player-volume-slider input {
+  width: 82px;
+  height: 26px;
+  min-height: 26px;
+  margin: 0;
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  transform-origin: center center;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.78));
+}
+
+.win-root .player-volume-slider input::-webkit-slider-runnable-track,
+.ext-popout-surface .player-volume-slider input::-webkit-slider-runnable-track {
+  height: 3.5px;
+  border-radius: 99px;
+  background: linear-gradient(to right, #fff var(--fill, 70%), rgba(255, 255, 255, 0.32) var(--fill, 70%));
+}
+
+.win-root .player-volume-slider input::-webkit-slider-thumb,
+.ext-popout-surface .player-volume-slider input::-webkit-slider-thumb {
+  width: 11px;
+  height: 11px;
+  margin-top: -3.75px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  transition: transform 0.12s ease, box-shadow 0.14s ease;
+}
+
+.win-root .player-volume-slider input:hover::-webkit-slider-thumb,
+.ext-popout-surface .player-volume-slider input:hover::-webkit-slider-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.24), 0 1px 5px rgba(0, 0, 0, 0.7);
+}
+
+.win-root .player-volume-slider input::-moz-range-track,
+.ext-popout-surface .player-volume-slider input::-moz-range-track {
+  height: 3.5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.win-root .player-volume-slider input::-moz-range-progress,
+.ext-popout-surface .player-volume-slider input::-moz-range-progress {
+  height: 3.5px;
+  border-radius: 99px;
+  background: #fff;
+}
+
+.win-root .player-volume-slider input::-moz-range-thumb,
+.ext-popout-surface .player-volume-slider input::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+html[data-ext-video-info="hidden"] .desktop-video-meta {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transform: translateY(8px);
+}
+
+html[data-ext-video-info="hidden"] .desktop-feed-bottom-scrim {
+  height: 108px !important;
+}
+
+.win-nav-badge {
+  position: absolute;
+  top: -4px;
+  right: -7px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--p-accent, #f06d5f);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+.ext-player-btn.is-copied,
+.ext-social-btn.is-copied {
+  color: #4ade80 !important;
+}
+
+.ext-social-btn {
+  min-height: 36px;
+}
+
+/* Home feed placeholder when its video is playing in the standalone window */
+.ext-home-popout-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 42%, rgba(20, 24, 34, 0.86), rgba(8, 10, 14, 0.94));
+  pointer-events: auto;
+  overscroll-behavior: contain;
+  touch-action: none;
+}
+
+.ext-home-popout-card {
+  width: min(360px, calc(100% - 24px));
+  padding: 28px 26px 24px;
+  border-radius: 22px;
+  background: rgba(24, 26, 34, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.ext-home-popout-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  color: #8fd0ff;
+  background: rgba(143, 208, 255, 0.14);
+  border: 1px solid rgba(143, 208, 255, 0.28);
+  margin-bottom: 4px;
+}
+
+.ext-home-popout-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.35;
+}
+
+.ext-home-popout-sub {
+  margin: 0;
+  max-width: 100%;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.68);
+  line-height: 1.4;
+}
+
+.ext-home-popout-btn {
+  margin-top: 8px;
+  min-height: 38px;
+  padding: 0 20px;
+  border-radius: 999px;
+  background: #fff;
+  color: #16181f;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 0;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+}
+
+.ext-home-popout-btn:hover {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+/* Keep right-edge tooltips inside viewport on both control bar and right action rail */
+@media (hover: hover) and (pointer: fine) {
+  .desktop-control-row .ext-popout-trigger-btn[data-tooltip]:hover::after,
+  .desktop-control-row .ext-popout-trigger-btn[data-tooltip]:focus-visible::after {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+
+  .desktop-social .ext-social-btn[data-tooltip]:hover::after,
+  .desktop-social .ext-social-btn[data-tooltip]:focus-visible::after {
+    left: auto;
+    right: calc(100% + 10px);
+    bottom: 50%;
+    transform: translateY(50%);
+  }
+
+  .ext-popout-header > button[data-tooltip]:hover::after,
+  .ext-popout-header > button[data-tooltip]:focus-visible::after {
+    top: calc(100% + 8px);
+    bottom: auto;
+    left: 0;
+    right: auto;
+    transform: none;
+  }
+
+  .ext-popout-win-tools > button[data-tooltip]:hover::after,
+  .ext-popout-win-tools > button[data-tooltip]:focus-visible::after {
+    top: calc(100% + 8px);
+    bottom: auto;
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}
+
+/* Tighten right rail spacing on shorter desktop windows so Copy + Download above Like never clip */
+@media (max-height: 720px) {
+  .desktop-social {
+    gap: 11px;
+    bottom: 76px;
+  }
+
+  .desktop-browse-inline {
+    gap: 6px;
+    padding-bottom: 10px;
+    margin-bottom: 2px;
+  }
+}
+
+/* Reused Original Desktop Player inside Borderless Standalone Window (ext-player) */
+.ext-popout-surface {
+  --s: var(--ext-ui-scale, 1);
+  border-radius: 0 !important;
+  background: #000 !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
+  user-select: none;
+}
+
+html[data-desktop-fs="true"] .ext-popout-surface {
+  box-shadow: none !important;
+}
+
+.ext-popout-header {
+  top: clamp(12px, calc(14px * var(--s)), 18px);
+  left: clamp(12px, calc(16px * var(--s)), 20px);
+  right: clamp(12px, calc(16px * var(--s)), 20px);
+  gap: clamp(8px, calc(10px * var(--s)), 12px);
+}
+
+.ext-popout-header > button {
+  width: clamp(34px, calc(38px * var(--s)), 44px);
+  height: clamp(34px, calc(38px * var(--s)), 44px);
+  min-width: 0;
+  min-height: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  aspect-ratio: 1 / 1;
+  flex-shrink: 0;
+}
+
+.ext-popout-header > button svg {
+  width: clamp(16px, calc(18px * var(--s)), 21px);
+  height: clamp(16px, calc(18px * var(--s)), 21px);
+}
+
+.ext-popout-header > span {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  font-size: clamp(14px, calc(14.5px * var(--s)), 17px);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ext-popout-header > small {
+  margin-left: 0;
+  flex-shrink: 0;
+  font-size: clamp(12px, calc(12.5px * var(--s)), 14px);
+  padding: 3px 9px;
+}
+
+.ext-popout-win-tools {
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, calc(8px * var(--s)), 10px);
+  flex-shrink: 0;
+}
+
+.ext-popout-win-tools > button {
+  width: clamp(32px, calc(34px * var(--s)), 40px);
+  height: clamp(32px, calc(34px * var(--s)), 40px);
+  min-width: 0;
+  min-height: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  aspect-ratio: 1 / 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(32 34 40 / 0.86);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  color: #e8ecf2;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.ext-popout-win-tools > button svg {
+  width: clamp(15px, calc(16px * var(--s)), 19px);
+  height: clamp(15px, calc(16px * var(--s)), 19px);
+}
+
+.ext-popout-win-tools > button:hover {
+  background: rgb(56 58 66 / 0.92);
+  border-color: rgb(255 255 255 / 0.28);
+  color: #fff;
+}
+
+.ext-popout-win-tools > button.is-active {
+  color: #8fd0ff;
+  border-color: rgb(143 208 255 / 0.48);
+  background: rgb(24 38 52 / 0.9);
+}
+
+.ext-popout-win-tools > button.is-close:hover {
+  background: rgba(232, 17, 35, 0.9);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+}
+
+.ext-popout-center-play {
+  width: clamp(56px, calc(66px * var(--s)), 76px);
+  height: clamp(56px, calc(66px * var(--s)), 76px);
+  min-width: 0;
+  min-height: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  aspect-ratio: 1 / 1;
+}
+
+.ext-popout-center-play svg {
+  width: clamp(24px, calc(28px * var(--s)), 32px);
+  height: clamp(24px, calc(28px * var(--s)), 32px);
+}
+
+/* Proportional scaling for bottom controls, right rail, metadata, and popovers inside ext-player */
+.ext-popout-surface .desktop-controls {
+  padding: 0 calc(16px * var(--s)) calc(10px * var(--s));
+}
+
+.ext-popout-surface .desktop-seek {
+  height: calc(22px * var(--s));
+}
+
+.ext-popout-surface .desktop-seek-track {
+  height: calc(3px * var(--s));
+}
+
+.ext-popout-surface .desktop-seek-thumb {
+  width: calc(11px * var(--s));
+  height: calc(11px * var(--s));
+}
+
+.ext-popout-surface .desktop-seek-preview {
+  font-size: calc(12px * var(--s));
+  padding: calc(4px * var(--s)) calc(9px * var(--s));
+}
+
+.ext-popout-surface .desktop-control-row {
+  flex-wrap: nowrap;
+  gap: calc(3px * var(--s));
+  min-height: calc(40px * var(--s));
+}
+
+.ext-popout-surface .player-control {
+  flex-shrink: 0;
+  min-width: calc(32px * var(--s));
+  min-height: calc(32px * var(--s));
+  min-inline-size: 0;
+  min-block-size: 0;
+  height: calc(32px * var(--s));
+  padding: 0 calc(6px * var(--s));
+}
+
+.ext-popout-surface .player-control svg {
+  width: calc(18px * var(--s));
+  height: calc(18px * var(--s));
+}
+
+.ext-popout-surface .player-control.primary-play svg {
+  width: calc(20px * var(--s));
+  height: calc(20px * var(--s));
+}
+
+.ext-popout-surface .player-timecode {
+  flex-shrink: 0;
+  font-size: calc(12px * var(--s));
+  gap: calc(4px * var(--s));
+  margin-left: calc(4px * var(--s));
+  white-space: nowrap;
+}
+
+.ext-popout-surface .player-speed {
+  font-size: calc(12.5px * var(--s));
+  padding: 0 calc(7px * var(--s));
+}
+
+.ext-popout-surface .player-quality-btn {
+  font-size: calc(12px * var(--s));
+  padding: 0 calc(8px * var(--s));
+}
+
+.ext-popout-surface .player-line-btn {
+  gap: calc(4px * var(--s));
+  font-size: calc(12px * var(--s));
+  padding: 0 calc(8px * var(--s));
+}
+
+.ext-popout-surface .player-line-btn svg {
+  width: calc(16px * var(--s));
+  height: calc(16px * var(--s));
+}
+
+.ext-popout-surface .player-fit-btn {
+  min-width: 0;
+  font-size: calc(12px * var(--s));
+  padding: 0 calc(6px * var(--s));
+}
+
+.ext-popout-surface [data-tooltip]:hover::after,
+.ext-popout-surface [data-tooltip]:focus-visible::after {
+  font-size: clamp(11px, calc(11.5px * var(--s)), 13px);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.ext-popout-surface .player-speed-menu {
+  width: min(clamp(132px, calc(136px * var(--s)), 156px), calc(100vw - 20px));
+  padding: 6px;
+  border-radius: 16px;
+}
+
+.ext-popout-surface .player-quality-menu {
+  width: min(clamp(176px, calc(180px * var(--s)), 208px), calc(100vw - 20px));
+}
+
+.ext-popout-surface .player-line-menu {
+  width: min(clamp(248px, calc(256px * var(--s)), 290px), calc(100vw - 20px));
+}
+
+.ext-popout-surface .player-popover-list {
+  max-height: min(clamp(220px, calc(236px * var(--s)), 280px), calc(100vh - 140px));
+}
+
+.ext-popout-surface .player-menu-title,
+.ext-popout-surface .player-popover-title {
+  font-size: clamp(12px, calc(12.5px * var(--s)), 14px);
+}
+
+.ext-popout-surface .player-speed-menu button,
+.ext-popout-surface .player-popover-option.ios-button {
+  min-height: clamp(34px, calc(36px * var(--s)), 40px) !important;
+  min-block-size: clamp(34px, calc(36px * var(--s)), 40px) !important;
+  font-size: clamp(12.5px, calc(13px * var(--s)), 14.5px);
+  padding: 5px 10px;
+}
+
+.ext-popout-surface .player-line-option-title {
+  font-size: clamp(12.5px, calc(13px * var(--s)), 14.5px);
+}
+
+.ext-popout-surface .player-line-option-host,
+.ext-popout-surface .player-line-latency {
+  font-size: clamp(11px, calc(11.5px * var(--s)), 13px);
+}
+
+.ext-popout-surface .player-popover-foot-btn.ios-button {
+  min-height: clamp(30px, calc(32px * var(--s)), 36px) !important;
+  min-block-size: clamp(30px, calc(32px * var(--s)), 36px) !important;
+  height: clamp(30px, calc(32px * var(--s)), 36px);
+  font-size: clamp(11.5px, calc(12px * var(--s)), 13.5px);
+}
+
+.ext-popout-surface .desktop-social {
+  right: clamp(10px, calc(16px * var(--s)), 20px);
+  bottom: clamp(78px, calc(84px * var(--s)), 98px);
+  gap: clamp(11px, calc(13px * var(--s)), 16px);
+}
+
+.ext-popout-surface .desktop-social button {
+  width: clamp(40px, calc(46px * var(--s)), 54px);
+}
+
+.ext-popout-surface .desktop-social .ext-social-btn {
+  min-height: clamp(32px, calc(34px * var(--s)), 40px);
+}
+
+.ext-popout-surface .desktop-social button svg {
+  width: clamp(24px, calc(27px * var(--s)), 32px);
+  height: clamp(24px, calc(27px * var(--s)), 32px);
+}
+
+.ext-popout-surface .desktop-social button > span:last-child {
+  font-size: clamp(12px, calc(12.5px * var(--s)), 14px);
+  line-height: 1.2;
+}
+
+.ext-popout-surface .desktop-browse-inline {
+  gap: clamp(6px, calc(7px * var(--s)), 9px);
+  padding-bottom: clamp(8px, calc(10px * var(--s)), 12px);
+  margin-bottom: 2px;
+}
+
+.ext-popout-surface .desktop-browse-inline button {
+  width: clamp(34px, calc(36px * var(--s)), 42px);
+  height: clamp(34px, calc(36px * var(--s)), 42px);
+  min-width: 0;
+  min-height: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  aspect-ratio: 1 / 1;
+}
+
+.ext-popout-surface .desktop-browse-inline button svg {
+  width: clamp(17px, calc(18px * var(--s)), 21px);
+  height: clamp(17px, calc(18px * var(--s)), 21px);
+}
+
+.ext-popout-surface .desktop-browse-inline small {
+  font-size: clamp(11.5px, calc(12px * var(--s)), 13.5px);
+}
+
+.ext-popout-surface .desktop-video-meta {
+  left: clamp(14px, calc(18px * var(--s)), 22px);
+  right: clamp(64px, calc(78px * var(--s)), 94px);
+  bottom: clamp(78px, calc(84px * var(--s)), 96px);
+}
+
+.ext-popout-surface .desktop-video-meta > div:first-child > span:first-child {
+  font-size: clamp(15.5px, calc(16.5px * var(--s)), 19px);
+}
+
+.ext-popout-surface .desktop-video-meta > div:first-child > span:not(:first-child) {
+  font-size: clamp(12px, calc(12.5px * var(--s)), 14px);
+}
+
+.ext-popout-surface .desktop-video-meta > p:nth-of-type(1) {
+  font-size: clamp(14px, calc(14.5px * var(--s)), 17px);
+}
+
+.ext-popout-surface .desktop-video-meta > p:nth-of-type(2) {
+  font-size: clamp(12.5px, calc(13px * var(--s)), 15px);
+}
+
+/* Single-row portrait & narrow window adaptations (mirrors upstream portrait-dock; never wraps or clips controls) */
+@media (max-width: 800px) {
+  .ext-popout-surface .desktop-controls {
+    padding: 0 10px 8px;
+  }
+
+  .ext-popout-surface .desktop-control-row {
+    gap: 2px;
+    min-height: 36px;
+  }
+
+  .ext-popout-surface .player-control {
+    min-width: 28px;
+    min-height: 30px;
+    height: 30px;
+    padding: 0 4.5px;
+  }
+
+  .ext-popout-surface .player-control svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .ext-popout-surface .player-control.primary-play svg {
+    width: 18.5px;
+    height: 18.5px;
+  }
+
+  .ext-popout-surface .player-timecode {
+    font-size: 11.5px;
+    gap: 2px;
+    margin-left: 3px;
+  }
+
+  .ext-popout-surface .player-quality-btn {
+    font-size: 11.5px;
+    padding: 0 5px;
+    max-width: 60px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ext-popout-surface .player-speed {
+    font-size: 11.5px;
+    padding: 0 4.5px;
+  }
+
+  .ext-popout-surface .player-fit-btn {
+    min-width: 0;
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
+  .ext-popout-surface .player-line-btn {
+    padding: 0 4.5px;
+  }
+
+  .ext-popout-surface .player-line-btn-label,
+  .ext-popout-surface .player-shortcuts-btn,
+  .ext-popout-surface .player-control-sep {
+    display: none;
+  }
+
+  .ext-popout-surface .player-speed-menu,
+  .ext-popout-surface .player-quality-menu,
+  .ext-popout-surface .player-line-menu {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .ext-popout-surface .player-replay-btn,
+  .ext-popout-surface .player-lock-btn,
+  .ext-popout-surface .player-fit-btn {
+    display: none;
+  }
+
+  .ext-popout-surface .player-control {
+    min-width: 26px;
+    min-height: 29px;
+    height: 29px;
+    padding: 0 3.5px;
+  }
+
+  .ext-popout-surface .player-control svg {
+    width: 16.5px;
+    height: 16.5px;
+  }
+
+  .ext-popout-surface .player-control.primary-play svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .ext-popout-surface .player-timecode {
+    font-size: 11px;
+    gap: 2px;
+    margin-left: 2px;
+  }
+
+  .ext-popout-surface .player-quality-btn {
+    font-size: 11px;
+    padding: 0 4px;
+    max-width: 52px;
+  }
+
+  .ext-popout-surface .player-speed {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
+  .ext-popout-surface .player-line-btn {
+    padding: 0 3.5px;
+  }
+}
+
+@media (max-width: 500px) {
+  .ext-popout-surface .desktop-controls {
+    padding: 0 5px 8px;
+  }
+
+  .ext-popout-surface .desktop-control-row {
+    gap: 1px;
+  }
+
+  .ext-popout-surface .player-next-btn {
+    display: none;
+  }
+
+  .ext-popout-surface .player-control {
+    min-width: 22px;
+    min-height: 28px;
+    height: 28px;
+    padding: 0 2px;
+  }
+
+  .ext-popout-surface .player-control svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .ext-popout-surface .player-control.primary-play svg {
+    width: 16.5px;
+    height: 16.5px;
+  }
+
+  .ext-popout-surface .player-quality-btn {
+    font-size: 10px;
+    padding: 0 2.5px;
+    max-width: 40px;
+  }
+
+  .ext-popout-surface .player-speed {
+    font-size: 10px;
+    padding: 0 2px;
+  }
+
+  .ext-popout-surface .player-line-btn {
+    padding: 0 2px;
+  }
+
+  .ext-popout-surface .player-timecode {
+    font-size: 0;
+    gap: 0;
+    margin-left: 1px;
+  }
+
+  .ext-popout-surface .player-timecode > span:first-child {
+    font-size: 10px;
+  }
+
+  .ext-popout-surface .desktop-social {
+    right: 8px;
+    bottom: 76px;
+    gap: 10px;
+  }
+
+  .ext-popout-surface .desktop-social > button {
+    width: 38px;
+  }
+
+  .ext-popout-surface .desktop-video-meta {
+    left: 14px;
+    right: 60px;
+    bottom: 76px;
+  }
+}
+
+@media (max-height: 440px) {
+  .ext-popout-surface .desktop-social {
+    gap: calc(7px * var(--s));
+    bottom: calc(72px * var(--s));
+  }
+
+  .ext-popout-surface .desktop-browse-inline {
+    gap: calc(4px * var(--s));
+    padding-bottom: calc(4px * var(--s));
+    margin-bottom: 0;
+  }
+
+  .ext-popout-surface .desktop-browse-inline small,
+  .ext-popout-surface .desktop-video-meta > p:nth-of-type(2) {
+    display: none;
+  }
+}
+
+@media (max-height: 360px) {
+  .win-root .player-volume-slider,
+  .ext-popout-surface .player-volume-slider {
+    height: 92px;
+  }
+
+  .win-root .player-volume-slider input,
+  .ext-popout-surface .player-volume-slider input {
+    width: 68px;
+  }
+}
+
+/* Browser Fallback Mini-Player Overlay */
+.ext-mini-player {
+  position: fixed;
+  z-index: 48;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0a0a0d;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(0, 0, 0, 0.35);
+  user-select: none;
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), height 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+}
+
+.ext-mini-player.is-dragging,
+.ext-mini-player.is-resizing {
+  transition: none !important;
+}
+
+.ext-mini-video-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+
+.ext-mini-chrome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.66) 0%,
+    rgba(0, 0, 0, 0) 32%,
+    rgba(0, 0, 0, 0) 58%,
+    rgba(0, 0, 0, 0.78) 100%
+  );
+}
+
+.ext-mini-player:hover .ext-mini-chrome,
+.ext-mini-player:focus-within .ext-mini-chrome,
+.ext-mini-player.is-paused .ext-mini-chrome,
+.ext-mini-player.is-scrubbing .ext-mini-chrome {
+  opacity: 1;
+}
+
+.ext-mini-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 6px;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.ext-mini-topbar:active {
+  cursor: grabbing;
+}
+
+.ext-mini-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ext-mini-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.96);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-mini-ep-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.ext-mini-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.ext-mini-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.ext-mini-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.ext-mini-icon-btn.is-active {
+  color: #8fd0ff;
+  background: rgba(143, 208, 255, 0.18);
+}
+
+.ext-mini-icon-btn.is-copied {
+  color: #4ade80;
+}
+
+.ext-mini-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px 9px;
+  pointer-events: auto;
+}
+
+.ext-mini-scrub {
+  position: relative;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.ext-mini-scrub-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  overflow: visible;
+  transition: height 0.12s ease;
+}
+
+.ext-mini-scrub:hover .ext-mini-scrub-track,
+.ext-mini-player.is-scrubbing .ext-mini-scrub-track {
+  height: 5px;
+}
+
+.ext-mini-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ext-mini-controls-left,
+.ext-mini-controls-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ext-mini-time {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.85);
+  font-variant-numeric: tabular-nums;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+.ext-mini-resize-nw {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.ext-mini-resize-se {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  z-index: 4;
+}
+
+/* Download Modal */
+.ext-dl-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82vh, 720px);
+}
+
+.ext-dl-tabs-wrap {
+  padding: 12px 20px 0;
+}
+
+.ext-dl-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ext-dl-ep-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 8px;
+}
+
+.ext-dl-ep-chip {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--p-s1);
+  color: var(--p-on);
+  border: 1px solid var(--ios-edge);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-dl-ep-chip:hover {
+  background: var(--p-hover);
+  border-color: var(--p-accent);
+}
+
+.ext-dl-ep-chip.is-selected {
+  background: var(--p-tint);
+  border-color: var(--p-accent);
+  color: var(--p-accent);
+  font-weight: 600;
+}
+
+.ext-dl-card {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--p-s2);
+  color: var(--p-on);
+  border: 1px solid var(--ios-edge);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ext-dl-progress-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--p-s4);
+  overflow: hidden;
+}
+
+.ext-dl-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--p-accent);
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.ext-dl-progress-fill.is-queued,
+.ext-dl-progress-fill.is-downloading {
+  background: #3b82f6;
+}
+
+.ext-dl-progress-fill.is-merging {
+  background: #f59e0b;
+}
+
+.ext-dl-progress-fill.is-completed {
+  background: #22c55e;
+}
+
+.ext-dl-progress-fill.is-failed {
+  background: #ef4444;
+}
+
+.ext-dl-progress-fill.is-cancelled {
+  background: #6b7280;
+}

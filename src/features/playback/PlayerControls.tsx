@@ -1,5 +1,5 @@
 import { Button, Input } from "../../shared/ui/ios/controls";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
 import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
@@ -77,6 +77,9 @@ type Props = {
   onOpenShortcuts?: () => void;
   danmakuOn?: boolean;
   onOpenDanmaku?: () => void;
+  leftExtraControls?: ReactNode; // [fork-ext]
+  infoExtraControls?: ReactNode; // [fork-ext]
+  extraControls?: ReactNode; // [fork-ext]
 };
 
 const formatClock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
@@ -207,7 +210,7 @@ export default function PlayerControls({
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onTogglePip, onFullscreen,
-  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku,
+  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku, leftExtraControls, infoExtraControls, extraControls,
 }: Props) {
   const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
   const speedOpen = openMenu === "speed";
@@ -305,6 +308,7 @@ export default function PlayerControls({
         <Button className="player-control primary-play" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} data-tooltip={paused ? tr("player.playSpace") : tr("player.pauseSpace")} onClick={onToggle}>
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
         </Button>
+        {leftExtraControls}
         {onReplay && (
           <Button className="player-control player-replay-btn" aria-label={tr("player.replay")} data-tooltip={`${tr("player.replay")} R`} onClick={onReplay}>
             <IRefresh size={17} strokeWidth={1.7} />
@@ -470,6 +474,7 @@ export default function PlayerControls({
             <IHelpCircle size={18} strokeWidth={1.7} />
           </Button>
         )}
+        {infoExtraControls}
         <span className="player-control-sep" aria-hidden="true" />
         <VideoFitButton fit={videoFit} onChange={onVideoFit} />
         {!fullscreen && !portraitDocked && onTheater && (
@@ -501,6 +506,7 @@ export default function PlayerControls({
             <IPip size={18} strokeWidth={1.7} />
           </Button>
         )}
+        {extraControls}
         <Button className="player-control player-fullscreen-btn" aria-label={fullscreen ? tr("feed.exitFullscreen") : tr("common.fullscreen")} data-tooltip={fullscreen ? tr("player.exitFullscreenEsc") : tr("player.fullscreenF")} onClick={onFullscreen}>
           {fullscreen ? <ICompress size={19} strokeWidth={1.6} /> : <IExpand size={19} strokeWidth={1.6} />}
         </Button>

@@ -50,6 +50,7 @@ import {
   QuickQualityMenuContent,
   useQuickLines,
 } from "../playback/LandscapeGestureHud";
+import { useDesktopFeedExt } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 const VideoDetailsPanel = lazy(() => import("./VideoDetailsPanel"));
@@ -202,6 +203,14 @@ export function FeedPlayerShellChrome({
     toast,
   });
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
+  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
+  const desktopExtControls = useDesktopFeedExt({ // [fork-ext]
+    isDesktop, active, paused, duration, rate, muted, volume, swipeEp, preferHevc, qualityPlan, activeQuality,
+    curId, curEp, kind, meta, liked, collected, likeCount, collectCount, episodes, post, landscapeVideo,
+    desktopPanelOpen, canLines: capabilities.lines, sourceRev, canEpisodes: capabilities.detail.episodes,
+    canComments: capabilities.detail.comments, canSearch: capabilities.search,
+    videoRef, playbackClock, pickEp, toast,
+  });
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {
     if (
@@ -290,7 +299,6 @@ export function FeedPlayerShellChrome({
     ...(kind === "video" && capabilities.detail.episodes ? ([["episodes", tr("common.episodes")]] as const) : []),
     ...(capabilities.detail.comments ? ([["comments", tr("common.comments")]] as const) : []),
   ];
-  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const playbackTitle = meta.episodeTitle || meta.title;
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
@@ -342,6 +350,7 @@ export function FeedPlayerShellChrome({
 
   return (
     <>
+      {desktopExtControls.stageOverlay} {/* [fork-ext] */}
       {active && ended && series.next && !panel && !controlsLocked && (
         <Button className="absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full bg-s2 px-5 py-3 text-on shadow-lg pointer-events-auto"
           onClick={() => { if (series.next) switchSeason(series.next); }}>
@@ -411,6 +420,9 @@ export function FeedPlayerShellChrome({
             toggleFull();
           }}
           onNext={onNext}
+          leftExtraControls={desktopExtControls.leftControls} // [fork-ext]
+          infoExtraControls={desktopExtControls.infoControls} // [fork-ext]
+          extraControls={desktopExtControls.rightControls} // [fork-ext]
         />
       )}
 
