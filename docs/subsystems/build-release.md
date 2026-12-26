@@ -31,7 +31,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
   - 标准版 CD：[`.github/workflows/release.yml`](../../.github/workflows/release.yml)（名称 `Release`），先执行 `preflight`（版本号格式、`node scripts/typecheck.mjs`、`check-i18n`、`check-doc-links` 与发布说明提示），再以 `HGHUBX_SKIP_TYPECHECK=1`（沿用 `src-tauri/Cargo.toml` `[profile.release]` 的 `lto = true`、`codegen-units = 1`、`opt-level = "z"`）并行执行 6 平台构建（`windows`、`android` 三 ABI 并行矩阵、`macos` 单 runner 依次构建并分架构打包双架构、`ios`、`linux`、`harmonyos`），按需执行 `verify-desktop-update` / `sign-desktop-update` 桌面更新签名校验，最后进入 `release`（具备 `contents: write`、`id-token: write`、`attestations: write` 权限，按 `pattern: '@(windows|android-*|macos|ios|linux|harmonyos|signed-desktop-update)'` 与 `merge-multiple: true` 汇合最终产物，产出并自检 `SHA256SUMS.txt` 并经 `actions/attest-build-provenance` 生成 SLSA 构建溯源证明）。
   - TV 版 CI：[`.github/workflows/tv.yml`](../../.github/workflows/tv.yml)（名称 `TV CI`），负责 TV 版按路径过滤的构建、遥控器验收与 TV 回归检查（`acceptance`，依次运行 `scripts/test-tv-remote.mjs` 与 `scripts/test-tv-fixes.mjs`）。
   - TV 版 CD：[`.github/workflows/tv-release.yml`](../../.github/workflows/tv-release.yml)（名称 `TV Release`），先执行 `preflight` 校验 TV 版本号、`node scripts/typecheck.mjs`、字典与文档，再以三 ABI 并行矩阵执行 `package`（启用 Gradle 缓存、`HGHUBX_SKIP_TYPECHECK=1` 与 `android-tv-<abi>` 独立上传）并进入 `release`（按 `pattern: 'android-tv-*'` + `merge-multiple: true` 汇合产物，产出并自检 `SHA256SUMS.txt` 与 SLSA 构建溯源证明，`--latest=false` 不抢占仓库 `Latest` 徽章）。
-  - 发布通知：[`.github/workflows/telegram-release.yml`](../../.github/workflows/telegram-release.yml) 与 [`scripts/telegram-release.py`](../../scripts/telegram-release.py)（名称 `发布到 Telegram 群`，显式声明最小权限 `contents: read`、15 分钟超时与全局串行 `concurrency: telegram-release` 防止标准版与 TV 版消息穿插），内置非预发布与 `v*`/`tv-v*` 正式标签守卫（自动跳过 `i18n-packs` 等预发布或非语义化应用标签，防误群发 `.json`），标准版与 TV 版用 `GITHUB_TOKEN` 创建 Release 后不会触发下游发布事件，因此仅首次正式发布成功后直接调用此工作流，覆盖已有版本不重发。保留外部 `release.published` 和手动补发（支持 `dry_run` 离线预演）。发送前验证 `@HGhubXbot` 和 HGhubX 交流群（群改名需同步更新校验），绝不向频道投递；不读取机器人更新。下载失败或只有校验清单时终止发送。工作流读取 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`，将说明转为结构化 Telegram HTML（裁剪 `## 验证` 段、`<blockquote>` 导语、可折叠安装提示与 GitHub Release 内联按钮），过滤更新器内部文件（`*.sig`/`latest.json`/`*.app.tar.gz`）后按平台分组（移动端 / 桌面端 / Android TV）并以每批 ≤10 文件且总重 ≤38 MiB 的分批规则上传（单文件批自动走 `sendDocument`，文档媒体组说明挂于末项，失败即脱敏报错并退出非零）。
+  - 发布通知：[`.github/workflows/telegram-release.yml`](../../.github/workflows/telegram-release.yml) 与 [`scripts/telegram-release.py`](../../scripts/telegram-release.py)（名称 `发布到 Telegram 群`，显式声明最小权限 `contents: read`、15 分钟超时与全局串行 `concurrency: telegram-release` 防止标准版与 TV 版消息穿插），内置非预发布与 `v*`/`tv-v*` 正式标签守卫（自动跳过 `i18n-packs` 等预发布或非语义化应用标签，防误群发 `.json`），标准版与 TV 版用 `GITHUB_TOKEN` 创建 Release 后不会触发下游发布事件，因此仅首次正式发布成功后直接调用此工作流，覆盖已有版本不重发。保留外部 `release.published` 和手动补发（支持 `dry_run` 预演，部分失败见[定向补发](#telegram-通知部分失败)）。发送前验证 `@HGhubXbot` 和 HGhubX 交流群（群改名需同步更新校验），绝不向频道投递；不读取机器人更新。下载失败或只有校验清单时终止发送。工作流读取 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`，将说明转为结构化 Telegram HTML（裁剪 `## 验证` 段、`<blockquote>` 导语、可折叠安装提示与 GitHub Release 内联按钮），过滤更新器内部文件（`*.sig`/`latest.json`/`*.app.tar.gz`）后按平台分组（移动端 / 桌面端 / Android TV）并以每批最多 10 个文件、合批不超过 38 MiB（单个超过 38 MiB 且不超过 49 MiB 的文件单独发送） 的分批规则上传（单文件批自动走 `sendDocument`，文档媒体组说明挂于末项，失败即脱敏报错并退出非零）。
 - 安全与贡献规范：[`SECURITY.md`](../../SECURITY.md)（安全支持版本、私密漏洞报告渠道、核心信任边界、语言包五层防护与 `SHA256SUMS.txt`/SLSA 产物校验说明）、[`CONTRIBUTING.md`](../../CONTRIBUTING.md)（本地开发与门禁命令、语言包翻译入口、提交流程与核心不可协商红线）、[`.github/CODEOWNERS`](../../.github/CODEOWNERS)（`/i18n/ @zxsos`）。
 - 版本/纯壳/预算/更新门禁：[`scripts/set-version.mjs`](../../scripts/set-version.mjs)（支持 `--target standard|tv`）、
   [`scripts/check-version-sync.mjs`](../../scripts/check-version-sync.mjs)（支持 `--target all|standard|tv`）、
@@ -149,6 +149,20 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
   维护脚本需要 Python 3，默认下载正式 IPA，也可用 `--ipa <路径>` 读取已下载的同一产物。
   脚本核对包名和版本，从包内 `Info.plist` 读取最低 iOS 版本及隐私权限说明，以实际文件字节数填写大小，
   并把当版条目写到 `versions` 首位。重跑同版本会保留已有日期与说明，除非传入 `--date` 或 `--notes`。
+
+提交前核对正式发行页、标签指向、主分支最新提交和当前源首项，避免覆盖其他维护者已发布的版本。用正式资产的字节数传入 `--size`，发布日跨天时用 `--date YYYY-MM-DD` 指定实际发布日期。核对差异仅含预期版本、权限和旧版本保留情况。合入后从上面的公开地址重新读取，确认首项版本、下载文件名、最低系统要求和大小；只检查本地文件不能证明订阅端已经更新。
+
+### Telegram 通知部分失败
+
+先分清 **Release 已公开** 和 **群通知全部送达**。在正式版运行记录里分别看发布作业和 `telegram / notify`。若 Release 已公开，先核对标签、资产、标准版 Latest 和 IPA；通知失败不需要重打标签、重新签名或重建安装包。
+
+1. 保存脱敏的发送记录：`message i/n` 是公告，`batch i/n` 是一组附件。分别记录成功行、首个报错和后续未执行批次。连接中断可能丢失回执；状态存疑先核对群内对应版本和文件名，不要盲发。
+2. 在[通知工作流](../../.github/workflows/telegram-release.yml)手动选择**准确标签**并勾选 `dry_run`。这会读取 GitHub 发行信息与资产，但不向群发送。使用与原任务一致的脚本版本和完整资产集，比对批次、文件名、字节数和摘要。资产变过就不能只看批次编号。
+3. 公告和附件均确认未送达时，才考虑整次补发。**普通重跑或关闭预演的手动触发会从公告开始，不会断点续传。** 目前没有 `--batch` 参数。
+4. 部分送达时，在经批准的一次性补发任务中复用[发送脚本](../../scripts/telegram-release.py)的 `plan_asset_batches`，核对目标标签、总批数、目标批的文件清单和摘要；任一不符即停止。用 `verify_destination` 验证机器人和交流群，只对确认缺失的整批调用 `tg_upload_batch`，不调用会从头发送的 `main()`。若仅缺批内部分文件，先人工核对，不能照发整组。
+5. 核对 `ok`、返回消息数、目标群、文件名及消息 ID；同一媒体组还应有相同的 `media_group_id`。单文件返回一条消息对象而非数组。只记录核对结果和必要回执，不输出完整响应、令牌或群配置。归档后停用临时入口，保留原失败记录与补发记录。
+
+例如 3.9.3 标准版的[原任务](https://github.com/zxsos/HGhubX/actions/runs/51134333825/job/158190558525)已发公告和前三批；[单独补发](https://github.com/zxsos/HGhubX/actions/runs/51215608870)只发送了第四批的 RPM 和校验清单。其他版本的批次以各自预演为准。
 
 ### 桌面更新签名
 

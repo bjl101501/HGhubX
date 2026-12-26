@@ -8,6 +8,8 @@ use tauri::Manager;
 
 extern "C" {
     fn hghubx_set_status_bar_theme(controller: *mut c_void, dark: std::ffi::c_int);
+    fn hghubx_ios_is_bold_text_enabled() -> std::ffi::c_int;
+    fn hghubx_ios_observe_bold_text(callback: extern "C" fn(std::ffi::c_int));
     fn hghubx_observe_duo_fold(webview: *mut c_void, refresh: std::ffi::c_int);
     fn hghubx_install_ios_file_open_hook(callback: extern "C" fn());
     fn hghubx_drain_ios_file_open_urls(
@@ -19,6 +21,7 @@ extern "C" {
 const NUDGE_DUO_DEDUP_WINDOW: std::time::Duration = std::time::Duration::from_millis(1200);
 
 static FILE_OPEN_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+static BOLD_TEXT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 static LAST_LAYOUT_SNAPSHOT: std::sync::Mutex<Option<IosLayoutSnapshot>> =
     std::sync::Mutex::new(None);
 static LAST_NUDGED_FRAME: std::sync::Mutex<Option<[u64; 4]>> = std::sync::Mutex::new(None);
@@ -50,6 +53,24 @@ fn norm_bits(v: f64) -> u64 {
 extern "C" fn on_ios_pending_file_urls() {
     if let Some(app) = FILE_OPEN_APP.get() {
         drain_cold_start_file_urls(app);
+    }
+}
+
+extern "C" fn on_ios_bold_text_changed(enabled: std::ffi::c_int) {
+    if let Some(app) = BOLD_TEXT_APP.get() {
+        use tauri::Emitter;
+        let _ = app.emit("hg:system-bold-text", enabled != 0);
+    }
+}
+
+pub(crate) fn system_bold_text() -> bool {
+    unsafe { hghubx_ios_is_bold_text_enabled() != 0 }
+}
+
+pub(crate) fn install_bold_text_observer(app: tauri::AppHandle) {
+    let _ = BOLD_TEXT_APP.set(app);
+    unsafe {
+        hghubx_ios_observe_bold_text(on_ios_bold_text_changed);
     }
 }
 

@@ -1397,7 +1397,8 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
         && !caps.home
         && !caps.detail.episodes
         && !caps.playback.hls
-        && !caps.playback.mp4;
+        && !caps.playback.mp4
+        && !caps.playback.flv;
     let search_kind = if is_posts_only { "post" } else { "video" };
     let (method, input) = if !q.is_empty() {
         ("search", json!({ "q": q, "page": 1, "size": 5, "kind": search_kind }))
@@ -1585,6 +1586,9 @@ pub async fn source_import_cookies(
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    if active_source_id() == clear_id {
+        crate::media_session::clear();
+    }
     super::browser_fetch::clear_for_source(Some(&app), &clear_id);
     emit_source_cookies_updated(
         &app,
@@ -1626,6 +1630,9 @@ pub async fn source_clear_cookies(
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    if active_source_id() == clear_id {
+        crate::media_session::clear();
+    }
     super::browser_fetch::clear_for_source(Some(&app), &clear_id);
     emit_source_cookies_updated(
         &app,
@@ -1642,6 +1649,7 @@ pub async fn source_clear_all_cookies(app: tauri::AppHandle) -> Result<(), Strin
     tokio::task::spawn_blocking(super::clearance::clear_all_sources)
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    crate::media_session::clear();
     super::browser_fetch::clear_all(Some(&app));
     emit_source_cookies_updated(&app, None, false, 0, 0);
     Ok(())
@@ -1965,26 +1973,23 @@ pub(crate) fn accepts_persisted_line(
     saved_source_id: Option<&str>,
     boot: bool,
 ) -> bool {
-    let snap = store_arc().snapshot();
-    let Some(active) = snap.sources.iter().find(|s| s.active) else {
+    let Some(active) = store_arc().active_snapshot() else {
         return false;
     };
     let normalize = |raw: &String| crate::net::normalize_base(raw).unwrap_or_else(|| raw.trim_end_matches('/').to_string());
-    let active_origins: Vec<String> = active
-        .origins
-        .iter()
-        .filter(|o| !super::manifest::is_wildcard_origin(o))
-        .map(normalize)
-        .collect();
+    let active_id = &active.package.manifest.id;
+    let active_origins: Vec<String> = active.fixed_origins.iter().map(normalize).collect();
     let inactive_origins: Vec<String> = if boot && saved_source_id.is_none() {
-        snap.sources
-            .iter()
-            .filter(|s| s.id != active.id)
+        store_arc()
+            .snapshot()
+            .sources
+            .into_iter()
+            .filter(|s| s.id != *active_id)
             .flat_map(|s| {
                 s.origins
-                    .iter()
+                    .into_iter()
                     .filter(|o| !super::manifest::is_wildcard_origin(o))
-                    .map(normalize)
+                    .map(|o| normalize(&o))
             })
             .collect()
     } else {
@@ -1994,8 +1999,8 @@ pub(crate) fn accepts_persisted_line(
         base,
         custom,
         saved_source_id,
-        active_source_id: &active.id,
-        active_supports_lines: active.capabilities.lines,
+        active_source_id: active_id,
+        active_supports_lines: active.package.manifest.capabilities.lines,
         active_origins: &active_origins,
         inactive_origins: &inactive_origins,
         trusted_mirror: crate::lines::is_trusted_mirror(base),
@@ -2137,7 +2142,7 @@ pub async fn source_post_detail(
     if id <= 0 {
         return Err(crate::i18n_err::key("error.sourceNotFound"));
     }
-    invoke_source_read(&session, &source_id, "postDetail", json!({ "id": id }), false).await
+    invoke_source_read(&session, &source_id, "post", json!({ "id": id }), false).await
 }
 
 #[tauri::command]
@@ -2517,6 +2522,11 @@ pub(crate) fn normalize_play_info(info: &mut Value) {
     {
         if let Some(hevc) = non_empty_str(obj.get("video_url_hevc")).cloned() {
             obj.insert("video_url".into(), hevc);
+        }
+    }
+    if obj.get("isLive").is_none() {
+        if let Some(live) = obj.get("is_live").and_then(Value::as_bool) {
+            obj.insert("isLive".into(), Value::Bool(live));
         }
     }
     if let Some(clean_headers) = obj

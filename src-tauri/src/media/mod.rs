@@ -38,7 +38,7 @@ pub const LOCAL_ORIGIN: &str = "hg://localhost";
 /// 清空封面 / 播放列表 / Key / 分片与直链范围内存缓存
 pub fn clear_caches() { clear_stream_caches(); image::clear_cache(); }
 pub fn clear_stream_caches() {
-    crate::media_prefetch::clear();
+    crate::media_flv::close_all(); crate::media_prefetch::clear();
     crate::media_referer::clear();
     crate::media_cenc::clear_cache();
     hls::clear_cache();
@@ -154,7 +154,7 @@ mod tests {
     async fn live_play_chain() {
         let url = crate::env::var("TEST_HLS_URL").expect("需要设置 HGHUBX_TEST_HLS_URL");
         println!("play url: {}", &url[..url.len().min(90)]);
-        let (_, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
+        let (_, _, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
         let text = String::from_utf8_lossy(&bytes);
         println!(
             "raw playlist len={} head={}",

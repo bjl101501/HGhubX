@@ -2,6 +2,7 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").ok();
     if target_os.as_deref() == Some("ios") {
         println!("cargo:rerun-if-changed=src/ios_status_bar.m");
+        println!("cargo:rerun-if-changed=src/ios_bold_text.m");
         println!("cargo:rerun-if-changed=src/ios_duo_fold.m");
         println!("cargo:rerun-if-changed=src/ios_file_open.m");
         println!("cargo:rerun-if-changed=src/ios_media_session.m");
@@ -10,6 +11,10 @@ fn main() {
             .file("src/ios_status_bar.m")
             .flag("-fobjc-arc")
             .compile("hghubx_ios_status_bar");
+        cc::Build::new()
+            .file("src/ios_bold_text.m")
+            .flag("-fobjc-arc")
+            .compile("hghubx_ios_bold_text");
         cc::Build::new()
             .file("src/ios_duo_fold.m")
             .flag("-fobjc-arc")

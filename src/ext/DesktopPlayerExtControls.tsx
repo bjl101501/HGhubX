@@ -20,6 +20,7 @@ import {
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
+import "./desktopExt.css";
 
 const SEEK_BUTTON_STEP_SECS = 5;
 
@@ -464,6 +465,8 @@ export function useDesktopFeedExt({
       qualities: declaredQualities,
       selectedQualityId: activeQuality?.id ?? qualityPlan?.active?.id ?? null,
       preferHevc,
+      preferDirect: Boolean(capabilities.playback.mp4 && !capabilities.playback.hls),
+      preferFlv: Boolean(capabilities.playback.flv && !capabilities.playback.hls && !capabilities.playback.mp4),
       qualityLabel: activeQuality?.label,
       swipeEp,
       canLines,

@@ -156,7 +156,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   color: inherit;
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
@@ -201,7 +201,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
 
 .qlb-native-tag {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--qlb-dim);
   max-width: 96px;
   overflow: hidden;
@@ -349,7 +349,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   gap: 8px;
   padding: 6px 10px 4px;
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   color: var(--qlb-dim);
 }
 
@@ -416,7 +416,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
 
 .qlb-restore-title {
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   line-height: 1.3;
 }
 
@@ -441,7 +441,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   color: var(--p-on-primary, #191919);
   font: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
@@ -507,7 +507,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   background: var(--qlb-s3);
   color: var(--qlb-mut);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   font-variant-numeric: tabular-nums;
 }
 
@@ -531,7 +531,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   flex-wrap: wrap;
   gap: 6px;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.3;
 }
 
@@ -571,7 +571,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.3;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -608,7 +608,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   background: var(--qlb-rec-bg);
   color: var(--qlb-rec-fg);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

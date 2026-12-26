@@ -168,7 +168,7 @@
 
   html.theme-md3 .hg-tabbar.ios-mobile-nav .ios-mobile-nav-item[aria-current="page"] .md3-nav-label,
   html.theme-md3 .hg-tabbar.ios-mobile-nav .ios-mobile-nav-item[data-preview="true"] .md3-nav-label {
-    font-weight: 600;
+    font-weight: var(--hg-fw-600, 600);
     color: var(--md-sys-color-on-surface, var(--p-on));
   }
 
@@ -344,14 +344,14 @@
     border-radius: var(--md-sys-shape-corner-full, 9999px);
     color: var(--md-sys-color-on-surface-variant, var(--p-mut));
     font-size: var(--md-sys-typescale-label-large-size, 14px);
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
   }
 
   html.theme-md3 .win-nav-item.is-selected,
   html.theme-md3 .win-nav-item.is-selected:hover {
     background: var(--md-sys-color-secondary-container, var(--p-sec));
     color: var(--md-sys-color-on-secondary-container, var(--p-on-sec));
-    font-weight: 600;
+    font-weight: var(--hg-fw-600, 600);
     box-shadow: none;
   }
 
@@ -392,7 +392,7 @@
   html.theme-md3 .ios-page-title {
     font-size: var(--md-sys-typescale-headline-small-size, 24px);
     line-height: var(--md-sys-typescale-headline-small-line-height, 32px);
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
     letter-spacing: 0;
     color: var(--md-sys-color-on-surface, var(--p-on));
   }
@@ -599,7 +599,7 @@
   html.theme-md3 .ios-subpage-bar h1 {
     font-size: var(--md-sys-typescale-title-large-size, 22px);
     line-height: var(--md-sys-typescale-title-large-line-height, 28px);
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
     letter-spacing: 0;
     color: var(--md-sys-color-on-surface, var(--p-on));
   }

@@ -248,8 +248,8 @@ try {
   await hdToggle.click();
   assert.equal(await probe("preferHevc"), false);
   assert.equal(await page.locator(".feed-current-quality").innerText(), "SD");
-  await page.getByRole("button", { name: "倍速 3 倍", exact: true }).click();
-  assert.equal(await probe("rate"), 3);
+  await page.getByRole("button", { name: "倍速 5 倍", exact: true }).click();
+  assert.equal(await probe("rate"), 5);
   await page.getByRole("button", { name: "倍速 1.5 倍", exact: true }).click();
   assert.equal(await probe("rate"), 1.5);
   await page.getByRole("button", { name: "铺满", exact: true }).click();
@@ -262,7 +262,7 @@ try {
   await page.locator('[data-quick-action="lockControls"]').click();
   assert.equal(await probe("locked"), true);
   await page.evaluate(() => window.homeControlsProbe.setLocked(false));
-  console.log("✓ Quick Control Center hosts 4-col quick actions, portrait direct lock, quality, fit, and 0.5x–3x rates");
+  console.log("✓ Quick Control Center hosts 4-col quick actions, portrait direct lock, quality, fit, and 0.5x–5x rates");
 
   await page.locator(".mobile-playback-episodes").click();
   await page.getByRole("button", { name: "详情", exact: true }).click();
@@ -301,7 +301,7 @@ try {
     const rect = button.getBoundingClientRect();
     return { label: button.getAttribute("aria-label"), bottom: rect.bottom };
   }));
-  assert.equal(landscapeRates.length, 7);
+  assert.equal(landscapeRates.length, 10);
   assert.ok(landscapeRates.every(rate => rate.bottom <= 390));
   await page.getByRole("button", { name: "关闭播放设置" }).click();
   console.log("✓ landscape keeps social actions in one column and opens playback settings as a right drawer");

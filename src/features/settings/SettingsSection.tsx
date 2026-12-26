@@ -12,6 +12,8 @@ export default function SettingsSection({
   open,
   pane = false,
   active = false,
+  clustered = false,
+  directAction = false,
   eagerMount = false,
   onToggle,
   children,
@@ -23,13 +25,15 @@ export default function SettingsSection({
   open: boolean;
   pane?: boolean;
   active?: boolean;
+  clustered?: boolean;
+  directAction?: boolean;
   eagerMount?: boolean;
   onToggle: () => void;
   children: ReactNode | (() => ReactNode);
 }) {
   const panelId = `settings-panel-${group}`;
   const mountedRef = useRef(eagerMount);
-  const revealed = eagerMount || (pane ? active : open);
+  const revealed = eagerMount || (!directAction && (pane ? active : open));
   if (revealed) mountedRef.current = true;
   const shouldMount = mountedRef.current;
 
@@ -66,14 +70,56 @@ export default function SettingsSection({
   const triggerId = `settings-title-${group}`;
   const titleId = `settings-heading-${group}`;
   const summaryId = `settings-summary-${group}`;
+  const sectionClassName = clustered ? "ios-settings-section is-clustered" : "ios-settings-section";
+
+  if (directAction) {
+    return (
+      <section
+        id={`settings-${group}`}
+        data-settings-group={group}
+        aria-label={tr("settings.settings", tr(title))}
+        className={sectionClassName}
+      >
+        <Surface
+          className="ios-setting-group ios-settings-frame"
+          data-open={false}
+          data-clustered={clustered || undefined}
+          data-direct-action="true"
+        >
+          <h2>
+            <Button
+              id={triggerId}
+              aria-labelledby={titleId}
+              aria-describedby={summary ? summaryId : undefined}
+              data-direct-action="true"
+              onClick={onToggle}
+              className="ios-settings-trigger"
+            >
+              {icon && <span className="ios-setting-icon" aria-hidden="true">{icon}</span>}
+              <span className="ios-settings-heading">
+                <span id={titleId} className="ios-settings-title">{tr(title)}</span>
+                {summary && <span id={summaryId} className="ios-settings-summary">{summary}</span>}
+              </span>
+              <IChevR size={18} aria-hidden="true" className="ios-settings-chevron" />
+            </Button>
+          </h2>
+        </Surface>
+      </section>
+    );
+  }
+
   return (
     <section
       id={`settings-${group}`}
       data-settings-group={group}
       aria-label={tr("settings.settings", tr(title))}
-      className="ios-settings-section"
+      className={sectionClassName}
     >
-      <Surface className="ios-setting-group ios-settings-frame" data-open={open}>
+      <Surface
+        className="ios-setting-group ios-settings-frame"
+        data-open={open}
+        data-clustered={clustered || undefined}
+      >
         <h2>
           <Button
             id={triggerId}

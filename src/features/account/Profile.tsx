@@ -6,7 +6,7 @@ import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared
 import type { Detail, Post } from "../../shared/api/types";
 import {
   detailEpisodeCount, favoriteWatchState, filterFavoriteVideoIds, formatWatchProgress, resolveResumeTarget,
-  unwatchedEpisodeCount, unwatchedNewEpisodes, type FavoriteSeriesFilter, type FavoriteWatchFilter,
+  unwatchedEpisodeCount, unwatchedNewEpisodes, watchProgressRatio, type FavoriteSeriesFilter, type FavoriteWatchFilter,
 } from "../../shared/model/favoriteProgress";
 import {
   DETAIL_LOADED_EVENT,
@@ -39,6 +39,9 @@ import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
+import { classifyCoverAspect, type CoverAspect } from "../../shared/ui/coverFit";
+import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
+import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
@@ -52,6 +55,7 @@ import { registerOverlayBack } from "../../shared/lib/back";
 const TvQrSyncModal = lazy(() => import("../settings/TvQrSyncModal"));
 
 const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
+const MAX_CONTINUE_WATCHING = 8;
 const SNAPSHOT_COALESCE_MS = 1000;
 const HYDRATE_UI_BATCH_SIZE = 24;
 const HYDRATE_UI_FLUSH_MS = 250;
@@ -140,7 +144,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const inFlightVideosRef = useRef(new Map<number, Promise<Detail>>());
   const continueHydrateFailedRef = useRef(new Set<number>());
   const continueCoverRefreshTriedRef = useRef(new Set<string>());
-  const [continueCoverFailedKey, setContinueCoverFailedKey] = useState("");
+  const [continueCoverFailedKeys, setContinueCoverFailedKeys] = useState<Record<string, true>>({});
+  const [continueCoverAspects, setContinueCoverAspects] = useState<Record<string, CoverAspect>>({});
   const [continueCoverRefreshTick, setContinueCoverRefreshTick] = useState(0);
   const refreshedFavorites = useRef(new Set<number>());
   const [postCache, setPostCache] = useState<Record<number, Post>>({});
@@ -432,7 +437,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     setOtherReloadTick((n) => n + 1);
     continueHydrateFailedRef.current.clear();
     continueCoverRefreshTriedRef.current.clear();
-    setContinueCoverFailedKey("");
+    setContinueCoverFailedKeys({});
+    setContinueCoverAspects({});
     setContinueCoverRefreshTick((n) => n + 1);
     try {
       const beforeCounts = new Map<number, number>();
@@ -709,74 +715,86 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     return map;
   }, [history]);
 
-  const mergedSourceBuckets = useMemo<MergedSourceBucket[]>(() => {
+  const otherSourceBuckets = useMemo<MergedSourceBucket[]>(() => {
     if (!sourceReady || !installedSources.length) return [];
     const out: MergedSourceBucket[] = [];
     for (const src of installedSources) {
-      const isCurrent = src.id === activeSource?.id;
+      if (src.id === activeSource?.id) continue;
       const displayName = sourceDisplayName(src, sourceOrganization);
-      if (isCurrent) {
-        out.push({
-          sourceId: src.id,
-          sourceName: src.name,
-          displayName,
-          active: true,
-          isAccountBucket: Boolean(user),
-          isCloudAccount: Boolean(user && accountFeatures.favorites),
-          favoritesSupported: accountFeatures.favorites,
-          postsSupported: capabilities.posts,
-          userId: user?.id ?? null,
-          favs,
-          postFavs,
-          historyById,
-          favEpCounts,
-          videoCache: viewVideoCache,
-          postCache: viewPostCache,
-        });
-      } else {
-        const session = sourceSessions[src.id] ?? null;
-        const snap = readSourceLibrarySnapshot(src.id, session, src.origins);
-        const favSnap = readFavoriteSnapshot({ sourceId: src.id, userId: snap.userId });
-        const otherHistoryById = new Map<number, WatchProgress>();
-        for (const row of snap.history) {
-          if (!otherHistoryById.has(row.id)) otherHistoryById.set(row.id, row);
-        }
-        const videoMap: Record<number, Detail> = { ...favSnap.videos };
-        for (const id of snap.favs) {
-          const cached = otherVideoCache[makeFavoriteKey(src.id, id)];
-          if (cached) videoMap[id] = cached;
-        }
-        const postMap: Record<number, Post> = { ...favSnap.posts };
-        for (const id of snap.postFavs) {
-          const cached = otherPostCache[makeFavoriteKey(src.id, id)];
-          if (cached) postMap[id] = cached;
-        }
-        const srcFavFeature = src.account?.features?.favorites !== false;
-        out.push({
-          sourceId: src.id,
-          sourceName: src.name,
-          displayName,
-          active: false,
-          isAccountBucket: snap.isAccountBucket,
-          isCloudAccount: Boolean(snap.isAccountBucket && src.capabilities.account && srcFavFeature),
-          favoritesSupported: srcFavFeature,
-          postsSupported: Boolean(src.capabilities.posts),
-          userId: snap.userId,
-          favs: snap.favs,
-          postFavs: snap.postFavs,
-          historyById: otherHistoryById,
-          favEpCounts: snap.favEpCounts,
-          videoCache: videoMap,
-          postCache: postMap,
-        });
+      const session = sourceSessions[src.id] ?? null;
+      const snap = readSourceLibrarySnapshot(src.id, session, src.origins);
+      const favSnap = readFavoriteSnapshot({ sourceId: src.id, userId: snap.userId });
+      const otherHistoryById = new Map<number, WatchProgress>();
+      for (const row of snap.history) {
+        if (!otherHistoryById.has(row.id)) otherHistoryById.set(row.id, row);
       }
+      const videoMap: Record<number, Detail> = { ...favSnap.videos };
+      for (const id of snap.favs) {
+        const cached = otherVideoCache[makeFavoriteKey(src.id, id)];
+        if (cached) videoMap[id] = cached;
+      }
+      const postMap: Record<number, Post> = { ...favSnap.posts };
+      for (const id of snap.postFavs) {
+        const cached = otherPostCache[makeFavoriteKey(src.id, id)];
+        if (cached) postMap[id] = cached;
+      }
+      const srcFavFeature = src.account?.features?.favorites !== false;
+      out.push({
+        sourceId: src.id,
+        sourceName: src.name,
+        displayName,
+        active: false,
+        isAccountBucket: snap.isAccountBucket,
+        isCloudAccount: Boolean(snap.isAccountBucket && src.capabilities.account && srcFavFeature),
+        favoritesSupported: srcFavFeature,
+        postsSupported: Boolean(src.capabilities.posts),
+        userId: snap.userId,
+        favs: snap.favs,
+        postFavs: snap.postFavs,
+        historyById: otherHistoryById,
+        favEpCounts: snap.favEpCounts,
+        videoCache: videoMap,
+        postCache: postMap,
+      });
     }
     return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    sourceReady, installedSources, activeSource?.id, sourceOrganization, user, accountFeatures.favorites,
-    capabilities.posts, favs, postFavs, historyById, favEpCounts, viewVideoCache, viewPostCache,
+    sourceReady, installedSources, activeSource?.id, sourceOrganization,
     sourceSessions, readSourceLibrarySnapshot, sourceLibraryRevision, snapshotClearTick, otherVideoCache, otherPostCache,
+  ]);
+
+  const mergedSourceBuckets = useMemo<MergedSourceBucket[]>(() => {
+    if (!sourceReady || !installedSources.length) return [];
+    const activeSrc = installedSources.find((src) => src.id === activeSource?.id);
+    if (!activeSrc) return otherSourceBuckets;
+    const activeBucket: MergedSourceBucket = {
+      sourceId: activeSrc.id,
+      sourceName: activeSrc.name,
+      displayName: sourceDisplayName(activeSrc, sourceOrganization),
+      active: true,
+      isAccountBucket: Boolean(user),
+      isCloudAccount: Boolean(user && accountFeatures.favorites),
+      favoritesSupported: accountFeatures.favorites,
+      postsSupported: capabilities.posts,
+      userId: user?.id ?? null,
+      favs,
+      postFavs,
+      historyById,
+      favEpCounts,
+      videoCache: viewVideoCache,
+      postCache: viewPostCache,
+    };
+    const out: MergedSourceBucket[] = [];
+    let otherIdx = 0;
+    for (const src of installedSources) {
+      if (src.id === activeSrc.id) out.push(activeBucket);
+      else if (otherIdx < otherSourceBuckets.length) out.push(otherSourceBuckets[otherIdx++]);
+    }
+    return out;
+  }, [
+    sourceReady, installedSources, activeSource?.id, sourceOrganization, user, accountFeatures.favorites,
+    capabilities.posts, favs, postFavs, historyById, favEpCounts, viewVideoCache, viewPostCache, otherSourceBuckets,
   ]);
   const mergedBucketsById = useMemo(
     () => new Map(mergedSourceBuckets.map((bucket) => [bucket.sourceId, bucket])),
@@ -1368,9 +1386,9 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const hasActiveFavItems = isMultiSource
     ? (showingPosts ? allPostFavoritesTotal > 0 : allVideoFavoritesTotal > 0)
     : (showingPosts ? postFavs.length > 0 : favs.length > 0);
-  /* 最近一条未看完的观看记录：先读本地快照/内存缓存秒显，再对未覆盖在当前列表里的单条记录后台重验封面与标题。 */
-  const continueWatching = useMemo(() => {
-    if (!history.length) return null;
+  /* 最近未看完的观看记录（最多 8 条）：先读本地快照/内存缓存秒显，再在后台补齐未命中的封面与标题。 */
+  const continueWatchingItems = useMemo(() => {
+    if (!history.length) return [];
     let sorted = true;
     for (let i = 1; i < history.length; i++) {
       if (history[i].at > history[i - 1].at) {
@@ -1379,6 +1397,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       }
     }
     const ordered = sorted ? history : [...history].sort((a, b) => b.at - a.at);
+    const items: {
+      row: WatchProgress;
+      detail: Detail | undefined;
+      ep: number;
+      t: number;
+      progressText: string;
+      pct: number | null;
+    }[] = [];
     for (const row of ordered) {
       const unfinished = row.dur > 0
         ? row.t < row.dur - 10 && (row.t > 5 || row.ep > 1)
@@ -1394,16 +1420,33 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       const progressText = showEp
         ? (t >= 1 ? tr("common.epWithValue", ep, fmtTime(t)) : tr("common.ep", ep))
         : fmtTime(t);
-      const pct = row.dur > 0 ? Math.max(2, Math.min(100, Math.round((t / row.dur) * 100))) : null;
-      return { row, detail, ep, t, progressText, pct };
+      const pct = row.dur > 0 && t > 0
+        ? Math.max(4, Math.min(100, Math.round((t / row.dur) * 100)))
+        : totalEps > 1 && ep > 1
+          ? Math.max(4, Math.min(96, Math.round(((ep - 1) / totalEps) * 100)))
+          : null;
+      items.push({ row, detail, ep, t, progressText, pct });
+      if (items.length >= MAX_CONTINUE_WATCHING) break;
     }
-    return null;
+    return items;
   }, [history, viewVideoCache, blockReason]);
+  const continueWatching = continueWatchingItems[0] ?? null;
   const continueWatchingId = continueWatching?.row.id ?? null;
+  const continueWatchingHydrateKey = useMemo(
+    () => continueWatchingItems.slice(0, 6).map((item) => item.row.id).join(","),
+    [continueWatchingItems],
+  );
   continueWatchingIdRef.current = continueWatchingId;
 
+  const handleContinueCoverDimensions = useCallback((coverKey: string, width: number, height: number) => {
+    if (!coverKey) return;
+    const aspect = classifyCoverAspect(width, height);
+    if (!aspect) return;
+    setContinueCoverAspects((prev) => (prev[coverKey] === aspect ? prev : { ...prev, [coverKey]: aspect }));
+  }, []);
+
   const handleContinueCoverError = (id: number, failedCover: string, coverKey: string) => {
-    setContinueCoverFailedKey((previous) => (previous === coverKey ? previous : coverKey));
+    setContinueCoverFailedKeys((previous) => (previous[coverKey] ? previous : { ...previous, [coverKey]: true }));
     const loadedAt = videoLoadedAtRef.current.get(id) ?? 0;
     if (loadedAt > 0 && Date.now() - loadedAt < 30_000) return;
     const retryKey = `${id}:${failedCover}`;
@@ -1426,26 +1469,43 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       continueHydrateFailedRef.current.clear();
       return;
     }
-    if (!sourceReady || continueWatchingId === null) return;
-    const coveredByList = !showingPosts && hydrateIds.includes(continueWatchingId);
-    if (coveredByList || videoCacheRef.current[continueWatchingId]) return;
-    if (continueHydrateFailedRef.current.has(continueWatchingId)) return;
+    if (!sourceReady || !continueWatchingHydrateKey) return;
+    const candidateIds = continueWatchingHydrateKey.split(",").map(Number).filter((id) => Number.isFinite(id) && id > 0);
+    const coveredSet = !showingPosts ? new Set(hydrateIds) : null;
+    const missingIds = candidateIds.filter(
+      (id) => !coveredSet?.has(id) && !videoCacheRef.current[id] && !continueHydrateFailedRef.current.has(id),
+    );
+    if (!missingIds.length) return;
     let alive = true;
     const generation = accountGeneration();
     const netRev = networkRevision.current;
-    void fetchVideoDetail(continueWatchingId)
-      .then((detail) => {
-        if (!alive || !mounted.current || accountGeneration() !== generation || networkRevision.current !== netRev || !detail) return;
-        videoLoadedAtRef.current.set(continueWatchingId, Date.now());
-        setVideoCache((previous) => ({ ...previous, [continueWatchingId]: detail }));
-        queueSnapshotPatch({ videos: { [continueWatchingId]: detail } });
-      })
-      .catch(() => {
-        if (alive) continueHydrateFailedRef.current.add(continueWatchingId);
-      });
+    void Promise.allSettled(
+      missingIds.map((id) =>
+        fetchVideoDetail(id).then((detail) => ({ id, detail })).catch(() => {
+          if (alive) continueHydrateFailedRef.current.add(id);
+          return null;
+        }),
+      ),
+    ).then((results) => {
+      if (!alive || !mounted.current || accountGeneration() !== generation || networkRevision.current !== netRev) return;
+      const patch: Record<number, Detail> = {};
+      let count = 0;
+      const now = Date.now();
+      for (const settled of results) {
+        if (settled.status !== "fulfilled" || !settled.value?.detail) continue;
+        const { id, detail } = settled.value;
+        videoLoadedAtRef.current.set(id, now);
+        patch[id] = detail;
+        count += 1;
+      }
+      if (count > 0) {
+        setVideoCache((previous) => ({ ...previous, ...patch }));
+        queueSnapshotPatch({ videos: patch });
+      }
+    });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, sourceReady, continueWatchingId, showingPosts, hydrateKey, reload]);
+  }, [active, sourceReady, continueWatchingHydrateKey, showingPosts, hydrateKey, reload]);
 
   useEffect(() => {
     wakeTailRef.current?.();
@@ -1997,12 +2057,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       ? undefined
       : favFilter === "watching"
         ? tr("account.unwatchedEps", unwatchedLeft)
-        : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
+        : cardEpisodeLabel({ ...c, episode_count: episodeTotal });
     return <MediaCard itemKey={entry.key} coverSourceId={entry.sourceId} sourceTag={sourceTag}
       blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
       badge={cardBadge} badgeTone={favFilter === "watching" ? "update" : "default"}
       subtitle={tagLine}
       progress={formatWatchProgress(progress, latestCount, c.is_finished)}
+      watchRatio={watchProgressRatio(progress, latestCount, c.is_finished)}
       selectionMode={selectionMode} selected={selectedFavKeySet.has(entry.key)}
       onLongPressKey={beginFavSelectionKey} onOpenKey={handleOpenFavoriteEntryKey} />;
   }, [mergedBucketsById, viewPostCache, viewVideoCache, historyById, isMultiSource, favSourceFilter, blockReason, favFilter, selectionMode, selectedFavKeySet, beginFavSelectionKey, handleOpenFavoriteEntryKey]);
@@ -2016,11 +2077,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const episodeTotal = latestCount || c.episode_count;
     const cardBadge = tab === "fav" && favFilter === "watching"
       ? tr("account.unwatchedEps", unwatchedLeft)
-      : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
+      : cardEpisodeLabel({ ...c, episode_count: episodeTotal });
     return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
       badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
       subtitle={tagLine}
       progress={formatWatchProgress(progress, latestCount, c.is_finished)}
+      watchRatio={watchProgressRatio(progress, latestCount, c.is_finished)}
       selectionMode={selectionMode} selected={selectedSet.has(c.id)} onLongPressId={beginSelection}
       onOpenId={handleOpenVideoCard} />;
   }, [historyById, blockReason, tab, favFilter, selectionMode, selectedSet, beginSelection, handleOpenVideoCard]);
@@ -2365,7 +2427,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           <>
             <h1 className="ios-page-title text-on shrink-0">{tr("nav.profile")}</h1>
             <ActiveSourcePill className="ios-profile-source-pill" />
-            <div className="ios-profile-heading-actions">
+            <div className="ios-profile-heading-actions ios-profile-action-capsule">
               <Button onClick={() => setScanOpen(true)} aria-label={tr("account.scanQr")}
                 className="ios-icon-button">
                 <IScan size={17} strokeWidth={1.7} />
@@ -2378,7 +2440,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </>
         ) : (
           <>
-            <div className="flex items-baseline gap-2.5 min-w-0">
+            <div className="flex items-baseline gap-3 min-w-0">
               <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
               {compactDesktop && !user && (
                 <span className="text-[13px] font-medium text-mut tabular-nums truncate">
@@ -2560,84 +2622,123 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </CollectionLinks>
         )}
 
-        {/* 继续观看：最近一条未看完的视频，一键直达断点 */}
-        {continueWatching && (() => {
-          const continueCover = continueWatching.detail?.cover?.trim() || "";
-          const continueCoverKey = continueCover ? `${continueWatching.row.id}:${continueCover}:${continueCoverRefreshTick}` : "";
-          const showContinueCover = Boolean(continueCoverKey) && continueCoverFailedKey !== continueCoverKey;
-          return (
-          <Button
-            data-card=""
-            data-continue-watching=""
-            onClick={() => {
-              const { row, ep, t } = continueWatching;
-              const playableIds = history
-                .map((h) => h.id)
-                .filter((id) => {
-                  const cached = viewVideoCache[id];
-                  return !cached || !blockReason(cached.tags);
-                });
-              const list = playableIds.includes(row.id) ? playableIds : [row.id, ...playableIds];
-              push({
-                kind: "feed",
-                videoIds: list,
-                index: Math.max(0, list.indexOf(row.id)),
-                title: tr("feed.continueWatching"),
-                startEp: ep,
-                startTime: t > 1 ? t : undefined,
+        {/* 继续观看：单条宽卡或多条横向续播轨，一键直达断点 */}
+        {continueWatchingItems.length > 0 && (() => {
+          const openContinueItem = (item: (typeof continueWatchingItems)[number]) => {
+            const { row, ep, t } = item;
+            const playableIds = history
+              .map((h) => h.id)
+              .filter((id) => {
+                const cached = viewVideoCache[id];
+                return !cached || !blockReason(cached.tags);
               });
-            }}
-            aria-label={continueWatching.detail?.title
-              ? `${tr("feed.continueWatching")} ${continueWatching.detail.title} ${continueWatching.progressText}`
-              : `${tr("feed.continueWatching")} ${continueWatching.progressText}`}
-            className={`${compactDesktop ? "mt-2.5" : "mt-4"} shrink-0 w-full min-h-11 rounded-(--r-md) bg-s1 border border-[var(--ios-edge)] px-3 py-2.5 flex items-center gap-3 text-left pressable a-rise`}
-          >
-            <span className="relative w-11 h-14 rounded-(--r-xs) overflow-hidden bg-s3 shrink-0 flex items-center justify-center">
-              {showContinueCover ? (
-                <>
-                  <Img
-                    key={continueCoverRefreshTick}
-                    src={continueCover}
-                    fallbacks={continueWatching.detail?.cover_fallbacks}
-                    alt=""
-                    eager
-                    adaptive
-                    onError={() => handleContinueCoverError(continueWatching.row.id, continueCover, continueCoverKey)}
-                  />
-                  <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
-                    <IPlayF size={16} />
-                  </span>
-                </>
-              ) : (
-                <span aria-hidden="true" className="w-full h-full flex items-center justify-center bg-pc text-on-pc">
-                  <IPlayF size={16} />
+            const list = playableIds.includes(row.id) ? playableIds : [row.id, ...playableIds];
+            push({
+              kind: "feed",
+              videoIds: list,
+              index: Math.max(0, list.indexOf(row.id)),
+              title: tr("feed.continueWatching"),
+              startEp: ep,
+              startTime: t > 1 ? t : undefined,
+            });
+          };
+          const renderContinueCard = (item: (typeof continueWatchingItems)[number], mode: "single" | "rail") => {
+            const coverUrl = item.detail?.cover?.trim() || "";
+            const coverKey = coverUrl ? `${item.row.id}:${coverUrl}:${continueCoverRefreshTick}` : "";
+            const showCover = Boolean(coverKey) && !continueCoverFailedKeys[coverKey];
+            const thumbAspect = continueCoverAspects[coverKey];
+            const isSingle = mode === "single";
+            return (
+              <Button
+                key={item.row.id}
+                data-card=""
+                data-continue-watching=""
+                onClick={() => openContinueItem(item)}
+                aria-label={item.detail?.title
+                  ? `${tr("feed.continueWatching")} ${item.detail.title} ${item.progressText}`
+                  : `${tr("feed.continueWatching")} ${item.progressText}`}
+                className={`continue-card ${isSingle ? "is-single" : "is-rail"} pressable a-rise`}
+              >
+                <span className="continue-card-thumb" data-thumb-aspect={thumbAspect}>
+                  {showCover ? (
+                    <>
+                      <Img
+                        key={continueCoverRefreshTick}
+                        src={coverUrl}
+                        fallbacks={item.detail?.cover_fallbacks}
+                        alt=""
+                        eager
+                        onDimensions={(w, h) => handleContinueCoverDimensions(coverKey, w, h)}
+                        onError={() => handleContinueCoverError(item.row.id, coverUrl, coverKey)}
+                      />
+                      <span aria-hidden="true" className="continue-card-play">
+                        <IPlayF size={12} />
+                      </span>
+                    </>
+                  ) : (
+                    <span aria-hidden="true" className="continue-card-fallback">
+                      <IPlayF size={15} />
+                    </span>
+                  )}
                 </span>
-              )}
-            </span>
-            <span className="flex-1 min-w-0 flex flex-col gap-1">
-              {continueWatching.detail?.title ? (
-                <>
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[11.5px] font-semibold text-primary shrink-0">{tr("feed.continueWatching")}</span>
-                    <span aria-hidden="true" className="text-[11px] text-mut shrink-0">·</span>
-                    <span className="text-[12px] text-mut tabular-nums truncate">{continueWatching.progressText}</span>
-                  </span>
-                  <span className="text-[14.5px] font-semibold text-on truncate leading-snug">{continueWatching.detail.title}</span>
-                </>
-              ) : (
-                <>
-                  <span className="text-[14.5px] font-semibold text-on leading-snug">{tr("feed.continueWatching")}</span>
-                  <span className="text-[12.5px] text-mut tabular-nums truncate">{continueWatching.progressText}</span>
-                </>
-              )}
-              {continueWatching.pct !== null && (
-                <span className="h-[3px] w-full rounded-full bg-s3 overflow-hidden mt-0.5 block" aria-hidden="true">
-                  <span className="h-full rounded-full bg-primary block transition-[width] duration-300" style={{ width: `${continueWatching.pct}%` }} />
+                <span className="continue-card-copy">
+                  {isSingle && item.detail?.title ? (
+                    <>
+                      <span className="continue-card-meta-row">
+                        <span className="continue-card-tag">{tr("feed.continueWatching")}</span>
+                        <span aria-hidden="true" className="continue-card-dot">·</span>
+                        <span className="continue-card-progress">{item.progressText}</span>
+                      </span>
+                      <span className="continue-card-title is-single">{item.detail.title}</span>
+                    </>
+                  ) : item.detail?.title ? (
+                    <>
+                      <span className="continue-card-title">{item.detail.title}</span>
+                      <span className="continue-card-progress">{item.progressText}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="continue-card-title">{tr("feed.continueWatching")}</span>
+                      <span className="continue-card-progress">{item.progressText}</span>
+                    </>
+                  )}
+                  {item.pct !== null && (
+                    <span className="continue-card-bar" aria-hidden="true">
+                      <span style={{ width: `${item.pct}%` }} />
+                    </span>
+                  )}
                 </span>
-              )}
-            </span>
-            <IChevR aria-hidden="true" size={16} className="text-mut shrink-0" />
-          </Button>
+                {isSingle && <IChevR aria-hidden="true" size={16} className="continue-card-chev" />}
+              </Button>
+            );
+          };
+          if (continueWatchingItems.length === 1) {
+            return (
+              <div className={`${compactDesktop ? "mt-2.5" : "mt-4"} shrink-0`}>
+                {renderContinueCard(continueWatchingItems[0], "single")}
+              </div>
+            );
+          }
+          return (
+            <section
+              className={`continue-watching-section ${compactDesktop ? "mt-3" : "mt-4"} shrink-0`}
+              aria-label={tr("feed.continueWatching")}
+            >
+              <div className="continue-watching-head">
+                <h2 className="continue-watching-title">{tr("feed.continueWatching")}</h2>
+                <span className="continue-watching-count">{continueWatchingItems.length}</span>
+              </div>
+              <HorizontalShelf
+                label={tr("feed.continueWatching")}
+                active={active}
+                itemCount={continueWatchingItems.length}
+                bleed={isMobile}
+                className="continue-watching-shelf"
+                railClassName="continue-watching-rail"
+              >
+                {continueWatchingItems.map((item) => renderContinueCard(item, "rail"))}
+              </HorizontalShelf>
+            </section>
           );
         })()}
 

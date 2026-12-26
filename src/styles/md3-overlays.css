@@ -377,7 +377,7 @@
     box-shadow: none;
     color: var(--md-sys-color-on-surface, var(--p-on));
     font-size: var(--md-sys-typescale-body-medium-size, 14px);
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
     line-height: var(--md-sys-typescale-body-medium-line-height, 20px);
     letter-spacing: var(--md-sys-typescale-body-medium-tracking, 0.015625rem);
   }
@@ -396,7 +396,7 @@
     box-shadow: none;
     color: var(--md-sys-color-on-surface, var(--p-on));
     font-size: var(--md-sys-typescale-body-medium-size, 14px) !important;
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
     line-height: var(--md-sys-typescale-body-medium-line-height, 20px);
   }
 
@@ -437,7 +437,7 @@
   html.theme-md3 div.ios-filter-menu[role="menu"] .ios-filter-menu-any[aria-checked="true"] {
     background-color: var(--md-sys-color-secondary-container, var(--p-sec));
     color: var(--md-sys-color-on-secondary-container, var(--p-on-sec));
-    font-weight: 600;
+    font-weight: var(--hg-fw-600, 600);
   }
 
   html.theme-md3 .source-select-list .source-select-option.ios-button[aria-selected="true"],
@@ -445,7 +445,7 @@
   html.theme-md3 .source-select-list .source-select-option.ios-button.is-active {
     background-color: var(--md-sys-color-secondary-container, var(--p-sec)) !important;
     color: var(--md-sys-color-on-secondary-container, var(--p-on-sec)) !important;
-    font-weight: 600;
+    font-weight: var(--hg-fw-600, 600);
   }
 
   /* Pressed state layer for native <button> menu rows (Button rows already carry <MdRipple>) */

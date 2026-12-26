@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useContentPreferences } from "../model/contentPreferences";
 import { Button } from "./ios/controls";
 import { tr } from "../i18n";
 
 /** A local reveal never changes saved preferences or authorizes playback. */
-export function FilteredContent<T extends { tags?: readonly string[] }>({ items, children, scopeKey = "", className = "" }: {
+function FilteredContentInner<T extends { tags?: readonly string[] }>({ items, children, scopeKey = "", className = "" }: {
   items: T[]; children: (visibleItems: T[]) => ReactNode; scopeKey?: string | number; className?: string;
 }) {
   const { revision, blockReason } = useContentPreferences();
@@ -39,3 +39,5 @@ export function FilteredContent<T extends { tags?: readonly string[] }>({ items,
     {children(expanded ? items : allowed)}
   </>;
 }
+
+export const FilteredContent = memo(FilteredContentInner) as typeof FilteredContentInner;

@@ -7,14 +7,17 @@ import "./index.css";
 import { installPlaybackPageEvents } from "./shared/diagnostics/playbackDiagnostics";
 import { installGlobalErrorListeners, scheduleBootDiagnostics } from "./shared/diagnostics/runtimeDiagnostics";
 import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";
+import { preloadBootIpcs } from "./shared/api/bootPreload";
 import { initLocale, useLocale } from "./shared/i18n";
 import { initDynamicColor } from "./shared/lib/dynamicColor";
+import { initBoldText } from "./shared/lib/boldText";
 import { initSystemTheme } from "./shared/lib/systemTheme";
 import ErrorBoundary from "./shared/ui/ErrorBoundary";
 
 void initLocale();
 initSystemTheme();
 initDynamicColor();
+initBoldText();
 
 const isExtPlayerWindow = typeof window !== "undefined" && (Boolean((window as { __HG_EXT_PLAYER_WINDOW__?: boolean }).__HG_EXT_PLAYER_WINDOW__) || (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "ext-player"); // [fork-ext]
 const ExtPlayerWindow = lazy(() => import("./ext/ExtPlayerWindow")); // [fork-ext]
@@ -79,5 +82,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     {isExtPlayerWindow ? <ExtPlayerRoot /> : <StartupReady />}
   </React.StrictMode>,
 );
-// 已签署协议的冷启动：在首帧提交后并行预热业务入口 chunk，不阻塞启动动画首帧上屏。
-if (!isExtPlayerWindow && hasAcceptedAgreement()) void loadAcceptedApp();
+// 已签署协议的冷启动：在首帧提交后并行预热业务入口 chunk 与启动 IPC，不阻塞启动动画首帧上屏。
+if (!isExtPlayerWindow && hasAcceptedAgreement()) {
+  preloadBootIpcs();
+  void loadAcceptedApp();
+}

@@ -9,6 +9,7 @@ import { Button } from "./ios/controls";
 import { FilteredContent } from "./FilteredContent";
 import { VirtualMediaGrid } from "./VirtualMediaGrid";
 import { tr, useLocale } from "../i18n";
+import { cardEpisodeLabel } from "../lib/episodeDisplay";
 
 export { VirtualMediaGrid, MEDIA_GRID_VIRTUALIZE_THRESHOLD } from "./VirtualMediaGrid";
 
@@ -48,12 +49,12 @@ function videoCornerBadges(v: VideoCard, locale: string): readonly CornerBadge[]
 
 function ScoreBadge({ score }: { score: number }) {
   return Number.isFinite(score) && score > 0 ? <span className="ios-score-badge" aria-label={tr("shared.ratingWithValue", score.toFixed(1))}>
-    <IStarF size={12} />{score.toFixed(1)}
+    <IStarF size={11} />{score.toFixed(1)}
   </span> : null;
 }
 
-export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, coverSourceId, sourceTag, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, itemId, itemKey, onOpen, onOpenId, onOpenKey, blockedReason, onLongPress, onLongPressId, onLongPressKey, selectionMode = false, selected = false, coverRole = "video" }: {
-  title: string; cover: string; coverFallbacks?: readonly string[]; coverSourceId?: string | null; sourceTag?: string; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: readonly CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; itemId?: number; itemKey?: string; onOpen?: () => void; onOpenId?: (id: number) => void; onOpenKey?: (key: string) => void; blockedReason?: string | null;
+export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, coverSourceId, sourceTag, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, watchRatio, score, priority = false, fetchPriority, itemId, itemKey, onOpen, onOpenId, onOpenKey, blockedReason, onLongPress, onLongPressId, onLongPressKey, selectionMode = false, selected = false, coverRole = "video" }: {
+  title: string; cover: string; coverFallbacks?: readonly string[]; coverSourceId?: string | null; sourceTag?: string; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: readonly CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; watchRatio?: number; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; itemId?: number; itemKey?: string; onOpen?: () => void; onOpenId?: (id: number) => void; onOpenKey?: (key: string) => void; blockedReason?: string | null;
   onLongPress?: () => void; onLongPressId?: (id: number) => void; onLongPressKey?: (key: string) => void; selectionMode?: boolean; selected?: boolean; coverRole?: CoverRole;
 }) {
   useLocale();
@@ -123,8 +124,10 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   const hasScore = !selectionMode && typeof score === "number" && Number.isFinite(score) && score > 0;
   const hasCornerBadges = Boolean(cornerBadges && cornerBadges.length > 0);
   const hasBottomMeta = Boolean(episode || progress);
+  const hasWatchBar = typeof watchRatio === "number" && Number.isFinite(watchRatio) && watchRatio > 0;
+  const watchPercent = hasWatchBar ? Math.round(Math.min(1, Math.max(0.05, watchRatio)) * 100) : 0;
   return <Button onClick={open} className={className} aria-label={ariaLabel} aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
-    <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}${selectionMode ? " has-selection-badge" : ""}`}>
+    <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}${selectionMode ? " has-selection-badge" : ""}${hasWatchBar ? " has-watchbar" : ""}`}>
       <Img src={cover} fallbacks={coverFallbacks} sourceId={coverSourceId} alt="" eager={priority} fetchPriority={fetchPriority} adaptive coverRole={coverRole} />
       {hasCornerBadges ? (
         <span className="ios-poster-badges">
@@ -143,10 +146,15 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
         ) : episode ? (
           <span className="ios-poster-progress"><span className="ios-poster-ep">{episode}</span></span>
         ) : (
-          <span className="ios-poster-progress" aria-label={progressLabel || undefined}><IPlayF size={12} />{progress}</span>
+          <span className="ios-poster-progress" aria-label={progressLabel || undefined}><IPlayF size={11} />{progress}</span>
         )
       )}
-      <span className="ios-poster-play" aria-hidden="true"><IPlayF size={23} /></span>
+      {hasWatchBar && (
+        <span className="ios-poster-watchbar" aria-hidden="true">
+          <span style={{ width: `${watchPercent}%` }} />
+        </span>
+      )}
+      <span className="ios-poster-play" aria-hidden="true"><IPlayF size={18} /></span>
       {selection}
     </span>
     <span className="ios-poster-title">{title}</span>
@@ -158,11 +166,6 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
     ) : subtitle && <span className="ios-poster-subtitle">{subtitle}</span>}
   </Button>;
 });
-
-function completedEpisodeLabel(v: VideoCard): string {
-  const total = Number(v.total_episodes) > 0 ? Number(v.total_episodes) : Number(v.episode_count);
-  return total > 0 ? tr("account.allEps", total) : tr("account.completed");
-}
 
 export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVideo, priority = false }: {
   v: VideoCard; onOpen?: () => void; onOpenVideo?: (v: VideoCard) => void; priority?: boolean;
@@ -179,7 +182,7 @@ export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVide
   }
   return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={handleOpen} priority={priority} score={v.score}
     cornerBadges={videoCornerBadges(v, locale)}
-    episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
+    episode={cardEpisodeLabel(v)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""}
     progress={fmt(v.hot)}
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
@@ -241,7 +244,7 @@ export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority 
   const views = fmt(v.hot);
   return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={handleOpen}
     cornerBadges={videoCornerBadges(v, locale)}
-    episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
+    episode={cardEpisodeLabel(v)}
     progress={views}
     progressLabel={tr("shared.plays", views)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""} />

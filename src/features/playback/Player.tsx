@@ -24,6 +24,7 @@ import { tr } from "../../shared/i18n";
 type Props = {
   src: string;              // 原始 m3u8 地址
   preferDirect?: boolean;
+  preferFlv?: boolean;
   scopeKey?: string | number;
   poster?: string;          // 已处理好的封面地址（本地协议）
   autoPlay?: boolean;
@@ -32,6 +33,8 @@ type Props = {
   autoPip?: boolean;
   muted?: boolean;
   volume?: number;
+  rate?: number;
+  onRateChange?: (rate: number) => void;
   loop?: boolean;
   ambientGlow?: boolean;
   pictureEnhancement?: { enabled: boolean; strength?: EnhanceStrength };
@@ -104,7 +107,7 @@ function InlineSeekRow({
 }
 
 export default function Player({
-  src, preferDirect = false, scopeKey, poster, autoPlay, active = true, backgroundPlay = false, autoPip = false, muted = false, volume = 1, loop = false,
+  src, preferDirect = false, preferFlv = false, scopeKey, poster, autoPlay, active = true, backgroundPlay = false, autoPip = false, muted = false, volume = 1, rate: rateProp, onRateChange, loop = false,
   ambientGlow = false, pictureEnhancement, mediaMeta, balanceVolume = false, onEnded, onPlaying,
   onTogglePlay, onToggleMute, controls = true, className = "", diagnosticContext = {},
 }: Props) {
@@ -155,7 +158,13 @@ export default function Player({
   const [hovered, setHovered] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
   useEffect(() => { playbackClock.publish(0); setDuration(0); setControlsHidden(false); }, [src, playbackClock]);
-  const [rate, setRate] = useState(1);
+  const [localRate, setLocalRate] = useState(1);
+  const rate = rateProp ?? localRate;
+  const applyRate = useCallback((next: number) => {
+    surfaceRef.current?.rate(next);
+    if (onRateChange) onRateChange(next);
+    else setLocalRate(next);
+  }, [onRateChange]);
   const [errMsg, setErrMsg] = useState<string>("");
   const [controlsLocked, setControlsLocked] = useState(false);
   useEffect(() => {
@@ -213,9 +222,7 @@ export default function Player({
   };
 
   const cycleRate = () => {
-    const next = nextQuickRate(rate);
-    surfaceRef.current?.rate(next);
-    setRate(next);
+    applyRate(nextQuickRate(rate));
   };
 
   useEffect(() => {
@@ -230,8 +237,8 @@ export default function Player({
     return () => window.removeEventListener("hg:mini-pip-toggle-mute", onMiniMute);
   }, [active, onToggleMute]);
 
-  const shortcutState = useRef({ rate, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported });
-  shortcutState.current = { rate, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported };
+  const shortcutState = useRef({ rate, applyRate, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported });
+  shortcutState.current = { rate, applyRate, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported };
   useEffect(() => {
     if (!active || controlsLocked) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -243,7 +250,7 @@ export default function Player({
         || target.isContentEditable || target.closest('[contenteditable=""], [contenteditable="true"], [role="dialog"], [role="menu"]'))) {
         return;
       }
-      const { rate: curRate, duration: curDur, onToggleMute: muteCb, toggleFull: fullCb, togglePip: pipCb, pipSupported: canPip } = shortcutState.current;
+      const { rate: curRate, applyRate: updateRate, duration: curDur, onToggleMute: muteCb, toggleFull: fullCb, togglePip: pipCb, pipSupported: canPip } = shortcutState.current;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         if (target?.closest?.('[role="slider"]')) return;
         e.preventDefault();
@@ -265,9 +272,7 @@ export default function Player({
       }
       if (e.key === "[" || e.key === "]") {
         e.preventDefault();
-        const next = stepPlaybackRate(curRate, e.key === "]" ? 1 : -1);
-        surfaceRef.current?.rate(next);
-        setRate(next);
+        updateRate(stepPlaybackRate(curRate, e.key === "]" ? 1 : -1));
         return;
       }
       switch (e.key.toLowerCase()) {
@@ -338,6 +343,7 @@ export default function Player({
             src={src}
             fit={videoFit}
             preferDirect={preferDirect}
+            preferFlv={preferFlv}
             poster={poster}
             autoPlay={!!autoPlay}
             active={active}

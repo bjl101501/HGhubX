@@ -448,7 +448,7 @@ export default function SourceImportPrompt({ input, file, onClose, onImported }:
                   {tr("common.close")}
                 </Button>
                 {canImportFile && (
-                  <Button variant="primary" disabled={busy || !!readError} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
+                  <Button variant="primary" disabled={busy || !!readError} aria-busy={busy || undefined} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold pressable">
                     {busy ? (
                       <span className="inline-flex items-center justify-center gap-1.5">
                         <SourceTransferSpinner size="sm" tone="on-primary" />

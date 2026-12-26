@@ -1935,7 +1935,12 @@ const WINDOW_PLUGIN_ETS = `import {
 } from '@ohos-rs/ability';
 import common from '@ohos.app.ability.common';
 import window from '@ohos.window';
-import { ApplicationStateChangeCallback } from '@kit.AbilityKit';
+import {
+  AbilityConstant,
+  ApplicationStateChangeCallback,
+  Configuration,
+  EnvironmentCallback,
+} from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   bfCookies,
@@ -1962,6 +1967,9 @@ const BF_COOKIES_REQUEST_TYPE = 'hghubx.window.BfCookiesRequest';
 const BF_JSON_RESPONSE_TYPE = 'hghubx.window.BfJsonResponse';
 const BROWSER_FETCH_CLEAR_REQUEST_TYPE = 'hghubx.window.BrowserFetchClearRequest';
 const DEEP_LINK_EVENT_TYPE = 'hghubx.window.DeepLinkEvent';
+const SYSTEM_BOLD_TEXT_EVENT_TYPE = 'hghubx.window.SystemBoldTextEvent';
+const EMPTY_WINDOW_REQUEST_TYPE = 'hghubx.window.EmptyWindowRequest';
+const FONT_WEIGHT_SCALE_RESPONSE_TYPE = 'hghubx.window.FontWeightScaleResponse';
 const WINDOW_ACK_TYPE = 'hghubx.window.AckResponse';
 const MAX_DEEP_LINK_CHARS = 8192;
 
@@ -2002,6 +2010,22 @@ class DeepLinkEvent {
 
   constructor(url: string) {
     this.url = url;
+  }
+}
+
+class SystemBoldTextEvent {
+  readonly enabled: boolean;
+
+  constructor(enabled: boolean) {
+    this.enabled = enabled;
+  }
+}
+
+class FontWeightScaleResponse {
+  readonly scale: number;
+
+  constructor(scale: number) {
+    this.scale = scale;
   }
 }
 
@@ -2074,6 +2098,9 @@ export class WindowBridgePlugin extends AsyncPluginBase {
   private boundDeepLinkContext: BridgePluginContext | null = null;
   private appStateCallback: ApplicationStateChangeCallback | null = null;
   private registeredAppContext: common.ApplicationContext | null = null;
+  private envCallbackId: number | undefined = undefined;
+  private envAppContext: common.ApplicationContext | null = null;
+  private lastBoldText: boolean | undefined = undefined;
 
   onInstall(_context: BridgePluginHookContext): void {
     try {
@@ -2134,6 +2161,68 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     if (appCtx !== null && cb !== null) {
       try {
         appCtx.off('applicationStateChange', cb);
+      } catch (_err) {
+        // Ignore unregistration failures during teardown.
+      }
+    }
+  }
+
+  private emitSystemBoldText(enabled: boolean): void {
+    const ctx: BridgePluginContext | null = this.boundDeepLinkContext;
+    if (ctx === null) {
+      return;
+    }
+    try {
+      if (!ctx.isActive()) {
+        return;
+      }
+      const event = new SystemBoldTextEvent(enabled);
+      ctx.invokeNativeSync(
+        'system-bold-text',
+        SYSTEM_BOLD_TEXT_EVENT_TYPE,
+        WINDOW_ACK_TYPE,
+        event as ESObject,
+      );
+    } catch (_err) {
+      // Ignore transient bridge errors while ability is transitioning.
+    }
+  }
+
+  private ensureEnvironmentListener(abilityContext: common.UIAbilityContext): void {
+    if (this.envCallbackId !== undefined) {
+      return;
+    }
+    try {
+      const appCtx: common.ApplicationContext = abilityContext.getApplicationContext();
+      const cb: EnvironmentCallback = {
+        onConfigurationUpdated: (config: Configuration): void => {
+          const rawScale: number | undefined = config.fontWeightScale;
+          if (typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0) {
+            const enabled: boolean = rawScale > 1.05;
+            if (this.lastBoldText !== enabled) {
+              this.lastBoldText = enabled;
+              this.emitSystemBoldText(enabled);
+            }
+          }
+        },
+        onMemoryLevel: (_level: AbilityConstant.MemoryLevel): void => {},
+      };
+      this.envCallbackId = appCtx.on('environment', cb);
+      this.envAppContext = appCtx;
+    } catch (_err) {
+      this.envCallbackId = undefined;
+      this.envAppContext = null;
+    }
+  }
+
+  private unregisterEnvironmentListener(): void {
+    const appCtx: common.ApplicationContext | null = this.envAppContext;
+    const cbId: number | undefined = this.envCallbackId;
+    this.envAppContext = null;
+    this.envCallbackId = undefined;
+    if (appCtx !== null && cbId !== undefined) {
+      try {
+        appCtx.off('environment', cbId);
       } catch (_err) {
         // Ignore unregistration failures during teardown.
       }
@@ -2275,6 +2364,23 @@ export class WindowBridgePlugin extends AsyncPluginBase {
       return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
     }
 
+    if (action === 'get-font-weight-scale') {
+      if (payload.typeName !== EMPTY_WINDOW_REQUEST_TYPE) {
+        throw new Error(\`hghubx.window.get-font-weight-scale requires bridge type \${EMPTY_WINDOW_REQUEST_TYPE}\`);
+      }
+      this.ensureEnvironmentListener(context.abilityContext);
+      const rawScale: number | undefined = context.abilityContext.config?.fontWeightScale;
+      const scale: number =
+        typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0 ? rawScale : -1;
+      if (scale > 0) {
+        this.lastBoldText = scale > 1.05;
+      }
+      return {
+        typeName: FONT_WEIGHT_SCALE_RESPONSE_TYPE,
+        value: new FontWeightScaleResponse(scale),
+      };
+    }
+
     if (action === 'set-system-bar-theme') {
       if (
         payload.typeName !== SYSTEM_BAR_THEME_REQUEST_TYPE ||
@@ -2412,6 +2518,7 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     this.themeToken += 1;
     this.clearRestoreTimer();
     this.unregisterBfAppStateListener();
+    this.unregisterEnvironmentListener();
     hibernateAllOhosBrowserFetch();
     if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
       activeDeepLinkContext = null;
@@ -2425,6 +2532,7 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     this.themeToken += 1;
     this.clearRestoreTimer();
     this.unregisterBfAppStateListener();
+    this.unregisterEnvironmentListener();
     if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
       activeDeepLinkContext = null;
     }

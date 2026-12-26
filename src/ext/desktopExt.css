@@ -6,17 +6,17 @@
   display: none !important;
 }
 
-/* Main window single-row control bar (prevents upstream 3.9.2 flex-wrap & adapts to window/dock width) */
-.win-root .desktop-controls {
+/* Main window single-row control bar (prevents upstream flex-wrap & adapts to window/dock/fixture width) */
+.player-root:not(.ext-popout-surface) .desktop-controls {
   container-type: inline-size;
 }
 
-.win-root .desktop-control-row {
+.player-root:not(.ext-popout-surface) .desktop-control-row {
   flex-wrap: nowrap;
   gap: 3px;
 }
 
-.win-root .desktop-control-row .player-control {
+.player-root:not(.ext-popout-surface) .desktop-control-row .player-control {
   flex-shrink: 0;
   min-width: 32px;
   height: 34px;
@@ -24,47 +24,47 @@
   padding: 0 6px;
 }
 
-.win-root .desktop-control-row .player-fit-btn {
+.player-root:not(.ext-popout-surface) .desktop-control-row .player-fit-btn {
   min-width: 0;
   padding: 0 6px;
 }
 
-.win-root .desktop-control-row .player-timecode {
+.player-root:not(.ext-popout-surface) .desktop-control-row .player-timecode {
   flex-shrink: 0;
   white-space: nowrap;
   margin-left: 4px;
 }
 
 @container (max-width: 860px) {
-  .win-root .desktop-control-row {
+  .player-root:not(.ext-popout-surface) .desktop-control-row {
     gap: 2px;
     min-height: 38px;
   }
 
-  .win-root .desktop-control-row .player-control {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control {
     min-width: 28px;
     height: 30px;
     min-height: 30px;
     padding: 0 4.5px;
   }
 
-  .win-root .desktop-control-row .player-control svg {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control svg {
     width: 17px;
     height: 17px;
   }
 
-  .win-root .desktop-control-row .player-control.primary-play svg {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control.primary-play svg {
     width: 18.5px;
     height: 18.5px;
   }
 
-  .win-root .desktop-control-row .player-timecode {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-timecode {
     font-size: 11.5px;
     gap: 2px;
     margin-left: 2px;
   }
 
-  .win-root .desktop-control-row .player-quality-btn {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-quality-btn {
     font-size: 11.5px;
     padding: 0 5px;
     max-width: 60px;
@@ -72,97 +72,101 @@
     text-overflow: ellipsis;
   }
 
-  .win-root .desktop-control-row .player-speed,
-  .win-root .desktop-control-row .player-fit-btn {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-speed,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-fit-btn {
     font-size: 11.5px;
     padding: 0 4.5px;
   }
 
-  .win-root .desktop-control-row .player-line-btn {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-line-btn,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-sleep-btn {
     padding: 0 4.5px;
   }
 
-  .win-root .desktop-control-row .player-line-btn-label,
-  .win-root .desktop-control-row .player-shortcuts-btn,
-  .win-root .desktop-control-row .player-control-sep {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-line-btn-label,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-sleep-btn-label,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-shortcuts-btn,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control-sep {
     display: none;
   }
 }
 
 @container (max-width: 660px) {
-  .win-root .desktop-control-row .player-replay-btn,
-  .win-root .desktop-control-row .player-lock-btn,
-  .win-root .desktop-control-row .player-fit-btn {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-replay-btn,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-lock-btn,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-sleep-btn:not(.is-on),
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-fit-btn {
     display: none;
   }
 
-  .win-root .desktop-control-row .player-control {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control {
     min-width: 26px;
     height: 29px;
     min-height: 29px;
     padding: 0 3.5px;
   }
 
-  .win-root .desktop-control-row .player-timecode {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-timecode {
     font-size: 11px;
   }
 
-  .win-root .desktop-control-row .player-quality-btn {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-quality-btn {
     font-size: 11px;
     padding: 0 4px;
     max-width: 52px;
   }
 
-  .win-root .desktop-control-row .player-speed {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-speed {
     font-size: 11px;
     padding: 0 4px;
   }
 }
 
 @container (max-width: 520px) {
-  .win-root .desktop-control-row {
+  .player-root:not(.ext-popout-surface) .desktop-control-row {
     gap: 1px;
   }
 
-  .win-root .desktop-control-row .player-next-btn {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-next-btn,
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-sleep-btn {
     display: none;
   }
 
-  .win-root .desktop-control-row .player-control {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control {
     min-width: 22px;
     height: 28px;
     min-height: 28px;
     padding: 0 2px;
   }
 
-  .win-root .desktop-control-row .player-control svg {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-control svg {
     width: 15px;
     height: 15px;
   }
 
-  .win-root .desktop-control-row .player-timecode {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-timecode {
     font-size: 0;
     gap: 0;
     margin-left: 1px;
   }
 
-  .win-root .desktop-control-row .player-timecode > span:first-child {
+  .player-root:not(.ext-popout-surface) .desktop-control-row .player-timecode > span:first-child {
     font-size: 10px;
   }
 }
 
-/* Unified sleek vertical volume popover for both main window (.win-root) and standalone player (.ext-popout-surface).
-   Matches .player-popover-menu / .player-speed-menu visual tokens, clears the seek bar, never shifts controls, and bridges hover. */
-.win-root .player-volume,
+/* Unified sleek vertical volume popover for both main window desktop controls and standalone player (.ext-popout-surface).
+   Clears the seek bar, never shifts controls, and bridges hover. */
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume,
 .win-root[data-portrait-dock="true"] .player-volume,
 .ext-popout-surface .player-volume {
   position: relative;
   flex-shrink: 0;
 }
 
-.win-root .player-volume [data-tooltip]::after,
-.win-root .player-volume [data-tooltip]:hover::after,
-.win-root .player-volume [data-tooltip]:focus-visible::after,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume [data-tooltip]::after,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume [data-tooltip]:hover::after,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume [data-tooltip]:focus-visible::after,
 .win-root[data-portrait-dock="true"] .player-volume [data-tooltip]::after,
 .win-root[data-portrait-dock="true"] .player-volume [data-tooltip]:hover::after,
 .win-root[data-portrait-dock="true"] .player-volume [data-tooltip]:focus-visible::after,
@@ -173,7 +177,7 @@
   content: none !important;
 }
 
-.win-root .player-volume-slider,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider,
 .win-root[data-portrait-dock="true"] .player-volume-slider,
 .ext-popout-surface .player-volume-slider {
   position: absolute;
@@ -200,7 +204,7 @@
 }
 
 /* Invisible hover bridge spanning the gap across the seek bar down to the mute button */
-.win-root .player-volume-slider::after,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider::after,
 .win-root[data-portrait-dock="true"] .player-volume-slider::after,
 .ext-popout-surface .player-volume-slider::after {
   content: "";
@@ -212,7 +216,7 @@
 }
 
 /* Override upstream :focus-within inline/horizontal expansion so clicking Mute never shifts controls or freezes open */
-.win-root .player-volume:focus-within .player-volume-slider,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume:focus-within .player-volume-slider,
 .win-root[data-portrait-dock="true"] .player-volume:focus-within .player-volume-slider,
 .ext-popout-surface .player-volume:focus-within .player-volume-slider {
   width: 30px;
@@ -225,10 +229,10 @@
   pointer-events: none;
 }
 
-.win-root .player-volume:hover .player-volume-slider,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume:hover .player-volume-slider,
 .win-root[data-portrait-dock="true"] .player-volume:hover .player-volume-slider,
-.win-root .player-root[data-ext-vol-open="true"] .player-volume .player-volume-slider,
-.win-root .player-volume:has(:focus-visible) .player-volume-slider,
+.player-root:not(.ext-popout-surface)[data-ext-vol-open="true"] .desktop-controls .player-volume .player-volume-slider,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume:has(:focus-visible) .player-volume-slider,
 .ext-popout-surface .player-volume:hover .player-volume-slider,
 .ext-popout-surface[data-ext-vol-open="true"] .player-volume .player-volume-slider,
 .ext-popout-surface .player-volume:has(:focus-visible) .player-volume-slider {
@@ -244,7 +248,7 @@
   transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0s;
 }
 
-.win-root .player-volume-slider input,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input,
 .win-root[data-portrait-dock="true"] .player-volume-slider input,
 .ext-popout-surface .player-volume-slider input {
   width: 82px;
@@ -257,14 +261,14 @@
   filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.78));
 }
 
-.win-root .player-volume-slider input::-webkit-slider-runnable-track,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input::-webkit-slider-runnable-track,
 .ext-popout-surface .player-volume-slider input::-webkit-slider-runnable-track {
   height: 3.5px;
   border-radius: 99px;
   background: linear-gradient(to right, #fff var(--fill, 70%), rgba(255, 255, 255, 0.32) var(--fill, 70%));
 }
 
-.win-root .player-volume-slider input::-webkit-slider-thumb,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input::-webkit-slider-thumb,
 .ext-popout-surface .player-volume-slider input::-webkit-slider-thumb {
   width: 11px;
   height: 11px;
@@ -275,27 +279,27 @@
   transition: transform 0.12s ease, box-shadow 0.14s ease;
 }
 
-.win-root .player-volume-slider input:hover::-webkit-slider-thumb,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input:hover::-webkit-slider-thumb,
 .ext-popout-surface .player-volume-slider input:hover::-webkit-slider-thumb {
   transform: scale(1.14);
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.24), 0 1px 5px rgba(0, 0, 0, 0.7);
 }
 
-.win-root .player-volume-slider input::-moz-range-track,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input::-moz-range-track,
 .ext-popout-surface .player-volume-slider input::-moz-range-track {
   height: 3.5px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.32);
 }
 
-.win-root .player-volume-slider input::-moz-range-progress,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input::-moz-range-progress,
 .ext-popout-surface .player-volume-slider input::-moz-range-progress {
   height: 3.5px;
   border-radius: 99px;
   background: #fff;
 }
 
-.win-root .player-volume-slider input::-moz-range-thumb,
+.player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input::-moz-range-thumb,
 .ext-popout-surface .player-volume-slider input::-moz-range-thumb {
   width: 11px;
   height: 11px;
@@ -848,11 +852,13 @@ html[data-desktop-fs="true"] .ext-popout-surface {
     padding: 0 4px;
   }
 
-  .ext-popout-surface .player-line-btn {
+  .ext-popout-surface .player-line-btn,
+  .ext-popout-surface .player-sleep-btn {
     padding: 0 4.5px;
   }
 
   .ext-popout-surface .player-line-btn-label,
+  .ext-popout-surface .player-sleep-btn-label,
   .ext-popout-surface .player-shortcuts-btn,
   .ext-popout-surface .player-control-sep {
     display: none;
@@ -860,7 +866,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 
   .ext-popout-surface .player-speed-menu,
   .ext-popout-surface .player-quality-menu,
-  .ext-popout-surface .player-line-menu {
+  .ext-popout-surface .player-line-menu,
+  .ext-popout-surface .player-sleep-menu {
     left: auto;
     right: 0;
     transform: none;
@@ -870,6 +877,7 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 @media (max-width: 620px) {
   .ext-popout-surface .player-replay-btn,
   .ext-popout-surface .player-lock-btn,
+  .ext-popout-surface .player-sleep-btn:not(.is-on),
   .ext-popout-surface .player-fit-btn {
     display: none;
   }
@@ -908,7 +916,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
     padding: 0 4px;
   }
 
-  .ext-popout-surface .player-line-btn {
+  .ext-popout-surface .player-line-btn,
+  .ext-popout-surface .player-sleep-btn {
     padding: 0 3.5px;
   }
 }
@@ -922,7 +931,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
     gap: 1px;
   }
 
-  .ext-popout-surface .player-next-btn {
+  .ext-popout-surface .player-next-btn,
+  .ext-popout-surface .player-sleep-btn {
     display: none;
   }
 
@@ -1004,12 +1014,12 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 }
 
 @media (max-height: 360px) {
-  .win-root .player-volume-slider,
+  .player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider,
   .ext-popout-surface .player-volume-slider {
     height: 92px;
   }
 
-  .win-root .player-volume-slider input,
+  .player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider input,
   .ext-popout-surface .player-volume-slider input {
     width: 68px;
   }

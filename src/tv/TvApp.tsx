@@ -33,6 +33,12 @@ import { TvLanCookieSyncContext, TvModal, TvStatus, TvTabActiveContext } from ".
 import { isTvLanCookieUpdateForSource, TV_COOKIES_UPDATED_DOM_EVENT, TvSiteAccessContext } from "./siteAccessError";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
+import {
+  SLEEP_TIMER_FIRED_EVENT,
+  SLEEP_TIMER_WARN_EVENT,
+  type SleepTimerFiredDetail,
+  type SleepTimerWarnDetail,
+} from "../shared/model/sleepTimer";
 import TvErrorBoundary from "./TvErrorBoundary";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
 import { notifySourceChanged } from "../shared/lib/sourceEvents";
@@ -47,6 +53,45 @@ type Tab = "home"|"browse"|"search"|"library"|"settings";
 type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string|null;seconds:number};
 const nav = [{id:"home",label:N_("nav.home"),Icon:IHome},{id:"browse",label:N_("tv.browse"),Icon:IGrid},{id:"search",label:N_("common.search"),Icon:ISearch},{id:"library",label:N_("tv.library"),Icon:IStar},{id:"settings",label:N_("nav.settings"),Icon:ISettings}] as const;
 const registerOledWake = (onWake: () => boolean) => registerRemoteInterceptor(() => onWake());
+function TvSleepTimerNotice() {
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let hideTimer: number | undefined;
+    const show = (text: string) => {
+      setMessage(text);
+      if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+      hideTimer = window.setTimeout(() => { hideTimer = undefined; setMessage(""); }, 5000);
+    };
+    const onWarn = (event: Event) => {
+      const detail = (event as CustomEvent<SleepTimerWarnDetail>).detail;
+      if (!detail) return;
+      show(detail.action === "exit"
+        ? tr("sleepTimer.warningExit", detail.seconds)
+        : detail.action === "background"
+          ? tr("sleepTimer.warningBackground", detail.seconds)
+          : tr("sleepTimer.warningPause", detail.seconds));
+    };
+    const onFired = (event: Event) => {
+      const detail = (event as CustomEvent<SleepTimerFiredDetail>).detail;
+      const action = detail?.action ?? "pause";
+      show(action === "exit"
+        ? tr("sleepTimer.exitingNow")
+        : action === "background"
+          ? tr("sleepTimer.backgroundNow")
+          : tr("sleepTimer.pausedNow"));
+    };
+    window.addEventListener(SLEEP_TIMER_WARN_EVENT, onWarn);
+    window.addEventListener(SLEEP_TIMER_FIRED_EVENT, onFired);
+    return () => {
+      if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+      window.removeEventListener(SLEEP_TIMER_WARN_EVENT, onWarn);
+      window.removeEventListener(SLEEP_TIMER_FIRED_EVENT, onFired);
+    };
+  }, []);
+  if (!message) return null;
+  return <div className="tv-sleep-notice" role="status">{message}</div>;
+}
+
 function TvLaunchLanguageBar({ suppressed }: { suppressed: boolean }) {
   useRemoteScope({
     id: "locale-picker",
@@ -93,6 +138,7 @@ function PlayerRoute({
   sourceKey,
   onSeason,
   preferDirect,
+  preferFlv,
   part,
   resumeSeconds,
   rate,
@@ -109,6 +155,7 @@ function PlayerRoute({
   sourceKey: string;
   onSeason: (content: TvContent) => void;
   preferDirect: boolean;
+  preferFlv?: boolean;
   part: string | null;
   resumeSeconds: number;
   rate: number;
@@ -128,6 +175,7 @@ function PlayerRoute({
       sourceKey={sourceKey}
       onSeason={onSeason}
       preferDirect={preferDirect}
+      preferFlv={preferFlv}
       part={part}
       resumeSeconds={resumeSeconds}
       favorite={favorite}
@@ -466,7 +514,8 @@ export default function TvApp(){
             content={current.content}
             sourceKey={tv.sourceKey}
             onSeason={switchSeason}
-            preferDirect={Boolean(activeSource?.capabilities.playback.mp4 && !activeSource?.capabilities.playback.hls)}
+            preferDirect={Boolean(activeSource?.capabilities.playback.mp4 && !activeSource?.capabilities.playback.hls && !activeSource?.capabilities.playback.flv)}
+            preferFlv={Boolean(activeSource?.capabilities.playback.flv && !activeSource?.capabilities.playback.hls && !activeSource?.capabilities.playback.mp4)}
             part={current.part}
             resumeSeconds={current.seconds}
             rate={playback.rate}
@@ -581,6 +630,7 @@ export default function TvApp(){
       </TvModal>
     )}
     <TvLaunchLanguageBar suppressed={!needsSource || Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink) || Boolean(incomingHandoff) || lanCookieSyncOpen} />
+    <TvSleepTimerNotice />
     <OledBurnInGuard
       enabled={playback.oledGuard}
       edition="tv"

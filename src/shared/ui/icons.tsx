@@ -192,3 +192,9 @@ export const IClipboard = S(
     <path d="M8.5 5H6.5A2 2 0 0 0 4.5 7v12a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
   </>,
 );
+export const IBold = S(
+  <>
+    <path d="M7 5h6.2a3.5 3.5 0 0 1 0 7H7z" />
+    <path d="M7 12h7.2a3.5 3.5 0 0 1 0 7H7z" />
+  </>,
+);

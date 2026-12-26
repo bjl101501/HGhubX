@@ -279,7 +279,7 @@ export default function SourceOnboarding({
                   placeholder={tr("source.importPlaceholder")}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  className="hg-onboarding-textarea w-full p-3 rounded-(--r-sm) bg-s3 text-[13px] text-on font-mono resize-none"
+                  className="hg-onboarding-textarea w-full p-3 rounded-(--r-sm) bg-s1 text-[13px] text-on font-mono resize-none"
                 />
                 {error && (
                   <div role="alert" className="text-[12px] text-danger break-words space-y-2">
@@ -299,8 +299,9 @@ export default function SourceOnboarding({
                 <LiveSourceTransferProgress kind="import" active={busy} />
                 <Button
                   disabled={busy || !draft.trim()}
+                  aria-busy={busy || undefined}
                   onClick={() => void doImport()}
-                  className="w-full min-h-11 rounded-(--r-ctl) brand-grad text-[14px] font-semibold text-on-primary pressable disabled:opacity-50"
+                  className="w-full min-h-11 rounded-(--r-ctl) brand-grad text-[14px] font-semibold pressable"
                 >
                   {busy ? (
                     <span className="inline-flex items-center justify-center gap-2">

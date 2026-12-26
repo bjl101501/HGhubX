@@ -2,7 +2,17 @@ import { Button, Input } from "../../shared/ui/ios/controls";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
-import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, IMoon, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import {
+  clampSleepMinutes,
+  clearSleepTimer,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_PRESETS,
+  useSleepTimer,
+} from "../../shared/model/sleepTimer";
 import type { PlaybackClock } from "./playbackClock";
 import { VideoFitButton } from "./VideoFitButton";
 import type { VideoFit } from "./videoFit";
@@ -212,10 +222,13 @@ export default function PlayerControls({
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onTogglePip, onFullscreen,
   onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku, leftExtraControls, infoExtraControls, extraControls,
 }: Props) {
-  const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | "sleep" | null>(null);
+  const [sleepCustom, setSleepCustom] = useState("");
+  const sleep = useSleepTimer();
   const speedOpen = openMenu === "speed";
   const qualityOpen = openMenu === "quality";
   const lineOpen = openMenu === "line";
+  const sleepOpen = openMenu === "sleep";
   const boxRef = useRef<HTMLDivElement>(null);
   const quickLinesRef = useRef(quickLines);
   quickLinesRef.current = quickLines;
@@ -238,7 +251,9 @@ export default function PlayerControls({
       ? ".player-speed"
       : openMenu === "quality"
         ? ".player-quality-btn"
-        : ".player-line-btn";
+        : openMenu === "sleep"
+          ? ".player-sleep-btn"
+          : ".player-line-btn";
     const closeMenu = () => {
       setOpenMenu(null);
       boxRef.current?.querySelector<HTMLButtonElement>(triggerSelector)?.focus();
@@ -469,6 +484,158 @@ export default function PlayerControls({
           </div>
         </div>
         <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
+        <div className="player-speed-slot">
+          <Button
+            className={`player-control player-sleep-btn ${sleepOpen || sleep.mode !== "off" ? "is-on" : ""}`}
+            aria-label={tr("sleepTimer.title")}
+            aria-haspopup="menu"
+            aria-expanded={sleepOpen}
+            data-tooltip={sleep.mode === "countdown"
+              ? `${tr("sleepTimer.title")} · ${formatSleepRemaining(sleep.remainingMs)}`
+              : sleep.mode === "episode"
+                ? `${tr("sleepTimer.title")} · ${tr("sleepTimer.afterEpisode")}`
+                : tr("sleepTimer.title")}
+            onClick={() => setOpenMenu((m) => (m === "sleep" ? null : "sleep"))}
+          >
+            <IMoon size={16} strokeWidth={1.7} />
+            {sleep.mode !== "off" && (
+              <span className="player-sleep-btn-label">
+                {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
+              </span>
+            )}
+          </Button>
+          {sleepOpen && (
+            <div
+              className="player-speed-menu player-popover-menu player-sleep-menu"
+              role="menu"
+              aria-label={tr("sleepTimer.title")}
+              onKeyDownCapture={(event) => {
+                if ((event.target as HTMLElement).tagName === "INPUT") {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setOpenMenu(null);
+                    boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                  }
+                  return;
+                }
+                const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+                const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+                if (event.key === "Escape") {
+                  event.preventDefault(); event.stopPropagation(); setOpenMenu(null);
+                  boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                } else if (event.key === "Tab") {
+                  setOpenMenu(null);
+                  boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                  event.preventDefault(); event.stopPropagation();
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                    : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+                  entries[next]?.focus();
+                }
+              }}
+            >
+              <div className="player-popover-header">
+                <span className="player-popover-title">
+                  <IMoon size={13} />
+                  <span>{tr("sleepTimer.title")}</span>
+                </span>
+                {sleep.mode === "countdown" && (
+                  <Button
+                    type="button"
+                    className="player-sleep-extend-btn"
+                    onClick={() => {
+                      triggerHaptic("tap");
+                      extendSleepTimer(15);
+                    }}
+                  >
+                    {tr("sleepTimer.extend15")}
+                  </Button>
+                )}
+              </div>
+              <Button
+                role="menuitemradio"
+                aria-checked={sleep.mode === "off"}
+                onClick={() => {
+                  clearSleepTimer();
+                  setOpenMenu(null);
+                  boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                }}
+              >
+                <span>{tr("common.off")}</span>
+                {sleep.mode === "off" && <ICheck size={14} />}
+              </Button>
+              <Button
+                role="menuitemradio"
+                aria-checked={sleep.mode === "episode"}
+                onClick={() => {
+                  setSleepTimerEndOfEpisode();
+                  setOpenMenu(null);
+                  boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                }}
+              >
+                <span>{tr("sleepTimer.afterEpisode")}</span>
+                {sleep.mode === "episode" && <ICheck size={14} />}
+              </Button>
+              {SLEEP_TIMER_PRESETS.map((mins) => {
+                const checked = sleep.mode === "countdown" && sleep.durationMinutes === mins;
+                return (
+                  <Button
+                    key={mins}
+                    role="menuitemradio"
+                    aria-checked={checked}
+                    onClick={() => {
+                      setSleepTimerMinutes(mins);
+                      setOpenMenu(null);
+                      boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                    }}
+                  >
+                    <span>{tr("sleepTimer.minutes", mins)}</span>
+                    {checked && <ICheck size={14} />}
+                  </Button>
+                );
+              })}
+              <div className="player-sleep-custom">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label={tr("sleepTimer.custom")}
+                  placeholder={tr("sleepTimer.customPlaceholder")}
+                  value={sleepCustom}
+                  onChange={(e) => setSleepCustom(e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") {
+                      const mins = Number(sleepCustom.trim());
+                      if (Number.isFinite(mins) && mins >= 1) {
+                        setSleepTimerMinutes(clampSleepMinutes(mins));
+                        setSleepCustom("");
+                        setOpenMenu(null);
+                        boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                      }
+                    }
+                  }}
+                  className="player-sleep-custom-input"
+                />
+                <Button
+                  type="button"
+                  disabled={!sleepCustom.trim() || Number(sleepCustom.trim()) < 1}
+                  onClick={() => {
+                    const mins = Number(sleepCustom.trim());
+                    if (!Number.isFinite(mins) || mins < 1) return;
+                    setSleepTimerMinutes(clampSleepMinutes(mins));
+                    setSleepCustom("");
+                    setOpenMenu(null);
+                    boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn")?.focus();
+                  }}
+                  className="player-sleep-custom-apply"
+                >
+                  {tr("sleepTimer.apply")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
         {onOpenShortcuts && (
           <Button className="player-control player-shortcuts-btn" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
             <IHelpCircle size={18} strokeWidth={1.7} />

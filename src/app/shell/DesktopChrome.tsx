@@ -276,7 +276,7 @@ export const DesktopRail = memo(function DesktopRail({ collapsed, onOpenSourceSw
             aria-label={tr("nav.profile")}
             aria-current={profileSelected ? "page" : undefined}
             title={accountTitle}
-            className={`win-account ${profileSelected ? "is-selected ring-1 ring-[var(--p-accent)]" : profileAncestor ? "is-ancestor" : ""}`}
+            className={`win-account ${profileSelected ? "is-selected" : profileAncestor ? "is-ancestor" : ""}`}
             onClick={() => {
               if (profileSelected) {
                 window.dispatchEvent(new Event("hg:profile-reset"));

@@ -605,7 +605,7 @@ export function DesktopExtHost() {
 
     const onPointerOver = (ev: PointerEvent) => {
       const target = ev.target as Element | null;
-      const vol = target?.closest?.(".win-root .player-volume");
+      const vol = target?.closest?.(".player-root:not(.ext-popout-surface) .desktop-controls .player-volume");
       if (!vol) return;
       const root = vol.closest(".player-root") as HTMLElement | null;
       if (!root) return;
@@ -615,7 +615,7 @@ export function DesktopExtHost() {
 
     const onPointerOut = (ev: PointerEvent) => {
       const target = ev.target as Element | null;
-      const vol = target?.closest?.(".win-root .player-volume");
+      const vol = target?.closest?.(".player-root:not(.ext-popout-surface) .desktop-controls .player-volume");
       if (!vol) return;
       const related = ev.relatedTarget as Element | null;
       if (related?.closest?.(".player-volume") === vol) return;
@@ -624,13 +624,13 @@ export function DesktopExtHost() {
 
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Element | null;
-      const slider = target?.closest?.(".win-root .player-volume-slider");
+      const slider = target?.closest?.(".player-root:not(.ext-popout-surface) .desktop-controls .player-volume-slider");
       if (slider) {
         const root = slider.closest(".player-root") as HTMLElement | null;
         clearTimer();
         dragging = true;
         if (root) setOpen(root, true);
-      } else if (!target?.closest?.(".win-root .player-volume")) {
+      } else if (!target?.closest?.(".player-root:not(.ext-popout-surface) .desktop-controls .player-volume")) {
         clearTimer();
         dragging = false;
         setOpen(null, false);

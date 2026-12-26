@@ -17,7 +17,7 @@
   border: 1px solid rgba(96, 205, 255, .42);
   color: var(--tv-accent-fg);
   font-size: .82rem;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
@@ -53,7 +53,7 @@
   border: 1px solid var(--tv-border);
   border-radius: var(--tv-radius-sm);
   font-size: 1.38rem;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   letter-spacing: .04em;
   overflow-wrap: break-word;
   word-break: break-word;

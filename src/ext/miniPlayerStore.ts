@@ -36,6 +36,8 @@ export type LiveFeedPlayback = {
   qualities?: PlayQuality[];
   selectedQualityId?: string | null;
   preferHevc: boolean;
+  preferDirect?: boolean;
+  preferFlv?: boolean;
   qualityLabel?: string;
   swipeEp: boolean;
   canLines: boolean;
@@ -83,6 +85,8 @@ export type MiniPlayerSession = {
   qualities?: PlayQuality[];
   selectedQualityId?: string | null;
   preferHevc: boolean;
+  preferDirect?: boolean;
+  preferFlv?: boolean;
   qualityLabel?: string;
   swipeEp: boolean;
   canLines: boolean;
@@ -446,6 +450,8 @@ export function startMiniFromLive(
     qualities: src.qualities,
     selectedQualityId: src.selectedQualityId,
     preferHevc: src.preferHevc,
+    preferDirect: src.preferDirect,
+    preferFlv: src.preferFlv,
     qualityLabel: src.qualityLabel,
     swipeEp: src.swipeEp,
     canLines: src.canLines,

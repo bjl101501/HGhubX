@@ -47,7 +47,7 @@
 
   html.theme-md3 .ios-settings-slider-heading > span {
     color: var(--md-sys-color-on-surface-variant, var(--p-mut));
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
   }
 
   /* Doubled .theme-md3 outranks src/index.css trailing html.theme-dynamic/light .hg-range rules. */

@@ -9,6 +9,15 @@ import ResizeHandles from "../app/shell/ResizeHandles";
 import { api, fmt, platform } from "../shared/api/api";
 import type { Detail, Episode, PlayDanmakuSource, PlayInfo, PlayQuality } from "../shared/api/types";
 import { tr, useLocale } from "../shared/i18n";
+import { episodeDisplayTitle } from "../shared/lib/episodeDisplay";
+import { normalizePlaybackRate } from "../shared/lib/playbackRates";
+import {
+  consumeSleepTimerEpisodeEnd,
+  SLEEP_TIMER_FIRED_EVENT,
+  SLEEP_TIMER_WARN_EVENT,
+  type SleepTimerFiredDetail,
+  type SleepTimerWarnDetail,
+} from "../shared/model/sleepTimer";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
 import {
   ACTION_TOAST_SLOT, showToast as publishAppToast, type EnhanceStrength, type Toast,
@@ -54,6 +63,7 @@ type PopoutPrefs = {
   enhanceStrength: EnhanceStrength;
   swipeEp: boolean;
   preferHevc: boolean;
+  playbackRate: number;
 };
 
 type InteractSyncPayload = {
@@ -104,6 +114,7 @@ function readPopoutPrefs(): PopoutPrefs {
     enhanceStrength: "standard",
     swipeEp: true,
     preferHevc: true,
+    playbackRate: 1,
   };
   try {
     const raw = readStorage(STORAGE_KEYS.app);
@@ -130,6 +141,7 @@ function readPopoutPrefs(): PopoutPrefs {
       enhanceStrength,
       swipeEp: parsed.swipeEp !== false,
       preferHevc: parsed.preferHevc !== false,
+      playbackRate: normalizePlaybackRate(parsed.playbackRate, defaults.playbackRate),
     };
   } catch {
     return defaults;
@@ -151,14 +163,6 @@ function extractStreamsFromPlayInfo(info: PlayInfo): ExtractedStreams {
   };
 }
 
-function episodeDisplayTitle(episode: Episode | undefined): string | undefined {
-  if (typeof episode?.title !== "string") return undefined;
-  const title = episode.title.trim();
-  if (!title) return undefined;
-  const numberOnly = /^(?:第\s*(\d+)\s*集|(?:ep(?:isode)?\.?\s*)?(\d+))$/i.exec(title);
-  return numberOnly && Number(numberOnly[1] ?? numberOnly[2]) === episode.ep_num ? undefined : title;
-}
-
 export default function ExtPlayerWindow() {
   useLocale();
   const pinned = usePopoutPinned();
@@ -173,7 +177,7 @@ export default function ExtPlayerWindow() {
   const [duration, setDuration] = useState(0);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
-  const [rate, setRate] = useState(1);
+  const [rate, setRate] = useState<number>(() => readPopoutPrefs().playbackRate);
   const [swipeEp, setSwipeEp] = useState<boolean>(() => readPopoutPrefs().swipeEp);
   const [preferHevc, setPreferHevc] = useState<boolean>(() => readPopoutPrefs().preferHevc);
   const [selectedQualityId, setSelectedQualityId] = useState<string | null>(null);
@@ -258,6 +262,35 @@ export default function ExtPlayerWindow() {
 
   const toastAdapter = useCallback((msg: string, icon?: Toast["icon"], tag?: string) => {
     publishAppToast(msg, icon ?? "info", tag ?? ACTION_TOAST_SLOT);
+  }, []);
+
+  useEffect(() => {
+    const onWarn = (event: Event) => {
+      const detail = (event as CustomEvent<SleepTimerWarnDetail>).detail;
+      if (!detail) return;
+      const msg = detail.action === "exit"
+        ? tr("sleepTimer.warningExit", detail.seconds)
+        : detail.action === "background"
+          ? tr("sleepTimer.warningBackground", detail.seconds)
+          : tr("sleepTimer.warningPause", detail.seconds);
+      publishAppToast(msg, "info", "sleep-timer");
+    };
+    const onFired = (event: Event) => {
+      const detail = (event as CustomEvent<SleepTimerFiredDetail>).detail;
+      const action = detail?.action ?? "pause";
+      const msg = action === "exit"
+        ? tr("sleepTimer.exitingNow")
+        : action === "background"
+          ? tr("sleepTimer.backgroundNow")
+          : tr("sleepTimer.pausedNow");
+      publishAppToast(msg, "info", "sleep-timer");
+    };
+    window.addEventListener(SLEEP_TIMER_WARN_EVENT, onWarn);
+    window.addEventListener(SLEEP_TIMER_FIRED_EVENT, onFired);
+    return () => {
+      window.removeEventListener(SLEEP_TIMER_WARN_EVENT, onWarn);
+      window.removeEventListener(SLEEP_TIMER_FIRED_EVENT, onFired);
+    };
   }, []);
 
   // Dynamically scale controls, icons, metadata, and header within clean min/max bounds.
@@ -1842,6 +1875,8 @@ export default function ExtPlayerWindow() {
           <VideoSurface
             ref={videoRef}
             src={effectivePlayUrl}
+            preferDirect={Boolean(session.preferDirect)}
+            preferFlv={Boolean(session.preferFlv)}
             poster={session.coverUrl}
             autoPlay={!session.paused}
             active
@@ -1912,6 +1947,7 @@ export default function ExtPlayerWindow() {
               }
             }}
             onEnded={() => {
+              if (consumeSleepTimerEpisodeEnd()) return;
               if (canNextEp) switchEpisode(1);
               else if (canNextVideo) switchVideo(1);
             }}

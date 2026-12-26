@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, hasBrowsableSourceOrigin, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { openSiteAccess } from "../../shared/model/quickOverlays";
@@ -6,7 +6,9 @@ import { useSourceState, useToast } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
+import { SourceIconBadge } from "../../shared/ui/SourceIconBadge";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
+import { primeCachedSourceIcons } from "../../shared/model/sourceIcons";
 import { ICheck, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
@@ -58,6 +60,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   openRef.current = open;
   const loadSeqRef = useRef(0);
   const activationRef = useRef(false);
+  const groupBarRef = useRef<HTMLDivElement | null>(null);
+  const groupDefaultAppliedRef = useRef(false);
 
   const load = useCallback(async (showError: boolean) => {
     const seq = ++loadSeqRef.current;
@@ -94,6 +98,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       setFocusedId("");
       setQuery("");
       setGroupFilter("all");
+      groupDefaultAppliedRef.current = false;
       setShowArchived(false);
       setVisibleLimit(SWITCHER_BATCH);
       return;
@@ -145,11 +150,31 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   }, [open, load]);
 
   const installed = state?.sources ?? [];
+  useEffect(() => {
+    if (open && installed.length > 0) primeCachedSourceIcons(installed);
+  }, [open, installed]);
   const showDiscovery = installed.length > 6;
   const activeGroupFilter =
     showDiscovery && groupFilter !== "all" && organization.groups.some((group) => group.id === groupFilter)
       ? groupFilter
       : "all";
+  // 打开时把筛选默认设为当前启用源所属分组（该源未归组或尚未建分组时保持「全部」）；
+  // 每次打开只应用一次，之后用户手动切换不再被覆盖，关闭重开时按当时的启用源重算。
+  useLayoutEffect(() => {
+    if (!open || groupDefaultAppliedRef.current) return;
+    if (!showDiscovery || !organization.groups.length) return;
+    const active = installed.find((src) => src.active);
+    if (!active) return;
+    groupDefaultAppliedRef.current = true;
+    const groupId = organizationEntry(organization, active.id).groupId;
+    setGroupFilter(groupId && organization.groups.some((group) => group.id === groupId) ? groupId : "all");
+  }, [open, showDiscovery, installed, organization]);
+  // 选中的分组胶囊自动滚到可视中间，靠后的分组不必手动滑去找。
+  useLayoutEffect(() => {
+    if (!open || !showDiscovery) return;
+    const pill = groupBarRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    pill?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [open, showDiscovery, activeGroupFilter]);
   const effectiveQuery = showDiscovery ? query : "";
   const groupNames = useMemo(
     () => new Map(organization.groups.map((group) => [group.id, group.name])),
@@ -322,6 +347,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                   />
                   {organization.groups.length > 0 && (
                     <div
+                      ref={groupBarRef}
                       role="group"
                       aria-label={tr("settings.filterByGroup")}
                       className={isMobile ? "flex items-center gap-2 overflow-x-auto pb-0.5" : "flex flex-wrap items-center gap-1.5"}
@@ -413,12 +439,18 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     disabled={!!busyId}
                     onFocus={() => setFocusedId(src.id)}
                     onClick={() => void selectSource(src.id, displayName, src.active)}
-                    className={`${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
+                    className={`source-switch-row ${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-2.5 transition-colors pressable ${
                       src.active
-                        ? "bg-pc text-on-pc inset-ring inset-ring-accent"
+                        ? "is-active bg-pc text-on-pc inset-ring inset-ring-accent"
                         : "bg-s2 text-on"
                     }`}
                   >
+                    <SourceIconBadge
+                      source={src}
+                      displayName={displayName}
+                      active={src.active}
+                      size="md"
+                    />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {entry.pinned && <IPin size={12} className="shrink-0 text-primary" aria-hidden="true" />}

@@ -5,6 +5,7 @@ export const STORAGE_KEYS = {
   seasonLinks: "hghubx_season_links_v1",
   swipeEp: "hghubx_swipe_ep_v2",
   theme: "hghubx_theme",
+  boldText: "hghubx_bold_text_v1",
   autoLine: "hghubx_auto_line",
   locale: "hghubx_locale",
   haptic: "hghubx_haptic_v1",
@@ -139,6 +140,34 @@ export function writeLanBgSync(enabled: boolean): void {
   }
 }
 
+export const BOLD_TEXT_PREFERENCES = ["system", "on", "off"] as const;
+export type BoldTextPreference = (typeof BOLD_TEXT_PREFERENCES)[number];
+export const DEFAULT_BOLD_TEXT_PREFERENCE: BoldTextPreference = "system";
+
+export function normalizeBoldTextPreference(raw: unknown): BoldTextPreference {
+  if (raw === "on" || raw === "off" || raw === "system") return raw;
+  return DEFAULT_BOLD_TEXT_PREFERENCE;
+}
+
+/** 读取全局字体加粗偏好（默认 system 跟随系统，支持 on/off 手动覆写）；存储不可用时安全回退 system。 */
+export function readBoldTextPreference(): BoldTextPreference {
+  try {
+    return normalizeBoldTextPreference(localStorage.getItem(STORAGE_KEYS.boldText));
+  } catch {
+    return DEFAULT_BOLD_TEXT_PREFERENCE;
+  }
+}
+
+/** 写入全局字体加粗偏好；存储异常时静默忽略并保持当前内存态生效。 */
+export function writeBoldTextPreference(pref: BoldTextPreference): void {
+  const normalized = normalizeBoldTextPreference(pref);
+  try {
+    localStorage.setItem(STORAGE_KEYS.boldText, normalized);
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
 /** 读取 Android Material You 动态取色偏好（默认开启，仅在支持的设备上生效）；存储不可用时安全返回 true。 */
 export function readDynamicColorEnabled(): boolean {
   try {
@@ -149,15 +178,15 @@ export function readDynamicColorEnabled(): boolean {
   }
 }
 
-export const ANDROID_UI_STYLES = ["md3", "classic"] as const;
+export const ANDROID_UI_STYLES = ["classic", "md3"] as const;
 export type AndroidUiStyle = (typeof ANDROID_UI_STYLES)[number];
-export const DEFAULT_ANDROID_UI_STYLE: AndroidUiStyle = "md3";
+export const DEFAULT_ANDROID_UI_STYLE: AndroidUiStyle = "classic";
 
 export function normalizeAndroidUiStyle(raw: unknown): AndroidUiStyle {
-  return raw === "classic" ? "classic" : DEFAULT_ANDROID_UI_STYLE;
+  return raw === "md3" ? "md3" : DEFAULT_ANDROID_UI_STYLE;
 }
 
-/** 读取 Android 标准版界面风格偏好（默认 md3，可切换 classic 经典风格）；非法或存储不可用时回退 md3。 */
+/** 读取 Android 标准版界面风格偏好（默认 classic 经典风格，可切换 md3）；非法或存储不可用时回退 classic。 */
 export function readAndroidUiStyle(): AndroidUiStyle {
   try {
     return normalizeAndroidUiStyle(localStorage.getItem(STORAGE_KEYS.androidUiStyle));

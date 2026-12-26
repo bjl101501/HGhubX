@@ -242,7 +242,7 @@
   html.theme-md3 .ios-auth-submit {
     min-height: 48px;
     font-size: 15px;
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
   }
 
   html.theme-md3 .ios-icon-button {
@@ -551,7 +551,7 @@
     background-color: transparent;
     border-color: transparent;
     color: var(--md-sys-color-primary, var(--p-primary));
-    font-weight: 600;
+    font-weight: var(--hg-fw-600, 600);
     box-shadow: none;
   }
 

@@ -17,7 +17,9 @@ function hasClassToken(cls: string, token: string): boolean {
 }
 
 function isCardButtonClass(cls: string): boolean {
-  if (!cls || !cls.includes("ios-")) return false;
+  if (!cls) return false;
+  if (cls.includes("continue-card")) return true;
+  if (!cls.includes("ios-")) return false;
   return (
     cls.includes("ios-poster")
     || cls.includes("ios-row-card")

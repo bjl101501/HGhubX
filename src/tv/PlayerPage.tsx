@@ -26,6 +26,7 @@ import {
   type HlsQualityLevel,
   type ResolvedQualityOption,
 } from "../features/playback/qualityPolicy";
+import { canDecodeHevc } from "../features/playback/hevcCapability";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail, PlayDanmakuSource, PlayInfo, PlayQuality } from "../shared/api/types";
 import { useDanmakuSession } from "../features/danmaku/useDanmakuSession";
@@ -33,7 +34,17 @@ import { TvDanmakuModal } from "./TvDanmakuModal";
 import type { TvContent, TvProgress } from "./model";
 import { focusElement, registerModalElement, useRemoteScope } from "./remote";
 import { TvModal, useTvLanCookieSync } from "./ui";
-import { usePlaybackPreferences } from "./preferences";
+import { TV_PLAYBACK_RATES, usePlaybackPreferences } from "./preferences";
+import {
+  clearSleepTimer,
+  consumeSleepTimerEpisodeEnd,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_PRESETS,
+  useSleepTimer,
+} from "../shared/model/sleepTimer";
 import { detailContent, failureMessage, playStreams, postParts, resolveTvResume, videoParts, type TvPart, type TvStreams } from "./player/content";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
 import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
@@ -48,6 +59,7 @@ type Props = {
   content: TvContent;
   sourceKey: string;
   preferDirect?: boolean;
+  preferFlv?: boolean;
   part: string | null;
   resumeSeconds?: number;
   favorite: boolean;
@@ -79,7 +91,6 @@ function extractTvStreams(info: PlayInfo, expectedId: number, expectedPart: stri
   return { ...base, ...(qualities.length > 0 ? { qualities } : {}), ...(info.danmaku ? { danmaku: info.danmaku } : {}) };
 }
 
-const PLAYER_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
 const SEEK_AUTO_COMMIT_MS = 750;
 const TV_PREFETCH_TTL_MS = 180_000;
 const TV_PREFETCH_REUSE_TTL_MS = 120_000;
@@ -232,6 +243,7 @@ export default function PlayerPage({
   content,
   sourceKey,
   preferDirect = false,
+  preferFlv = false,
   part: initialPart,
   resumeSeconds = 0,
   favorite,
@@ -249,6 +261,7 @@ export default function PlayerPage({
   onPreferencesChange,
 }: Props) {
   const { activeSource } = useTvSource();
+  const sleep = useSleepTimer();
   const { notifySyncNotice } = useTvActions();
   const openLanCookieSync = useTvLanCookieSync();
   const preferences = useContentPreferences();
@@ -337,6 +350,7 @@ export default function PlayerPage({
       selectedQualityId,
       failedQualityIds,
       legacyLabels: { hd: tr("tv.qualityHevc"), sd: tr("tv.qualityStandard") },
+      hevcSupported: canDecodeHevc(),
     }),
     [loaded?.streams.qualities, loaded?.streams.main, loaded?.streams.hevc, hlsLevels, quality, selectedQualityId, failedQualityIds],
   );
@@ -419,8 +433,8 @@ export default function PlayerPage({
   };
 
   useEffect(() => {
-    if (foreground && sourceReady && !preferDirect && !blocked) preloadHls();
-  }, [foreground, sourceReady, preferDirect, blocked]);
+    if (foreground && sourceReady && !preferDirect && !preferFlv && !blocked) preloadHls();
+  }, [foreground, sourceReady, preferDirect, preferFlv, blocked]);
 
   useEffect(() => {
     mounted.current = true;
@@ -743,6 +757,10 @@ export default function PlayerPage({
     endedSession.current = token;
     clock.current.seconds = clock.current.duration || clock.current.seconds;
     persist(true); setPlaying(false); setWaiting(false); interact();
+    if (consumeSleepTimerEpisodeEnd()) {
+      wanted.current = false;
+      return;
+    }
     const index = loaded!.parts.findIndex(candidate => candidate.id === part);
     const next = loaded!.parts[index + 1];
     if (next && autoNext) { pendingNotice.current = notice; changePart(next.id); }
@@ -786,6 +804,13 @@ export default function PlayerPage({
   };
   const changeQuality = (next: Quality) => {
     if (next === quality || next === "hevc" && !loaded?.streams.hevc) return;
+    // HEVC that this device cannot decode must never be selected by hand either: the stream would play audio
+    // over a frozen picture without raising an error. `mediaSrc` comes from qualityPlan, so matching it keeps
+    // the manual switch consistent with the capability-guarded plan.
+    if (next === "hevc" && !canDecodeHevc() && loaded?.streams.main) {
+      setFallbackNotice(tr("tv.hevcHdUnavailableSwitchedBackTo"));
+      return;
+    }
     setSelectedQualityId(null);
     setFailedQualityIds([]);
     const nextSrc = loaded ? (next === "hevc" ? loaded.streams.hevc || loaded.streams.main : loaded.streams.main) : "";
@@ -949,6 +974,7 @@ export default function PlayerPage({
             src={mediaSrc}
             fit={videoFit}
             preferDirect={preferDirect}
+            preferFlv={preferFlv}
             active={foreground}
             autoPlay={wanted.current}
             rate={rate}
@@ -1007,6 +1033,7 @@ export default function PlayerPage({
                         hevcUrl: freshCached.streams.hevc,
                         preferHevc: quality === "hevc",
                         selectedQualityId,
+                        hevcSupported: canDecodeHevc(),
                       })
                     : "";
                   const preferredHeight = parsePreferredQualityHeight(selectedQualityId);
@@ -1117,10 +1144,15 @@ export default function PlayerPage({
             <div className="tv-player-heading">
               <h1>{item.title}</h1>
               <span>{partLabel}</span>
-              {(rate !== 1 || qualityBadgeLabel || hasSkipBadge) && (
+              {(rate !== 1 || qualityBadgeLabel || hasSkipBadge || sleep.mode !== "off") && (
                 <div className="tv-player-status-badges">
                   {rate !== 1 && <span className="tv-player-badge">{rate}×</span>}
                   {qualityBadgeLabel && <span className="tv-player-badge">{qualityBadgeLabel}</span>}
+                  {sleep.mode !== "off" && (
+                    <span className="tv-player-badge">
+                      {tr("sleepTimer.title")} · {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
+                    </span>
+                  )}
                   {hasSkipBadge && (
                     <span className="tv-player-skip-pill">
                       {skipIntroSecs > 0 && autoNext && nextExists && skipOutroSecs > 0
@@ -1230,7 +1262,7 @@ export default function PlayerPage({
           )}
           <h3 id="player-rate-heading">{tr("common.speed")}</h3>
           <div data-tv-region="player-rates" role="group" aria-labelledby="player-rate-heading" className="tv-player-options-row">
-            {PLAYER_RATES.map(value => (
+            {TV_PLAYBACK_RATES.map(value => (
               <button key={value} data-tv-focus={`player:rate:${value}`} aria-pressed={rate === value} onClick={() => changeRate(value)}>
                 {value}×
               </button>
@@ -1267,6 +1299,35 @@ export default function PlayerPage({
                 {videoFitLabel(value)}
               </button>
             ))}
+          </div>
+          <h3 id="player-sleep-heading">
+            {tr("sleepTimer.title")}
+            {sleep.mode !== "off"
+              ? ` · ${sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisode")}`
+              : ""}
+          </h3>
+          <div data-tv-region="player-sleep" role="group" aria-labelledby="player-sleep-heading" className="tv-player-options-row">
+            <button data-tv-focus="player:sleep:off" aria-pressed={sleep.mode === "off"} onClick={() => { clearSleepTimer(); interact(); }}>
+              {tr("common.off")}
+            </button>
+            <button data-tv-focus="player:sleep:episode" aria-pressed={sleep.mode === "episode"} onClick={() => { setSleepTimerEndOfEpisode(); interact(); }}>
+              {tr("sleepTimer.afterEpisode")}
+            </button>
+            {SLEEP_TIMER_PRESETS.map(mins => (
+              <button
+                key={mins}
+                data-tv-focus={`player:sleep:${mins}`}
+                aria-pressed={sleep.mode === "countdown" && sleep.durationMinutes === mins}
+                onClick={() => { setSleepTimerMinutes(mins); interact(); }}
+              >
+                {tr("sleepTimer.minutes", mins)}
+              </button>
+            ))}
+            {sleep.mode === "countdown" && (
+              <button data-tv-focus="player:sleep:extend" onClick={() => { extendSleepTimer(15); interact(); }}>
+                {tr("sleepTimer.extend15")}
+              </button>
+            )}
           </div>
           <div data-tv-region="player-options-actions" className="tv-player-options-row">
             <button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>

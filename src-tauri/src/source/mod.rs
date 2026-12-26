@@ -9,6 +9,7 @@ pub(crate) mod commands;
 pub(crate) mod crypto;
 mod fetch_trace;
 pub(crate) mod file_import;
+pub(crate) mod icon;
 pub(crate) mod lan;
 pub(crate) mod manifest;
 pub(crate) mod peer_store;
@@ -39,11 +40,16 @@ pub fn bind(app_data_dir: &Path) {
     STORE.bind(app_data_dir);
     PEER_STORE.bind(app_data_dir);
     clearance::bind(app_data_dir);
+    icon::bind(app_data_dir);
     crate::net::sync_base_for_source(&active_default_origin(), true);
 }
 
 pub fn flush_kv() {
     STORE.flush_kv();
+}
+
+pub(crate) fn source_media_policy_cached(source_id: &str) -> Option<Arc<store::SourceMediaPolicy>> {
+    store_arc().media_policy_cached(source_id)
 }
 
 pub(crate) fn source_media_policy(source_id: &str) -> Option<Arc<store::SourceMediaPolicy>> {
@@ -122,6 +128,7 @@ mod tests {
                     playback: PlaybackCapabilities {
                         hls: true,
                         mp4: true,
+                        flv: false,
                         subtitles: false,
                         qualities: false,
                         danmaku: false,

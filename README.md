@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 
 ### 视频源插件与多语言贡献
 
-- **HGhubX v1 视频源插件**：从 [视频源插件开发指南](docs/source-plugins/README.md)、[开发流程与自检清单](docs/source-plugins/checklist.md) 与 [制源教训库](docs/source-plugins/lessons.md)（抓取前必查，遇坑持续追加）起步，查阅 [插件方法参考](docs/source-plugins/methods.md)、[包格式与宿主接口](docs/source-plugins/host.md)、[源契约 RFC](docs/rfc/0001-source-contract.md)、[v1 类型声明](sdk/source-plugin/v1/index.d.ts) 与可复制的 [离线示例源](examples/sources/demo-offline/)。
+- **HGhubX v1 视频源插件**：从 [视频源插件开发指南](docs/source-plugins/README.md)、[开发流程与自检清单](docs/source-plugins/checklist.md) 与 [制源教训库](docs/source-plugins/lessons.md)（抓取前必查，遇坑持续追加）起步，查阅 [插件方法参考](docs/source-plugins/methods.md)、[包格式与宿主接口](docs/source-plugins/host.md)、[源契约 RFC](docs/rfc/0001-source-contract.md)、[v1 类型声明](sdk/source-plugin/v1/index.d.ts) 与可复制的 [离线示例源](examples/sources/demo-offline/)。剧集源另见[选季、无编号续作与分集标题示例](docs/source-plugins/series.md)。
 - **社区语言包翻译**：无需安装 Rust，按 [`i18n/README.md`](i18n/README.md)（[English](i18n/README.en.md)）使用本地预览工具或直接提交 PR 即可贡献新语言。
 
 ### 工程贡献与 Agent 入口

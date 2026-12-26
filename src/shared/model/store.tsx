@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { takePreloadedBoot, takePreloadedSourceState } from "../api/bootPreload";
 import {
   api,
   canSilentReloginForSource,
@@ -49,6 +50,7 @@ import {
 } from "./accountData";
 import type { LanSourceLibraryBucket } from "../lan/types";
 import { normalizeHiddenPlaybackButtons, type PlaybackButton } from "./playbackControls";
+import { DEFAULT_PLAYBACK_RATE, normalizePlaybackRate } from "../lib/playbackRates";
 import { runSilentSourceUpdate } from "./sourceAutoUpdate";
 import { tr } from "../i18n";
 
@@ -148,6 +150,8 @@ type Persist = GuestData & {
   muted: boolean;
   muteOnStartup: boolean;
   volume: number;
+  /** 全局固定播放倍速（0.5×–5×，默认 1×；跨视频与重启生效，播放器内切倍速同步更新） */
+  playbackRate: number;
   searchHist: string[];
   /** 上下划切集：多集视频上下滑就换集，而不是换下一部 */
   swipeEp: boolean;
@@ -183,7 +187,7 @@ type Persist = GuestData & {
 const LS = STORAGE_KEYS.app;
 const DEFAULTS: Persist = {
   likes: [], favs: [], history: [], follows: [],
-  muted: true, muteOnStartup: true, volume: 0.7, searchHist: [], swipeEp: true, preferHevc: true,
+  muted: true, muteOnStartup: true, volume: 0.7, playbackRate: DEFAULT_PLAYBACK_RATE, searchHist: [], swipeEp: true, preferHevc: true,
   balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: false, enhanceMode: "off", enhanceStrength: "standard",
   idleControlsTransparency: 60,
   skipIntroSecs: 0, skipOutroSecs: 0, hlsAdFilter: false, holdSlowEnabled: false, hiddenPlaybackButtons: [], oledGuard: false,
@@ -309,6 +313,7 @@ function loadPersistWithMeta(): LoadedPersist {
     const holdSlowEnabled = p.holdSlowEnabled === true;
     const hiddenPlaybackButtons = normalizeHiddenPlaybackButtons(p.hiddenPlaybackButtons);
     const oledGuard = p.oledGuard === true;
+    const playbackRate = normalizePlaybackRate(p.playbackRate, DEFAULT_PLAYBACK_RATE);
     const idleControlsTransparency = normalizeIdleControlsTransparency(p.idleControlsTransparency);
     // Drop removed playback-wheel keys on upgrade while preserving all user data and preferences.
     const {
@@ -328,6 +333,7 @@ function loadPersistWithMeta(): LoadedPersist {
       swipeEp,
       muteOnStartup,
       muted: muteOnStartup || p.muted === true,
+      playbackRate,
       balanceVolume,
       fsIdleSecs,
       idleControlsTransparency,
@@ -463,6 +469,7 @@ type Store = {
   locked: boolean; setLocked: (v: boolean) => void;
   muted: boolean; setMuted: (v: boolean | ((p: boolean) => boolean)) => void;
   muteOnStartup: boolean; setMuteOnStartup: (on: boolean) => void;
+  playbackRate: number; setPlaybackRate: (rate: number) => void;
   swipeEp: boolean; setSwipeEp: (on: boolean) => void;
   preferHevc: boolean; setPreferHevc: (on: boolean) => void;
   balanceVolume: boolean; setBalanceVolume: (on: boolean) => void;
@@ -511,7 +518,7 @@ export type ResolvedSourceCapabilities = {
   search: boolean;
   catalog: { categories: boolean; topics: boolean; tags: boolean; rankings: boolean; authors: boolean };
   detail: { episodes: boolean; related: boolean; comments: boolean };
-  playback: { hls: boolean; mp4: boolean; subtitles: boolean; danmaku: boolean };
+  playback: { hls: boolean; mp4: boolean; flv: boolean; subtitles: boolean; danmaku: boolean };
   posts: boolean;
   account: boolean;
   lines: boolean;
@@ -522,7 +529,7 @@ const ALL_CAPABILITIES: ResolvedSourceCapabilities = {
   search: true,
   catalog: { categories: true, topics: true, tags: true, rankings: true, authors: true },
   detail: { episodes: true, related: true, comments: true },
-  playback: { hls: true, mp4: true, subtitles: true, danmaku: false },
+  playback: { hls: true, mp4: true, flv: true, subtitles: true, danmaku: false },
   posts: true,
   account: true,
   lines: true,
@@ -533,7 +540,7 @@ const NO_CAPABILITIES: ResolvedSourceCapabilities = {
   search: false,
   catalog: { categories: false, topics: false, tags: false, rankings: false, authors: false },
   detail: { episodes: false, related: false, comments: false },
-  playback: { hls: false, mp4: false, subtitles: false, danmaku: false },
+  playback: { hls: false, mp4: false, flv: false, subtitles: false, danmaku: false },
   posts: false,
   account: false,
   lines: false,
@@ -599,6 +606,7 @@ export type PreferencesState = Pick<
   | "dynamicColorStyle" | "setDynamicColorStyle"
   | "dynamicColorSpec" | "setDynamicColorSpec"
   | "muteOnStartup" | "setMuteOnStartup"
+  | "playbackRate" | "setPlaybackRate"
   | "swipeEp" | "setSwipeEp"
   | "preferHevc" | "setPreferHevc"
   | "balanceVolume" | "setBalanceVolume"
@@ -965,7 +973,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         resolveSourceReadyRef.current = resolve;
       });
     }
-    void api.sourceState()
+    const sourceReq = req === 1 && !bumpEpoch
+      ? (takePreloadedSourceState<SourceStateSnapshot>() ?? api.sourceState())
+      : api.sourceState();
+    void sourceReq
       .then((snap) => {
         if (!mountedRef.current || req !== sourceReqRef.current) return;
         applySourceSnapshot(isSourceStateSnapshot(snap) ? snap : "unsupported", false);
@@ -1055,6 +1066,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       playback: {
         hls: !!c.playback?.hls,
         mp4: !!c.playback?.mp4,
+        flv: !!c.playback?.flv,
         subtitles: !!c.playback?.subtitles,
         danmaku: !!c.playback?.danmaku,
       },
@@ -1228,7 +1240,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const readBoot = () => {
       const current = ++request;
       const generation = accountRef.current.generation();
-      const bootReq = api.boot();
+      const bootReq = current === 1
+        ? (takePreloadedBoot<Awaited<ReturnType<typeof api.boot>>>() ?? api.boot())
+        : api.boot();
       void bootReq.then(async (r) => {
         while (resolveSourceReadyRef.current) {
           await sourceReadyPromiseRef.current;
@@ -1343,16 +1357,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [exitNativeFs]);
   const lastProfileAutoSyncRef = useRef<{ scope: string; at: number }>({ scope: "", at: 0 });
   useEffect(() => {
-    if (tab !== "profile") return;
-    const acc = accountRef.current;
-    const scope = `${acc.accountScope}:${lineEpoch}`;
-    const now = Date.now();
-    const needsSync = !acc.accountSync.favoritesKnown || Boolean(acc.accountSync.error) || Boolean(acc.accountSync.authError);
-    if (!needsSync && lastProfileAutoSyncRef.current.scope === scope && now - lastProfileAutoSyncRef.current.at < 20_000) {
-      return;
-    }
-    lastProfileAutoSyncRef.current = { scope, at: now };
-    void acc.syncAccount().catch(() => {});
+    if (tab !== "profile") return undefined;
+    // Defer auto-sync past the 210ms tab entrance animation so busy-state re-renders never collide with the slide.
+    const timer = window.setTimeout(() => {
+      const acc = accountRef.current;
+      const scope = `${acc.accountScope}:${lineEpoch}`;
+      const now = Date.now();
+      const needsSync = !acc.accountSync.favoritesKnown || Boolean(acc.accountSync.error) || Boolean(acc.accountSync.authError);
+      if (!needsSync && lastProfileAutoSyncRef.current.scope === scope && now - lastProfileAutoSyncRef.current.at < 20_000) {
+        return;
+      }
+      lastProfileAutoSyncRef.current = { scope, at: now };
+      void acc.syncAccount().catch(() => {});
+    }, 240);
+    return () => window.clearTimeout(timer);
   }, [tab, lineEpoch]);
   const push = useCallback((pg: PageInput) => {
     if (pg.kind === "feed" && pg.source === "season") {
@@ -1460,6 +1478,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const setMuteOnStartup = useCallback((on: boolean) => {
     setP((s) => ({ ...s, muteOnStartup: on }));
+  }, []);
+  const setPlaybackRate = useCallback((rate: number) => {
+    setP((s) => {
+      const next = normalizePlaybackRate(rate, s.playbackRate);
+      return next === s.playbackRate ? s : { ...s, playbackRate: next };
+    });
   }, []);
   const setSwipeEp = useCallback((on: boolean) => {
     setP((s) => ({ ...s, swipeEp: on }));
@@ -1584,6 +1608,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     dynamicColorSpec: dynamicColorState.spec,
     setDynamicColorSpec,
     muteOnStartup: p.muteOnStartup, setMuteOnStartup,
+    playbackRate: p.playbackRate, setPlaybackRate,
     swipeEp: p.swipeEp, setSwipeEp,
     preferHevc: p.preferHevc, setPreferHevc,
     balanceVolume: p.balanceVolume, setBalanceVolume,
@@ -1615,6 +1640,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     dynamicColorState.style, setDynamicColorStyle,
     dynamicColorState.spec, setDynamicColorSpec,
     p.muteOnStartup, setMuteOnStartup,
+    p.playbackRate, setPlaybackRate,
     p.swipeEp, setSwipeEp,
     p.preferHevc, setPreferHevc,
     p.balanceVolume, setBalanceVolume,

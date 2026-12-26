@@ -39,6 +39,17 @@ import {
 } from "../shared/i18n";
 import { formatPackSize } from "../shared/i18n/packs";
 import { useContentPreferences } from "../shared/model/contentPreferences";
+import {
+  clearSleepTimer,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_PRESETS,
+  sleepTimerActionKind,
+  useSleepTimer,
+} from "../shared/model/sleepTimer";
+import { BOLD_TEXT_PREFERENCES, useBoldText } from "../shared/lib/boldText";
 import { autoLineEnabled } from "../shared/network/autoLine";
 import { Logo } from "../shared/ui/icons";
 import { UsageAgreementText } from "../shared/ui/UsageAgreement";
@@ -98,9 +109,12 @@ const REQUESTED_GROUP_MAP: Record<string, SettingsGroup> = {
   "局域网互联": "sync",
   "连接 TV": "sync",
   general: "general",
+  bold: "general",
+  boldText: "general",
   language: "general",
   pin: "general",
   tags: "general",
+  "字体加粗": "general",
   "语言": "general",
   "启动密码": "general",
   "标签屏蔽": "general",
@@ -213,9 +227,11 @@ export default memo(function SettingsPage({
   const preferences = useContentPreferences();
   const display = useTvDisplay();
   const playback = usePlaybackPreferences();
+  const boldText = useBoldText();
   const pin = useTvPin();
   const updater = useTvUpdater();
   const playbackLog = usePlaybackLog();
+  const sleep = useSleepTimer();
 
   const showInfo = useCallback((text: string) => {
     setToast(text ? { text, isError: false } : null);
@@ -669,6 +685,64 @@ export default memo(function SettingsPage({
                 </div>
               )}
 
+              <div className="tv-pref-card">
+                <h3 id="tv-sleep-timer-label">
+                  {tr("sleepTimer.title")}
+                  {sleep.mode !== "off"
+                    ? ` · ${sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisode")}`
+                    : ""}
+                </h3>
+                <p className="tv-pref-effect">
+                  {sleepTimerActionKind() === "exit"
+                    ? tr("sleepTimer.descExit")
+                    : sleepTimerActionKind() === "background"
+                      ? tr("sleepTimer.descBackground")
+                      : tr("sleepTimer.descPause")}
+                </p>
+                <div
+                  className="tv-options"
+                  role="group"
+                  aria-labelledby="tv-sleep-timer-label"
+                  data-tv-region="sleep-timer"
+                >
+                  <button
+                    data-tv-focus="sleep-off"
+                    aria-pressed={sleep.mode === "off"}
+                    onClick={() => { clearSleepTimer(); showInfo(tr("sleepTimer.cancelled")); }}
+                  >
+                    {tr("common.off")}
+                  </button>
+                  <button
+                    data-tv-focus="sleep-episode"
+                    aria-pressed={sleep.mode === "episode"}
+                    onClick={() => { setSleepTimerEndOfEpisode(); showInfo(tr("sleepTimer.setEpisode")); }}
+                  >
+                    {tr("sleepTimer.afterEpisode")}
+                  </button>
+                  {SLEEP_TIMER_PRESETS.map((mins) => (
+                    <button
+                      key={mins}
+                      data-tv-focus={`sleep-${mins}`}
+                      aria-pressed={sleep.mode === "countdown" && sleep.durationMinutes === mins}
+                      onClick={() => { setSleepTimerMinutes(mins); showInfo(tr("sleepTimer.setMinutes", mins)); }}
+                    >
+                      {tr("sleepTimer.minutes", mins)}
+                    </button>
+                  ))}
+                  {sleep.mode === "countdown" && (
+                    <button
+                      data-tv-focus="sleep-extend"
+                      onClick={() => {
+                        const next = extendSleepTimer(15);
+                        showInfo(tr("sleepTimer.extended", formatSleepRemaining(next.remainingMs)));
+                      }}
+                    >
+                      {tr("sleepTimer.extend15")}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="oled-guard-toggle">
                 <div className="tv-pref-toggle-copy">
                   <h3 id="tv-oled-guard-label">{tr("settings.oledBurnInProtection")}</h3>
@@ -830,6 +904,42 @@ export default memo(function SettingsPage({
                     )}
                   </div>
                 )}
+
+                <div className="tv-pref-card tv-settings-stack-gap">
+                  <h3 id="tv-bold-text-label">{tr("settings.boldText")}</h3>
+                  {boldText.preference === "system" && boldText.systemBold !== null && (
+                    <p className="tv-pref-effect">
+                      {tr("settings.systemCurrently", boldText.resolved ? tr("settings.boldTextOn") : tr("settings.boldTextOff"))}
+                    </p>
+                  )}
+                  <div
+                    className="tv-options"
+                    role="radiogroup"
+                    aria-labelledby="tv-bold-text-label"
+                    data-tv-region="bold-text-options"
+                  >
+                    {BOLD_TEXT_PREFERENCES.map((value) => {
+                      const activeOpt = boldText.preference === value;
+                      const label =
+                        value === "system"
+                          ? tr("settings.auto")
+                          : value === "on"
+                            ? tr("settings.boldTextOn")
+                            : tr("settings.boldTextOff");
+                      return (
+                        <button
+                          key={value}
+                          role="radio"
+                          aria-checked={activeOpt}
+                          data-tv-focus={`bold-text-${value}`}
+                          onClick={() => boldText.setPreference(value)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <h3 id="tv-locale-builtin-label">{tr("i18n.builtInLanguages")}</h3>
                 <div

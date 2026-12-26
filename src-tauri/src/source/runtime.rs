@@ -50,7 +50,7 @@ const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 const MAX_COOKIE_HEADER_BYTES: usize = 8192;
 const MAX_ASYNC_FETCH_CONCURRENT: usize = 8;
 const MAX_ASYNC_FETCH_PENDING: usize = 32;
-const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
+const BYTECODE_CACHE_MAX_ITEMS: usize = 48;
 const BYTECODE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const QUICKJS_MAX_CONCURRENT: usize = 10;
 const WARM_POOL_MAX_WORKERS: usize = 6;
@@ -200,7 +200,7 @@ fn is_forbidden_header(name: &str) -> bool {
     )
 }
 
-fn is_valid_cookie_name(name: &str) -> bool {
+pub(crate) fn is_valid_cookie_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_COOKIE_NAME_BYTES
         && name.bytes().all(|b| {
@@ -212,7 +212,7 @@ fn is_valid_cookie_name(name: &str) -> bool {
         })
 }
 
-fn is_valid_cookie_value(val: &str) -> bool {
+pub(crate) fn is_valid_cookie_value(val: &str) -> bool {
     val.len() <= MAX_COOKIE_VALUE_BYTES
         && val.bytes().all(|b| b >= 0x20 && b != 0x7f && b != b';')
 }
@@ -453,6 +453,7 @@ async fn send_host_attempt(
 }
 
 struct HostHttpResponse {
+    issued: crate::media_session::Issued,
     ok: bool,
     status: u16,
     url: String,
@@ -516,6 +517,7 @@ async fn decode_host_http_response(
     };
     let cookie_header = format_cookie_header(&cookies).unwrap_or_default();
     Ok(HostHttpResponse {
+        issued: Default::default(),
         ok: (200..300).contains(&status),
         status,
         url: final_url,
@@ -578,6 +580,7 @@ async fn host_http_request_raw(
         BTreeMap::new()
     };
     let mut collected_cookies = BTreeMap::new();
+    let mut issued = crate::media_session::Issued::default();
     let mut active_method = method_upper;
     let mut active_body = body.map(|b| b.to_vec());
     let mut active_headers = headers.clone();
@@ -680,6 +683,8 @@ async fn host_http_request_raw(
         };
         if hop_cookies_allowed {
             extract_set_cookies(resp.headers(), &mut collected_cookies, &mut active_cookies);
+            // Only new response cookies, never caller-supplied or persistent cookies.
+            issued.capture(&current, resp.headers());
         }
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -724,14 +729,18 @@ async fn host_http_request_raw(
             continue;
         }
 
-        return decode_host_http_response(
+        let mut result = decode_host_http_response(
             resp,
             current.into(),
             max_response_bytes,
             as_base64,
             collected_cookies,
         )
-        .await;
+        .await?;
+        if hop_cookies_allowed && result.ok {
+            result.issued = issued;
+        }
+        return Ok(result);
     }
     Err("NET_REDIRECT_ABORTED".into())
 }
@@ -1022,6 +1031,7 @@ impl Drop for AsyncFetchState {
 }
 
 struct ActiveCallState {
+    media_capture: Option<crate::media_session::Capture>,
     trace: Option<super::fetch_trace::Call>,
     store: Arc<SourceStore>,
     source_id: String,
@@ -2018,8 +2028,12 @@ fn parse_fetch_request_js<'js>(
 
 fn host_http_response_to_js<'js>(
     ctx: &Ctx<'js>,
+    state: &RefCell<Option<ActiveCallState>>,
     resp: HostHttpResponse,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if let Some(capture) = state.borrow().as_ref().and_then(|s| s.media_capture.as_ref()) {
+        capture.accept(resp.issued);
+    }
     let obj = Object::new(ctx.clone())?;
     obj.set("ok", resp.ok)?;
     obj.set("status", resp.status)?;
@@ -2296,7 +2310,7 @@ fn make_fetch_fn<'js>(
                 deadline_extra_ms.store(next, Ordering::Release);
             }
             match result {
-                Ok(AsyncFetchPayload::Http(resp)) => host_http_response_to_js(&ctx, resp),
+                Ok(AsyncFetchPayload::Http(resp)) => host_http_response_to_js(&ctx, &call_state, resp),
                 Ok(AsyncFetchPayload::Browser(resp)) => browser_fetch_response_to_js(&ctx, resp),
                 Err(e) => host_error_obj(&ctx, e),
             }
@@ -3517,6 +3531,7 @@ impl Drop for WarmRuntime {
 }
 
 struct SandboxJob {
+    media_capture: Option<crate::media_session::Capture>,
     trace: Option<super::fetch_trace::Call>,
     store: Arc<SourceStore>,
     pkg: Arc<SourcePackage>,
@@ -3725,6 +3740,7 @@ fn build_active_call_state(
     let (async_fetches, fetch_rx) = AsyncFetchState::new();
     (
         ActiveCallState {
+            media_capture: None,
             trace,
             store: Arc::clone(&job.store),
             source_id: job.pkg.manifest.id.clone(),
@@ -4089,13 +4105,15 @@ impl WarmRuntime {
             is_call_interrupted(&cancel_int, active_epoch, eff)
         })));
         let _int_guard = InterruptGuard { rt: &self.rt };
-        let (call_state_val, mut fetch_rx) = build_active_call_state(
+        let (mut call_state_val, mut fetch_rx) = build_active_call_state(
             job,
             deadline,
             Arc::clone(&deadline_extra_ms),
             DetailPlaybackReadScope::for_job(job),
             job.trace,
         );
+        // Never retain a previous call's collector on a warm QuickJS worker.
+        call_state_val.media_capture = job.media_capture.clone();
         let state_guard = CallStateGuard::install(&self.call_state, call_state_val);
 
         let Some(handles) = self.handles.as_ref() else {
@@ -4381,7 +4399,7 @@ impl WarmRuntime {
                             .map_err(|e| format!("SRC_RUNTIME: failed to restore settleFetch handle: {e}"))?;
                         match comp.outcome {
                             Ok(AsyncFetchPayload::Http(resp)) => {
-                                let js_resp = host_http_response_to_js(&ctx, resp)
+                                let js_resp = host_http_response_to_js(&ctx, &self.call_state, resp)
                                     .catch(&ctx)
                                     .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch))?;
                                 settle_fn
@@ -5013,6 +5031,11 @@ async fn invoke_source_in_scope_inner(
     };
 
     let job = Box::new(SandboxJob {
+        media_capture: if method == "playback" && active_epoch.is_some() {
+            crate::media_session::Capture::current()
+        } else {
+            None
+        },
         trace,
         store,
         pkg,

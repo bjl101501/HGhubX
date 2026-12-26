@@ -163,6 +163,7 @@ function sanitizeVideo(raw: Record<string, unknown>): Detail | null {
     score: finite(raw.score) ?? 0,
     episode_count: finite(raw.episode_count) ?? 0,
     total_episodes: finite(raw.total_episodes) ?? 0,
+    update_label: text(raw.update_label, 512),
     episodes,
     is_finished: raw.is_finished === true,
     is_original: finite(raw.is_original) ?? 0,

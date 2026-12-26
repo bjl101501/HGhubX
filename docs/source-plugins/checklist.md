@@ -2,52 +2,41 @@
 
 [插件开发入口](README.md) · [制源教训库](lessons.md) · [插件方法参考](methods.md) · [包格式与宿主接口](host.md) · [v1 类型声明](../../sdk/source-plugin/v1/index.d.ts)
 
-```text
-  [步骤 1 探站] ────► [步骤 2 编码] ────► [步骤 3 验收打包] ────► 尽快交付单文件 JSON
-     1 轮探站            1 轮落盘             1 轮验活打包
-                                                   │
-                                            仅报错时定向修复（≤ 2 轮）
-```
+## 快速执行卡
 
-| 阶段 | 推荐节奏 | 轮次建议 | 必须产出的结果 |
-| :--- | :--- | :--- | :--- |
-| 步骤 1 · 自动探站 | 一次出全报 | 1 轮 | 运行 `probe-site.mjs` 拿齐判型、接口、加密与域名建议 |
-| 步骤 2 · 双文件编码 | 一次落盘 | 1 轮 | 尽早同时落盘 `manifest.json` 与 `source.js` |
-| 步骤 3 · 验收与打包 | 一键闭环 | 1 轮 | 运行 `verify-source.mjs --pack` 全绿生成 `.json` |
-| 报错修复（如失败） | 定向微调 | ≤ 2 轮 | 只按终端「原因 / 修法」改报错行并重跑，禁推倒重写 |
+先选路径，再写代码。**交付的是单个 v1 JSON 源包，不是修改后的客户端。** 不把具体站点、凭据或账号数据写进客户端仓库。
 
-> [!CAUTION]
-> **六条防跑偏与防偷懒铁律（收到制源请求时严格遵守）**
-> 1. **按路标即停 + 抓取前先扫教训**：完整读完「快速执行卡」直至「停止阅读路标」即按判型分流，不必一口气通读全文或翻 `host.md`/`index.d.ts`；写解析前先快速扫一眼 [`lessons.md`](lessons.md)（SDK 克隆后位于 `/tmp/hghubx-sdk/docs/source-plugins/lessons.md`）避免踩同类坑。
-> 2. **探站只跑 1 次脚本，随后逐模块核实**：先跑 `probe-site.mjs` 并以第 `[5]` 节结论为准；对站点实际存在的分类、标签、搜索分页、第 2+ 集播放及登录/注册页，按下方「步骤 1.5」补查确认（无需重复盲试，禁编造接口；无终端直接说明限制）。
-> 3. **第 3 轮前落盘双文件（全模块盘点，严禁偷懒）**：基于下方骨架替换探站实测的域名、路径、字段与 `media` 块；**凡站点真实存在导航分类/频道、标签筛选、搜索分页、专题/榜单/评论/相关/作者/帖子或登录门槛，均须接入并实测完善**，严禁偷懒套空骨架把站点已有模块全置 `false`；仅站点确实没有的能力才置 `false`（禁漏接也禁虚标）。
-> 4. **唯一合法写法（禁编造 API）**：请求**只用** `host.fetchAsync({ url, method, headers, timeoutMs })`（返回 `{ ok, status, text }`，**无** `host.http`/`res.bodyText`/`res.json()`）；末尾**只用** `module.exports = { init, home, search, category, detail, playback, ... }`（仅真正无分类站点可省 `category`）；禁用 `fetch`/`new URL`/`URLSearchParams`/`atob`/`btoa`/`Buffer`/`TextEncoder`/`console`/`setTimeout`/`DOMParser`/`window`/`document`/`require`/`export default`/`host.storage.remove`；未知 ID 与错误信封必须 `throw`。
-> 5. **多集与账号/注册细节必核查**：除第 1 集外必须探活**第 2 集及以上**确认是否存在登录门槛；启用账号时须按真实页面声明 `manifest.account`（HGhubX 软件默认注册表单仅输入一次密码，若上游注册要求**确认密码（输入两次）**须在源清单 `register.fields` 用 `confirmOf` 声明，不需要时保持单次密码，不开放注册设 `register.enabled: false`）。
-> 6. **以 `verify-source.mjs --pack` 全绿为唯一门槛**：禁把 `--check` 当通过，禁手拼 JSON，禁改 HGhubX 本体；报错只改报错行重跑，最多 2 轮；排查到新的通用抓取/解析坑时，按格式追加到 [`lessons.md`](lessons.md)（若在 HGhubX 仓库内）。
+| 任务 | 先做什么 | 交付前核对 |
+| --- | --- | --- |
+| 第一次制源 | [复制离线示例](README.md#1-从离线示例开始)，认清目录、清单和成品 | 离线目录可浏览，不宣称具备播放能力 |
+| 新建联网源 | 读[制源教训库](lessons.md)，按步骤 1 核实数据，步骤 2 替换示例字段 | 步骤 3 验收与打包，再在目标端导入 |
+| 修复已有源 | 保留原包，先复现具体失败，区分网络、账号、单集和列表解析问题 | 原 ID 增版覆盖，检查历史、收藏和旧线路 |
+| 多季或无编号续作 | [两季示例与识别规则](series.md)，核对本季 ID、组号、季号和集号 | 分别检查选季、续播和末集提示 |
+| 纯图文或混排 | 查看[方法参考](methods.md)，按内容声明 `posts` 和 `kind` | 帖子能直开，不伪造视频分集 |
 
----
+### 步骤 1：准备 SDK，核实数据来源
 
-## 快速执行卡（3 步极速闭环）
-
-### 步骤 1：准备 SDK 并自动探站（1 条命令）
+已有 HGhubX 仓库可直接使用其 `scripts/`，以下示例假设仓库位于 `/tmp/hghubx-sdk`，源目录与成品放在仓库外。首次准备时执行：
 
 ```sh
-(if [ -d /tmp/hghubx-sdk/.git ]; then git -C /tmp/hghubx-sdk pull --ff-only --quiet || true; else git clone --depth 1 https://github.com/zxsos/HGhubX.git /tmp/hghubx-sdk; fi) && node /tmp/hghubx-sdk/scripts/probe-site.mjs "<目标网址>"
+git clone --depth 1 https://github.com/zxsos/HGhubX.git /tmp/hghubx-sdk
 ```
 
-报告输出：判型（`REST_JSON`/`MacCMS_JSON`/`SSR_HTML`）、接口样例与分页、封面魔数与自动试解出的 `imageDecrypt`、播放真链，及第 `[5]` 节可直贴的 `network`/`media` 配置与建议词。
+已有副本先确认版本；需要更新时在干净的主分支运行 `git -C /tmp/hghubx-sdk pull --ff-only`，失败时先排查，不静默沿用旧契约。离线示例跳过联网步骤。联网源先核对获准使用的接口、站点说明和样本；仅在有权测试的目标上使用仓库工具，报告只是线索，不能替代逐项核实。需要自动报告时见[预检与打包命令](README.md#3-预检打包和导入)中的 `probe-site.mjs`。遇到要求人工验证的页面，转到配方 7。
 
-### 步骤 1.5：逐模块盘点与防偷懒核查（编码前必做）
+### 逐模块核对
 
-写代码前必须对照目标站点逐项盘点下表，**站点真实具备的模块一律接入完善，不得图省事全部置 `false`**；确实不存在的模块保持 `false`（禁虚标）：
+对照下表记录每项是否支持、如何验证、缺少什么。能力开关、导出方法和实际可用范围必须一致。仅实现部分能力时明确说明缺口，不用占位数据伪装成功。
 
-| 模块 | 必须核实并做全的细节（防偷懒 / 防漏项） |
+| 模块 | 核对内容 |
 | :--- | :--- |
 | **首页功能**（`home` / `shortcuts`） | 锁定正文列表主容器与独立卡片节点（禁整页裸抓 `<a>`、禁误取作者头像当封面）；完整提取标题、缩略图 `cover`（优先 `srcset`）+ `cover_fallbacks`、简介、标签、集数、热度、评分、完结态；按海报比例设置 `media.coverAspect`（竖版短剧填 `"portrait"`）；核实第 1/2 页真实分页参数且越界返空；站点首页有「最新/热门/推荐」等分区时配齐 `manifest.catalog.shortcuts` |
 | **搜索功能**（`search`） | 接入真实搜索接口/页面并核实**搜索第 2 页真实分页路径**（禁硬猜 `?page=`）；固定回传 `keyword: q`，空词或 0 命中严格返 `items: [], pages: 0, total: 0`；限定搜索结果主容器（排除底部猜你喜欢/热榜），避免仅按标题子串误杀标签/演员命中；开 `posts: true` 时同步处理 `kind: "post"`（纯图文源默认接收 `kind: "post"`，混合站在 `kind: "video"` 或各列表混排帖子须加 `kind: "post"`）；仅支持精确编号时在 `manifest.description` 明示 |
 | **分类体系**（`catalog.categories`） | 站点有频道/分区/剧种时**必须开启**并接入全部主要频道（不得只配 1～2 个敷衍）：成对声明非空 `manifest.catalog.channels`（含频道内二级分类 `sorts`），有动态全部分类接口另实现 `categories()`；支持列表排序（最新/最热/评分）时在顶层声明 `manifest.catalog.sorts` 并在 `category({ cate, page, size, sort, order })` 同时正确消费 `sort` 与 `order`；多频道实测返回各自真实数据 |
 | **标签体系**（`catalog.tags` 与 `tags` 字段） | 站点有标签页/按标签筛选时**必须开启**并做全 `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` 三件套（含翻页与顶层 `catalog.sorts`）；注意客户端传给 `tagVideos` 的 `tag` 是 **`TagItem.name`（显示名）而非 `slug`/`id`**，脚本须维护名称到上游参数的映射；`tags()` 建议填准 `video_count`；同时确保列表卡片与 `detail()` 的 `tags` 真实提取非空 |
 | **详情与多集播放**（`detail` / `playback`） | 详情元数据（简介、标签、完结态、作者、计数）限定在详情主区域提取并剥离「剧情简介：」等前缀；`episodes[].ep_num` 为 1 起始真实集号（纯图文源无需声明 `detail.episodes`/`playback`，直接声明 `search: true` + `posts: true` 并导出 `post({ id })`，严禁为纯图文贴造假集）；`playback({ id, ep })` 按真实 `ep` 定位且越界 `ep` 必须 `throw`，**实测第 1 集与第 2+ 集**，`capabilities.playback` 开关覆盖全部真实流格式；扩展能力（专题 `topics`、榜单 `rank`+`searchHot` 按 `kind` 映射、相关 `related`、评论 `comments`/`commentSend`、作者、图文 `posts`）站点有就按[参考 A](#参考-a能力声明与导出方法-11-对照表)补全 |
+| **多季和标题** | 卡片和详情都映射同一字符串 `series_id`，已知季号用正整数 `season`。有可靠清单时在详情返回 `seasons: VideoCard[]`；每季仍有独立 ID、集表和进度。标题无编号不要猜。详见[两季示例](series.md)。 |
+| **专题和作者** | 顶层 `catalog.sorts` 对应 `topic`、`userVideos` 的 `sort`，频道页则传 `order`。作者目录的 `popularAuthors` 用 `catalog.authorSorts` 的默认项，不要混同作者作品排序。见[清单配置](host.md)。 |
 | **是否需要登录与注册细节**（`account` / `manifest.account`） | 必须实查**第 2 集及以上**、高清画质、评论、收藏/历史是否需登录（勿因第 1 集免费就误判无需登录）；站点开放登录/注册且可解锁内容时开启 `account: true` 并按真实页面声明 `manifest.account`：① 登录标识（用户名/邮箱/手机号）与密码长度规则（`minLength`/`maxLength`/`hint`）；② **注册确认密码（输入两次）**：HGhubX 软件默认注册页**只需输入一次密码**，若站点注册需要输入两次确认密码，**必须在源清单 `manifest.account.register.fields` 中通过 `confirmOf` 声明确认密码字段**，若不需要输入两次则保持单次密码字段即可，不开放注册设 `register.enabled: false`；③ 核实邮箱/短信验证码（`type: "code"` + `authSendCode`）、图形验证码（`type: "captcha"` + `authCaptcha`）及邀请码等字段；④ 按实有云端能力设置 `manifest.account.features`（`favorites`/`history`/`following`/`profile`）；⑤ 凭据一律走宿主 `SessionStore`（`host.auth.token`），禁写 `host.storage`，并按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)完成真实端到端闭环验收 |
 
 ### 步骤 2：同时写入 `./mysource/manifest.json` 与 `./mysource/source.js`
@@ -72,7 +61,7 @@
 }
 ```
 
-**最小纯 QuickJS `source.js` 骨架（按探站第 `[2]` 节样例替换路径与字段名）**
+**QuickJS 视频源骨架**。下例假定接口直接返回安全整数视频 ID、真实作者 ID 和名称、分集和播放信息；路径、分页、业务错误和字段均需按真实响应调整。只为已经确认是单集的内容构造单集表。若上游会把非法集号重定向到首集，还要在请求播放前核对实际集表。脚本用 `module.exports` 导出方法，网络请求优先用 `host.fetchAsync`，不要调用浏览器或 Node 专属 API。
 
 ```js
 "use strict";
@@ -108,6 +97,17 @@ function fetchJsonAsync(path) {
     return j;
   });
 }
+// 示例假定上游使用相同字段名，且组号已无损解析为字符串。
+function addSeries(target, row) {
+  if (typeof row.series_id === "string" && row.series_id.trim()) target.series_id = row.series_id.trim();
+  if (Number.isSafeInteger(row.season) && row.season > 0) target.season = row.season;
+}
+function readAuthor(row) {
+  var id = Number(row.author_id || (row.author && row.author.id));
+  var name = typeof row.author === "string" ? row.author : (row.author && row.author.name);
+  if (!Number.isSafeInteger(id) || id <= 0 || typeof name !== "string" || !name.trim()) return null;
+  return { id: id, name: name.trim() };
+}
 function mapCard(r) {
   var id = Number(r && (r.id || r.vod_id));
   if (!Number.isSafeInteger(id) || id <= 0) return null;
@@ -121,6 +121,9 @@ function mapCard(r) {
     comment_count: toInt(r.comment_count), is_finished: Boolean(r.is_finished), is_original: toInt(r.is_original)
   };
   if (c.fallbacks.length) item.cover_fallbacks = c.fallbacks;
+  var author = readAuthor(r);
+  if (author) item.author = author;
+  addSeries(item, r);
   return item;
 }
 function buildPage(res, page, size) {
@@ -156,31 +159,40 @@ module.exports = {
     if (!Number.isSafeInteger(id) || id <= 0) throw makeUserError("无效影片编号");
     return fetchJsonAsync("/api/videos/" + id).then(function (res) {
       var d = res.data || res;
-      if (!d || Array.isArray(d) || !(d.id || d.vod_id)) throw makeUserError("未找到该影片");
+      if (!d || Array.isArray(d) || Number(d.id || d.vod_id) !== id) throw makeUserError("未找到该影片");
       var c = splitCover(d.cover || d.cover_full || d.pic), counts = d.counts || {};
-      var eps = (Array.isArray(d.episodes) ? d.episodes : []).map(function (e, i) {
-        return { ep_num: toInt(e.ep_num, i + 1), title: String(e.title || ("第 " + (i + 1) + " 集")).trim(), duration: Math.max(0, toInt(e.duration)), status: 1 };
+      var seen = new Set();
+      var eps = (Array.isArray(d.episodes) ? d.episodes : []).map(function (e) {
+        var n = Number(e.ep_num);
+        if (!Number.isSafeInteger(n) || n <= 0 || seen.has(n)) throw makeUserError("分集编号无效或重复");
+        seen.add(n);
+        return { ep_num: n, title: String(e.title || "").trim(), duration: Math.max(0, toInt(e.duration)), status: 1 };
       });
-      if (!eps.length) eps = [{ ep_num: 1, title: "第 1 集", duration: Math.max(0, toInt(d.duration)), status: 1 }];
-      var authorName = typeof d.author === "string" ? d.author : (d.author && d.author.name);
+      if (!eps.length) throw makeUserError("未取得有效集表");
+      var author = readAuthor(d);
+      if (!author) throw makeUserError("请核对详情作者字段映射");
       var out = {
         id: id, title: String(d.title || "").trim() || String(id), description: String(d.description || "").trim(), cover: c.cover,
         tags: Array.isArray(d.tags) ? d.tags.map(String).filter(Boolean).slice(0, 6) : [], score: Number(d.score) || 0,
         episode_count: eps.length, total_episodes: Math.max(eps.length, toInt(d.total_episodes, eps.length)), episodes: eps,
         counts: { like: toInt(counts.like), collect: toInt(counts.collect), comment: toInt(counts.comment), hot: toInt(counts.hot) },
-        author: { id: 1, name: String(authorName || "官方").trim() || "官方", avatar: "" },
+        author: author,
         duration: Math.max(0, toInt(d.duration, eps[0] ? eps[0].duration : 0)),
         is_finished: Boolean(d.is_finished), is_original: toInt(d.is_original)
       };
+      addSeries(out, d);
+      if (Array.isArray(d.seasons)) out.seasons = d.seasons.map(mapCard).filter(Boolean);
       if (c.fallbacks.length) out.cover_fallbacks = c.fallbacks;
       return out;
     });
   },
   playback: function (input) {
-    var id = Number(input && input.id), ep = Math.max(1, toInt(input && input.ep, 1));
+    var id = Number(input && input.id), ep = Number(input && input.ep);
+    if (!Number.isSafeInteger(ep) || ep <= 0) throw makeUserError("无效集号");
     if (!Number.isSafeInteger(id) || id <= 0) throw makeUserError("无效影片编号");
     return fetchJsonAsync("/api/videos/" + id + "/play?ep=" + ep).then(function (res) {
       var d = res.data || res, url = absHttpsUrl(d && (d.video_url || d.url || d.play_url));
+      if (d && d.ep != null && Number(d.ep) !== ep) throw makeUserError("返回集号与请求不符");
       if (!/^https:\/\//i.test(url)) throw makeUserError("未找到可用的播放地址");
       var out = { id: id, ep: ep, title: String((d && d.title) || ("第 " + ep + " 集")), duration: Math.max(0, toInt(d && d.duration)), video_url: url, streams: { main: url } };
       var hevc = absHttpsUrl(d && d.video_url_hevc);
@@ -191,23 +203,29 @@ module.exports = {
 };
 ```
 
-### 步骤 3：一条命令全链路验收并打包（失败只改报错行重跑）
+### 步骤 3：验收、打包和客户端复核
 
 ```sh
-node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5节建议词>" --pack ./out
+node /tmp/hghubx-sdk/scripts/pack-source.mjs ./mysource --check
+node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "替换成能命中的词" --pack ./out
+# 改为本次实际生成的文件名
+node /tmp/hghubx-sdk/scripts/pack-source.mjs --check-package ./out/com.example.mysite-v1.0.0.json
 ```
 
-全部 `[PASS]` 后自动生成并回读校验 `./out/<源ID>-v<版本>.json`，直接交付该文件路径。
+1. `--check` 只做离线预检。确认源是自己编写或已审阅的代码后再运行 `verify-source.mjs`；联网源会请求上游。Node 模拟宿主不是客户端 QuickJS，也不提供真机 WebView。
+2. `--pack` 会生成 `<源ID>-v<版本>.json` 和 `.share.txt`，回读比对脚本内容。使用新输出目录或核对本次退出状态，避免误发上次遗留的成品。若要签名，按[打包说明](README.md#3-预检打包和导入)另行签发，再对最终文件执行 `--check-package`。
+3. 退出码为 0 也可能有 `[WARN]`。逐条处理重复分页、无结果返回热榜、两集同链等警告。`--skip-media`、`--skip-extended` 只适合定位问题，跳过的项目要写成未验。需要用户在客户端完成交互的源，按配方 7 单独记录。
+4. 在目标客户端导入成品，核对预览中的作者、ID、域名、版本和签名，测试首次安装与覆盖更新。能打包、能导入、能播放、已上架是四个不同结果。
 
 > [!IMPORTANT]
-> **停止阅读路标（按探站判型分流）**
-> - **有导航分类 / 频道 / 榜单的站点（默认必接）**：若探站第 `[1]`/`[2]` 节发现了导航分类、频道栏、MacCMS `class` 或分类接口，**必须启用 `catalog.categories: true`、配齐 `manifest.catalog.channels` 并实现 `category()`**（有全量分类接口还可补可选 `categories()`）；若站点明显提供热门/榜单、标签或相关推荐，顺手查阅[参考 A](#参考-a能力声明与导出方法-11-对照表)一并接入，不要偷懒套空骨架只做首页和搜索，且 `description` 须与实际开启的能力一致。
+> **分流路标：按站点形态查阅配方**
+> - **有导航分类 / 频道 / 榜单的站点（默认必接）**：若探站第 `[1]`/`[2]` 节发现了导航分类、频道栏、MacCMS `class` 或分类接口，**必须启用 `catalog.categories: true`、配齐 `manifest.catalog.channels` 并实现 `category()`**（有全量分类接口还可补可选 `categories()`）；若站点明显提供热门/榜单、标签或相关推荐，顺手查阅[参考 A](#参考-a能力声明与导出方法-11-对照表)一并接入，不能只实现首页和搜索却声明其他能力，且 `description` 须与实际开启的能力一致。
 > - **`REST_JSON`** → **按本卡骨架直接编码**（同步接入实测分类频道）。
 > - **`MacCMS_JSON`** → **仅续读「[配方 1：MacCMS v10](#配方-1maccms-v10-json-接口与选集解析)」**。
 > - **`SSR_HTML`** → **仅续读「[配方 2：SSR HTML](#配方-2ssr-html-网页解析hosthtmlquery)」**，勿猜 JSON 接口。
 > - **`WAF_BLOCKED`** → **立刻停手，禁猜接口或绕过**；仅续读「[配方 7：CF/人机验证](#配方-7cloudflare--人机验证站点networkmode-browser)」。
 > - **多集源第 2 集起需登录**：多集源务必顺手探活 `ep >= 2`（别只验第 1 集试看）；若第 2 集起报 `401` / `need_login` 且站点开放登录或注册，**严禁置 `account: false` 交付只能看第 1 集的半成品**，须转读「[配方 6：Cookie 会话登录站点](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)」接入 `account: true` 与 `manifest.account` 并实测解锁受限集（仅免费登录仍无法观看的纯付费 VIP/金币墙才保持 `account: false` 并抛清晰付费提示）。
-> - **修复 / 升级旧源**：保留原 `manifest.id` 不变（原地更新保留点赞），按三段 semver 递增 `manifest.version`；若原包带旧 `signature` 须移除失效签名（或原私钥重签）；仅重探失效接口/域名最小化修复，仍按步骤 3 全绿打包交付（报错查阅[参考 C](#参考-c常见验收报错排障表)）。
+> - **修复 / 升级旧源**：保留原 `manifest.id` 不变（原地更新保留点赞），按三段 semver 递增 `manifest.version`；签名源须由原签发方重新签名，不把去掉签名当作等价更新；仅重探失效接口/域名最小化修复，仍按步骤 3 全绿打包交付（报错查阅[参考 C](#参考-c常见验收报错排障表)）。
 > - 仅当扩展能力、字符串 ID、账号或报错时跳读下方目录。
 
 ---
@@ -232,7 +250,7 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 | `home: true` | `home({ page, size })` | 客户端「检测」默认调它，第 1 页必须返回 ≥ 1 条；翻页越界须返回 `items: []` |
 | `search: true` | `search({ q, page, size, kind })` | 必须回传 `keyword: q`；纯图文源默认接收 `kind: "post"`；混合站若在视频结果混排帖子须标注 `kind: "post"` 并启用 `posts: true`；仅当上游乱码词兜底吐热榜时加本地过滤，避免误杀演员/别名命中 |
 | `detail.episodes: true` | `detail({ id })` | 仅在线视频源必选（纯图文源可省略）；`episodes[].ep_num` 是从 1 起始的正整数集号；未知 ID 必须 `throw`，禁回退第 1 条 |
-| `playback.hls` 或 `mp4: true` | `playback({ id, ep })` | 仅在线视频源必选（纯图文源可省略）；按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
+| `playback.hls`/`mp4`/`flv: true` | `playback({ id, ep })` | 仅在线视频源必选（纯图文源可省略）；按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4`/`flv` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
 | `catalog.categories: true` | `category({ cate, page, size, sort, order?, jsonOnly })`（可选 `categories()`） | 须在 `manifest.catalog.channels` 声明频道列表 `[{ id, label, icon? }]`（满足 `verify-source.mjs` 校验与频道展示）；另可实现可选 `categories()` 返回 `{ items: { id, name }[] }`，在标准版分类总览顶部额外展示「全部分类」；`category()` 只返回 `{ items, pagination }`；不支持专题须显式写 `"topics": false` |
 | `catalog.topics: true` | `topics()`、`topic({ slug, page, size })` | `TopicCard` 须有 `id`、`slug`、`title`、`cover`；`topic()` 返回 `{ topic, videos }` |
 | `catalog.tags: true` | `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` | `tagVideos` 收到的 `tag` 是 `TagItem.name`（显示名）而非 `slug`；`tags()` 建议填准 `video_count` |
@@ -283,12 +301,13 @@ HGhubX 插件运行在纯净 QuickJS ECMAScript 沙箱中（非 Node.js、非浏
 | `imageDecrypt` 解密后非有效图片 | `algorithm`、`key`、`iv` 或 `keyEncoding` 与上游不一致 | 对照 `probe-site.mjs` 第 `[3]` 节内存试解结果核对密钥与编码 |
 | 封面或播放域名未声明在 `mediaOrigins` | 封面、子清单、密钥或分片跳转到了未登记的 CDN 域名 | 将报错列出的域名（或 `https://*.主域`）加入 `manifest.network.mediaOrigins` |
 | 播放真链探活失败（403/404/非 `#EXTM3U`） | 拿到的是 HTML 播放页、坏线路或缺少防盗链 `Referer` | 返回真实上游 `.m3u8`/`.mp4`；需防盗链时在 `playback()` 返回 `headers: { Referer }` |
+| 取播放地址成功，主清单、子清单或分片仍返回 403 | 播放地址需要本次请求下发的会话 Cookie，或中途已跨域 | 在同一次 `playback()` 内等待原生会话请求完成，核对签发源、路径、过期时间及逐跳重定向；分别验证三层请求，不记录 Cookie 或完整 URL。见[播放方法](methods.md)。 |
 | 冷沙箱 `detail()` 失败或未知 ID 未抛错 | 依赖内存缓存建立映射，或未检查上游错误信封/空列表 | 改用稳定数字 ID / 持久化分桶映射；空列表或 `status === 0` 时 `throw makeUserError(...)` |
 | `home` 第 2 页与第 1 页重复或翻页死循环 | 分页参数名写错（`page`/`pg`/`p`），或越界页未拦截 | 对照 `probe-site.mjs` 实测分页参数，并在 `page > pages` 时返回 `items: []` |
 | 乱码词搜索返回大量结果 | 上游无命中时兜底返回热榜/最新列表 | 在 `search()` 中限定搜索结果容器并做相关性过滤，无匹配返回 `items: []` |
 | 客户端「分类」页看不到频道 | 开了 `catalog.categories: true` 但未在 `manifest.catalog.channels` 声明频道 | 在 `manifest.json` 顶层补充 `catalog.channels: [{ id, label }]` |
 | 封面单图体积过大（> 512 KiB） | 直接取 `<img src>` 原图未用 `srcset` 缩略图 | 优先解析 `srcset` 中 `360w`/`720w` 缩略图作 `cover`，原图放入 `cover_fallbacks` |
-| 第 1 集能播，第 2 集起报需要登录或 `401/402` | 只测了第 1 集试看；登录墙偷懒留 `account: false`，或 `playback()` 盲拼直链跳过状态检查 | 探活 `ep >= 2`；登录可解锁的站点按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)接入 `account: true` 并透传凭据；纯付费墙预检后抛清晰 `APP_ERROR` |
+| 第 1 集能播，第 2 集起报需要登录或 `401/402` | 只测了第 1 集试看；登录限制未适配，仍设为 `account: false`，或 `playback()` 盲拼直链跳过状态检查 | 探活 `ep >= 2`；登录可解锁的站点按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)接入 `account: true` 并透传凭据；纯付费墙预检后抛清晰 `APP_ERROR` |
 | 命中 Cloudflare/WAF 人机验证（HTTP 403/503）或需要浏览器/OAuth 站点 Cookie | 站点开启了人机验证，或依赖浏览器登录/站点级 Cookie 访问 | 禁绕过或编造接口，且**禁在报错里硬编码设置菜单路径**；按[配方 7](#配方-7cloudflare--人机验证站点networkmode-browser)配置 `network.mode: "browser"`，或在缺少有效站点 Cookie/需人工过检时抛出 `new Error("SRC_COOKIE_REQUIRED: <简短原因>")` / `new Error("SRC_SITE_VERIFY: <简短原因>")` 触发客户端原地获取、自动持久化注入与自动重试 |
 
 ---
@@ -595,13 +614,14 @@ login: function (input) {
 
 ## 参考 E：交付前自检清单
 
-交付单文件 `.json` 前确认以下各项均已逐模块核实并经 `verify-source.mjs --pack` 实测 `[PASS]`，在回复中附上成品路径、各模块支持情况与关键实测数字（如某模块确实不支持，简明说明是上游站点本身无此功能而非遗漏）：
+交付前逐项标明已通过、未通过、未测或不适用，写明成品路径、源 ID、版本、测试平台和限制。自动检查不覆盖全部交互。
 
 - [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、填写真实署名禁留占位词 `"author"`、`description` 与实际开启的能力一致、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路、`media.coverAspect` 匹配实际海报比例），`source.js` QuickJS 禁用 API 为 0。
 - [ ] **首页完善度**：锁定主列表与单卡容器（无轮播隐藏链接占位、白图假标题或误取作者头像），卡片元数据（标题、缩略图 `cover`、简介、标签、集数、热度、完结态）完整；第 1 页 ≥ 1 条且第 1/2 页无重复、越界返空；站点有首页快捷分区时已配 `manifest.catalog.shortcuts`。
 - [ ] **搜索完善度**：`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`（且不误杀标签/演员命中）；启用 `posts` 时支持 `kind: "post"`（混排帖子条目带 `kind: "post"` 且按 `kind:id` 去重，纯图文源默认以 `kind: "post"` 验收）。
 - [ ] **分类与标签完善度**：凡站点存在导航分类、频道栏或分类接口，已启用 `catalog.categories: true`、完整配置非空 `manifest.catalog.channels`（含频道内二级 `sorts`）、顶层 `catalog.sorts` 及按需 `categories()`，实测多个频道与排序均返回差异化真实数据；站点有标签筛选时已启用 `catalog.tags: true` 并做全 `tags()`、`hotTags()`、`tagVideos()`（正确处理 `TagItem.name` 入参与分页/排序，卡片与详情 `tags` 非空）。
-- [ ] **详情、多集播放与扩展模块**：视频源冷沙箱直调 `detail({ id })` 返回准确详情元数据与 1 起始真实 `episodes`（纯图文源无需 `detail.episodes`/`playback`，冷沙箱直调 `post({ id })` 验证），未知 ID 与越界 `ep` 均明确抛错；混排站须确保 `kind: "post"` 条目可被 `post({ id })` 直开；封面返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；视频源 `playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达，并实测**第 1 集与第 2+ 集**；站点真实具备的专题、榜单+热搜（按 `kind` 映射）、相关推荐、评论、作者或图文帖子均已接入不漏项。
-- [ ] **账号与注册表单细节（多集源第 2 集起需登录时必须启用 `account: true`）**：已按站点真实页面声明 `manifest.account`（登录标识、密码长度、验证码、`features`，以及注册需要输入两次确认密码时在源清单 `register.fields` 声明 `confirmOf`、不需要时保持单次密码、不开放注册设 `register.enabled: false`），并通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，清理测试互动记录且未把凭据写入 `host.storage` 或日志。
-- [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读校验与 SHA-256 一致且 ≤ 2 MiB。
+- [ ] **详情、多集播放与扩展模块**：视频源冷沙箱直调 `detail({ id })` 返回准确详情元数据与按实际顺序排列的 `episodes`（集号为唯一正整数，可跳号），未知 ID 与越界 `ep` 均明确抛错；纯图文源无需 `detail.episodes`/`playback`，冷沙箱直调 `post({ id })` 验证；混排站须确保 `kind: "post"` 条目可被 `post({ id })` 直开；封面返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；视频源 `playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达，多集源实测**首集与后续一集**；站点真实具备的专题、榜单+热搜（按 `kind` 映射）、相关推荐、评论、作者或图文帖子均已接入不漏项。
+- [ ] **账号与注册表单细节（多集源第 2 集起需登录时必须启用 `account: true`）**：已按站点真实页面声明 `manifest.account`（登录标识、密码长度、验证码、`features`，以及注册需要输入两次确认密码时在源清单 `register.fields` 声明 `confirmOf`、不需要时保持单次密码、不开放注册设 `register.enabled: false`），并通过获准使用的测试账号实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，清理测试互动记录且未把凭据写入 `host.storage` 或日志。
+- [ ] **换季与分集**：若有独立季，核对两季冷启动直开、换季后目标进度、缺季或同季多版本不误跳、无编号可确认或解除。切集时检查真实集名；若只测试了手机，不把 TV 标成通过。
+- [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读后脚本 SHA-256 一致，JSON 文件 ≤ 2 MiB。
 - [ ] **教训沉淀**：本次抓取、解析或排障若遇到 [`lessons.md`](lessons.md) 未覆盖的新通用坑，已按脱敏格式追加记录（或仓库外交付时在总结中列出建议沉淀条目）。

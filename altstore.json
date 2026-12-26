@@ -18,6 +18,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "3.9.3",
+          "date": "2026-12-23",
+          "size": 8208212,
+          "downloadURL": "https://github.com/zxsos/HGhubX/releases/download/v3.9.3/HGhubX_3.9.3_ios.ipa",
+          "localizedDescription": "支持在选集面板换季、手动关联续作和显示分集标题，修复 iOS 深色模式下状态栏与选中源名称看不清的问题。",
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "3.8.2",
           "date": "2026-12-12",
           "size": 8061957,

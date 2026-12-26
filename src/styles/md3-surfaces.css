@@ -91,6 +91,22 @@
   }
 
   /* —— 3. M3 Expressive Segmented Settings Groups, Accordion Headers & Category Rail —— */
+  html.theme-md3 .ios-settings-cluster + .ios-settings-cluster {
+    margin-top: 12px;
+  }
+
+  html.theme-md3 .ios-settings-cluster-label {
+    padding: 4px 16px 8px;
+  }
+
+  html.theme-md3 .ios-settings-cluster-card {
+    display: block;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+
   html.theme-md3 .ios-settings-section {
     margin-block: 0 10px;
   }
@@ -221,7 +237,7 @@
   html.theme-md3 .ios-settings-pane-title {
     font-size: var(--md-sys-typescale-title-large-size, 22px);
     line-height: var(--md-sys-typescale-title-large-line-height, 28px);
-    font-weight: 500;
+    font-weight: var(--hg-fw-500, 500);
     color: var(--md-sys-color-on-surface, var(--p-on));
   }
 
@@ -263,11 +279,25 @@
     background-color: var(--md-sys-color-secondary-container, var(--p-sec));
     color: var(--md-sys-color-on-secondary-container, var(--p-on-sec));
     border: 0;
-    font-weight: 600;
+    font-weight: var(--hg-fw-600, 600);
   }
 
   html.theme-md3 .ios-settings-rail-dot {
     background: var(--md-sys-color-primary, var(--p-primary));
+  }
+
+  html.theme-md3 .ios-settings-rail-cluster + .ios-settings-rail-cluster {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--md-sys-color-outline-variant, var(--ios-edge));
+  }
+
+  html.theme-md3 .ios-settings-rail-cluster-label {
+    padding: 4px 16px 6px;
+    font-size: var(--md-sys-typescale-label-medium-size, 12px);
+    line-height: 16px;
+    font-weight: var(--md-sys-typescale-label-medium-weight, 500);
+    color: var(--md-sys-color-on-surface-variant, var(--p-mut));
   }
 
   /* —— 4. M3 Expressive Segmented Row Stack (2px gap, zero 1px hairlines, 20px/4px corners) —— */
@@ -318,13 +348,34 @@
   }
 
   /* M3E Segmented Corner Geometry: first -> 20/20/4/4, middle -> 4, last -> 4/4/20/20, only -> 20 */
+  html.theme-md3 .ios-settings-fields > .ios-settings-subhead {
+    min-height: 36px;
+    padding: 10px 16px 6px;
+    margin-top: 6px;
+    font-size: var(--md-sys-typescale-label-large-size, 14px);
+    line-height: var(--md-sys-typescale-label-large-line-height, 20px);
+    font-weight: var(--md-sys-typescale-label-large-weight, 500);
+    color: var(--md-sys-color-primary, var(--p-primary));
+    background: transparent;
+    border: 0;
+  }
+
+  html.theme-md3 .ios-settings-fields > .ios-settings-subhead:first-child {
+    margin-top: 0;
+  }
+
   html.theme-md3 .ios-settings-fields > .ios-settings-row:first-child,
   html.theme-md3 .ios-settings-fields > .ios-settings-row.ios-button:first-child,
   html.theme-md3 .ios-settings-fields > .ios-settings-row.ios-button:first-child:focus-visible,
   html.theme-md3 .ios-settings-fields > .ios-appearance-row:first-child,
   html.theme-md3 .ios-settings-fields > .ios-settings-disclosure:first-child,
-  html.theme-md3 .ios-settings-fields > .content-preferences-settings:first-child {
-    border-radius: 20px 20px 4px 4px;
+  html.theme-md3 .ios-settings-fields > .content-preferences-settings:first-child,
+  html.theme-md3 .ios-settings-fields > .ios-settings-subhead + .ios-settings-row,
+  html.theme-md3 .ios-settings-fields > .ios-settings-subhead + .ios-settings-row.ios-button,
+  html.theme-md3 .ios-settings-fields > .ios-settings-subhead + .ios-appearance-row,
+  html.theme-md3 .ios-settings-fields > .ios-settings-subhead + .ios-settings-disclosure {
+    border-top-left-radius: 20px;
+    border-top-right-radius: 20px;
   }
 
   html.theme-md3 .ios-settings-fields > .ios-settings-row:last-child,
@@ -332,8 +383,13 @@
   html.theme-md3 .ios-settings-fields > .ios-settings-row.ios-button:last-child:focus-visible,
   html.theme-md3 .ios-settings-fields > .ios-appearance-row:last-child,
   html.theme-md3 .ios-settings-fields > .ios-settings-disclosure:last-child,
-  html.theme-md3 .ios-settings-fields > .content-preferences-settings:last-child {
-    border-radius: 4px 4px 20px 20px;
+  html.theme-md3 .ios-settings-fields > .content-preferences-settings:last-child,
+  html.theme-md3 .ios-settings-fields > .ios-settings-row:has(+ .ios-settings-subhead),
+  html.theme-md3 .ios-settings-fields > .ios-settings-row.ios-button:has(+ .ios-settings-subhead),
+  html.theme-md3 .ios-settings-fields > .ios-appearance-row:has(+ .ios-settings-subhead),
+  html.theme-md3 .ios-settings-fields > .ios-settings-disclosure:has(+ .ios-settings-subhead) {
+    border-bottom-left-radius: 20px;
+    border-bottom-right-radius: 20px;
   }
 
   html.theme-md3 .ios-settings-fields > .ios-settings-row:only-child,
@@ -343,6 +399,12 @@
   html.theme-md3 .ios-settings-fields > .ios-settings-disclosure:only-child,
   html.theme-md3 .ios-settings-fields > .content-preferences-settings:only-child {
     border-radius: 20px;
+  }
+
+  html.theme-md3 .ios-settings-fields > [data-search-match="true"] {
+    background-color: var(--md-sys-color-surface-container-high, var(--p-s2));
+    outline: 1.5px solid var(--md-sys-color-primary, var(--p-primary));
+    outline-offset: -1.5px;
   }
 
   /* Disclosure row inside Diagnostics */

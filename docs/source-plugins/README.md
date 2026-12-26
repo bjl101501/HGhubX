@@ -7,6 +7,7 @@
 | 按步骤开发/优化一个源、避坑与交付前自检（推荐 AI 与新手先读） | [开发流程与自检清单](checklist.md) |
 | 抓取/写源前必查高频踩坑，排查到新坑持续追加记录 | [制源教训库](lessons.md) |
 | 创建、打包、导入和更新一个源 | 本页 |
+| 多季剧集、无编号续作、分集标题与 TV 选季 | [把离线示例改成两季](series.md) |
 | 导入 MoonTV/LunaTV 订阅或同步到电视 | [站点订阅兼容](#站点订阅兼容) |
 | 查首页、搜索、详情、播放及扩展接口 | [插件方法参考](methods.md) |
 | 查网络、存储、签名、包格式和限额 | [包格式与宿主接口](host.md) |
@@ -23,6 +24,8 @@ node scripts/pack-source.mjs my-source --check
 node scripts/verify-source.mjs my-source --search "示例"
 node scripts/pack-source.mjs my-source --out-dir /tmp/hghubx-source-out
 ```
+
+这个示例只提供离线目录和分集，**没有可播放的媒体**。可先检查生成的 `com.hghubx.demo-offline-v1.0.0.json` 能否导入、搜索「示例」并打开详情。切换到真实数据时，删除示例里未知 ID 回退到第一条的逻辑。
 
 开发自己的源时，先改 `manifest.json` 里的 `id`、`name`、`author` 和 `version`。源 ID 一经使用应保持不变；已有收藏与历史通过它区分不同源。入口 `source.js` 用 `module.exports` 导出同步或异步函数，目录中路径由 `runtime.entry` 指定。插件无法直接使用 Node.js、浏览器的 `fetch` 或文件系统；访问上游应使用 [`host.fetch`](host.md#宿主接口)。
 
@@ -56,7 +59,7 @@ module.exports = source;
 | 操作 | 命令 |
 | --- | --- |
 | 自动实探目标站点（接口、加密、封面与播放流） | `node scripts/probe-site.mjs "https://example.com"` |
-| 一键严格沙箱验收并打包成品 JSON + 分享口令 | `node scripts/verify-source.mjs my-source --search "关键词" --pack ./out` |
+| 用 Node 模拟宿主验收已审阅的源，打包成品 JSON + 分享口令 | `node scripts/verify-source.mjs my-source --search "关键词" --pack ./out` |
 | 仅预检开发目录（离线结构与语法） | `node scripts/pack-source.mjs my-source --check` |
 | 仅打包 JSON 和分享口令文件 | `node scripts/pack-source.mjs my-source --out-dir /tmp/hghubx-source-out` |
 | 自签后打包 | `node scripts/pack-source.mjs my-source --key-file /path/to/source-private.pem --key-id my-source --out-dir /tmp/hghubx-source-out` |
@@ -75,10 +78,25 @@ module.exports = source;
 
 ## 4. 分发、更新与兼容
 
+- 交付前先区分三个版本：**客户端版本**决定界面功能，**源包版本**由 `manifest.version` 决定，**接口版本**仍为 `apiVersion: "1"`。只升级客户端不会给旧源补上系列数据。给已有源加选季时保留原 ID、提高源包版本，别把客户端版本直接抄成源版本。
 - 可分发 JSON 文件、分享口令，或将 JSON 放在稳定 HTTPS 路径供导入。私钥只留在签发环境，不随包分发，也不要放进仓库。
 - 手动更新可覆盖导入同 ID 的新包；若提供 `updateUrls`，应用可检查并自动应用更新。远端包必须同 ID，且版本必须符合三段数字（如 `1.0.0`）并严格高于已安装版本（比较时忽略 `-prerelease` 后缀）；镜像应同步更新，避免旧响应挡住新版本。
 - 二次覆盖不能依赖清源状态；同 ID 安装/更新保留旧状态。移除源会删除它的插件状态，可能导致旧记录打不开，**不要把移除重装当成迁移步骤**。
 - v1 现有源继续使用 `schemaVersion: 1` 和 `apiVersion: "1"`。新增能力或变更方法不能只改文档，应同步宿主、类型、示例并明确兼容策略。
+
+### 给使用者的交付说明
+
+交付已核对的单源 JSON，不发开发目录、私钥、个人下载二维码或带登录态的链接。自行使用不需要投稿。若选择公开分享，先确认分发权限，在投稿预览里核对是新增还是更新，发布后用公开条目复核版本和导入结果。不要把个人下载地址当成 `updateUrls`。
+
+可按下面的格式附上说明，未测项目直接标明「未测」：
+
+```text
+源名 / ID / 源版本：
+适用客户端和已测平台：
+已测：搜索词、详情直开、播放集号、切季、旧版覆盖
+使用限制：登录、网络、线路、地区或内容限制
+本次变更与未测项：
+```
 
 ### 站点订阅兼容
 

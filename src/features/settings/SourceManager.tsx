@@ -9,7 +9,9 @@ import { useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
+import { SourceIconBadge } from "../../shared/ui/SourceIconBadge";
 import { ConfirmDialog, DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
+import { primeCachedSourceIcons } from "../../shared/model/sourceIcons";
 import { IBack, IBoltF, ICheck, IChevR, IClipboard, IClose, IFileText, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
 import { LanInterconnectIcon } from "./lan/lanIcons";
 import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../shared/i18n";
@@ -63,6 +65,7 @@ const SourceBatchRow = memo(function SourceBatchRow({
         onChange={() => onToggle(src.id)}
         tone="default"
       />
+      <SourceIconBadge source={src} displayName={displayName} active={src.active} size="sm" />
       <div className="flex-1 min-w-0">
         <div className="src-card-title-row">
           <span className="src-card-name" title={displayName !== src.name ? src.name : undefined}>{displayName}</span>
@@ -365,6 +368,10 @@ export default function SourceManager({
 
   const activeFilter = sourceFilter.startsWith("group-") && !organization.groups.some(group => group.id === sourceFilter)
     ? "all" : sourceFilter;
+
+  useEffect(() => {
+    if (open && state?.sources?.length) primeCachedSourceIcons(state.sources);
+  }, [open, state?.sources]);
   const selectedGroup = activeFilter.startsWith("group-")
     ? organization.groups.find(group => group.id === activeFilter) ?? null
     : null;
@@ -1449,6 +1456,7 @@ export default function SourceManager({
                 className={`src-card ${src.active ? "is-active" : ""} ${menuOpen ? "is-menu-open" : ""}`}
               >
                 <div className="src-card-head">
+                  <SourceIconBadge source={src} displayName={displayName} active={src.active} size="md" />
                   <div className="src-card-id">
                     <div className="src-card-title-row">
                       <span className="src-card-name" title={entry.alias ? src.name : undefined}>{displayName}</span>
