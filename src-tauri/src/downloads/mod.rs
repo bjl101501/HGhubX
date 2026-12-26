@@ -11,7 +11,7 @@ use crate::net::redact_error_proxy_auth;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +25,7 @@ use tauri_plugin_opener::OpenerExt;
 
 const SETTINGS_FILE: &str = "ext_downloads_settings.json";
 const HISTORY_FILE: &str = "ext_downloads_history.json";
+const CACHE_SUBDIR: &str = "cache";
 const MAX_HISTORY_TASKS: usize = 80;
 const PROGRESS_EMIT_MIN_MS: u128 = 160;
 
@@ -93,7 +94,12 @@ pub struct DownloadTaskSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadSettings {
     pub download_dir: String,
+    pub cache_dir: String,
+    pub keep_episode_cache: bool,
+    pub ffmpeg_custom_path: String,
     pub ffmpeg_available: bool,
+    pub ffmpeg_resolved_path: Option<String>,
+    pub ffmpeg_source: String,
     pub reveal_supported: bool,
 }
 
@@ -101,12 +107,18 @@ pub struct DownloadSettings {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadSettingsUpdate {
     pub download_dir: String,
+    #[serde(default)]
+    pub ffmpeg_custom_path: Option<String>,
+    #[serde(default)]
+    pub keep_episode_cache: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedSettings {
     download_dir: Option<String>,
+    ffmpeg_custom_path: Option<String>,
+    keep_episode_cache: Option<bool>,
 }
 
 struct ActiveJob {
@@ -119,6 +131,8 @@ struct DownloadManagerState {
     data_dir: Option<PathBuf>,
     default_download_dir: Option<PathBuf>,
     custom_download_dir: Option<String>,
+    custom_ffmpeg_path: Option<String>,
+    keep_episode_cache: bool,
     tasks: HashMap<String, DownloadTaskSnapshot>,
     order: Vec<String>,
     queue: VecDeque<String>,
@@ -134,6 +148,8 @@ impl DownloadManagerState {
             data_dir: None,
             default_download_dir: None,
             custom_download_dir: None,
+            custom_ffmpeg_path: None,
+            keep_episode_cache: true,
             tasks: HashMap::new(),
             order: Vec::new(),
             queue: VecDeque::new(),
@@ -205,6 +221,11 @@ pub fn bind(app_data_dir: &Path) {
         .download_dir
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    st.custom_ffmpeg_path = loaded_settings
+        .ffmpeg_custom_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    st.keep_episode_cache = loaded_settings.keep_episode_cache.unwrap_or(true);
     st.tasks.clear();
     st.order.clear();
     for task in loaded_tasks.into_iter().take(MAX_HISTORY_TASKS) {
@@ -215,6 +236,7 @@ pub fn bind(app_data_dir: &Path) {
 }
 
 fn cleanup_stale_work_dirs(base_dir: &Path) {
+    // Only clean legacy hidden `.hgdl-work-*` temp folders; never auto-delete the fixed `cache/` directory.
     let Ok(entries) = fs::read_dir(base_dir) else {
         return;
     };
@@ -266,12 +288,37 @@ fn resolve_download_dir_locked(st: &DownloadManagerState) -> PathBuf {
     default_dir_candidates(st.data_dir.as_deref())
 }
 
+fn resolve_cache_dir(download_dir: &Path) -> PathBuf {
+    download_dir.join(CACHE_SUBDIR)
+}
+
+fn build_settings_snapshot(
+    download_dir: &Path,
+    keep_episode_cache: bool,
+    custom_ffmpeg_path: Option<&str>,
+) -> DownloadSettings {
+    let cache_dir = resolve_cache_dir(download_dir);
+    let det = merge::detect_ffmpeg_with_custom(custom_ffmpeg_path);
+    DownloadSettings {
+        download_dir: download_dir.to_string_lossy().into_owned(),
+        cache_dir: cache_dir.to_string_lossy().into_owned(),
+        keep_episode_cache,
+        ffmpeg_custom_path: custom_ffmpeg_path.unwrap_or("").to_string(),
+        ffmpeg_available: det.is_some(),
+        ffmpeg_resolved_path: det.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
+        ffmpeg_source: det.as_ref().map_or("none", |d| d.source).to_string(),
+        reveal_supported: cfg!(all(desktop, not(target_env = "ohos"))),
+    }
+}
+
 fn persist_settings_locked(st: &DownloadManagerState) {
     let Some(ref dir) = st.data_dir else {
         return;
     };
     let payload = PersistedSettings {
         download_dir: st.custom_download_dir.clone(),
+        ffmpeg_custom_path: st.custom_ffmpeg_path.clone(),
+        keep_episode_cache: Some(st.keep_episode_cache),
     };
     if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
         let _ = fs::write(dir.join(SETTINGS_FILE), bytes);
@@ -643,6 +690,59 @@ async fn resolve_episode_play_url(
         .ok_or_else(|| i18n_err::key("error.extDownloadResolveUrlFailed"))
 }
 
+fn replace_temp_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    let _ = fs::remove_file(src);
+    Ok(())
+}
+
+fn cleanup_partial_work_files(work_dir: &Path) {
+    let Ok(entries) = fs::read_dir(work_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.ends_with(".part")
+                    || name.starts_with(".hgdl-concat-")
+                    || name.ends_with(".tmp-merge.ts")
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
+fn dir_is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(true)
+}
+
+fn measure_output_bytes(path: &Path, is_dir: bool) -> u64 {
+    if !is_dir {
+        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
 async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
     let cancel = Arc::clone(&job.cancel);
     let download_dir = {
@@ -669,7 +769,17 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         None => safe_title,
     };
     let unique_stem = unique_path_stem(&download_dir, &base_stem, &["mp4", "ts", "mkv", "webm"]);
-    let work_dir = download_dir.join(format!(".hgdl-work-{task_id}"));
+    let cache_root = resolve_cache_dir(&download_dir);
+    if let Err(e) = fs::create_dir_all(&cache_root) {
+        update_task_and_emit(app, task_id, true, |t| {
+            t.status = DownloadTaskStatus::Failed;
+            t.error = Some(i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()));
+            t.finished_at_ms = Some(now_ms());
+        });
+        return;
+    }
+    let cache_stem = unique_path_stem(&cache_root, &base_stem, &[]);
+    let work_dir = cache_root.join(&cache_stem);
     if let Err(e) = fs::create_dir_all(&work_dir) {
         update_task_and_emit(app, task_id, true, |t| {
             t.status = DownloadTaskStatus::Failed;
@@ -682,6 +792,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
     let hls_unwrap = crate::source::active_hls_unwrap();
     let total_eps = job.request.episodes.len().max(1);
     let mut downloaded_files: Vec<PathBuf> = Vec::with_capacity(total_eps);
+    let mut used_ep_stems: HashSet<String> = HashSet::with_capacity(total_eps);
     let mut total_downloaded_bytes: u64 = 0;
 
     let result: Result<(PathBuf, bool, Option<String>, bool), String> = async {
@@ -739,7 +850,11 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 ep_spec.title.as_deref(),
                 total_eps,
             );
-            let safe_ep_stem = sanitize_filename_component(&ep_stem, &format!("ep-{}", ep_idx + 1));
+            let mut safe_ep_stem = sanitize_filename_component(&ep_stem, &format!("ep-{}", ep_idx + 1));
+            if !used_ep_stems.insert(safe_ep_stem.to_ascii_lowercase()) {
+                safe_ep_stem = format!("{safe_ep_stem} ({})", ep_idx + 1);
+                used_ep_stems.insert(safe_ep_stem.to_ascii_lowercase());
+            }
 
             let final_ep_path = if is_hls {
                 let plan = hls::resolve_hls_playlist(&play_url, hls_unwrap, &cancel).await?;
@@ -782,7 +897,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                     _ => "ts",
                 };
                 let v_named = work_dir.join(format!("{safe_ep_stem}.{v_ext}"));
-                let _ = fs::rename(&v_tmp, &v_named);
+                replace_temp_file(&v_tmp, &v_named)?;
                 total_downloaded_bytes = total_downloaded_bytes.saturating_add(v_track.bytes_written);
 
                 if let Some(ref audio_plan) = plan.audio {
@@ -819,11 +934,16 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                         total_downloaded_bytes.saturating_add(a_track.bytes_written);
 
                     let a_named = work_dir.join(format!("{safe_ep_stem}.audio.m4a"));
-                    let _ = fs::rename(&a_tmp, &a_named);
-                    if let Some(ffmpeg) = merge::detect_ffmpeg() {
-                        let muxed = work_dir.join(format!("{safe_ep_stem}.mp4"));
+                    replace_temp_file(&a_tmp, &a_named)?;
+                    let custom_ffmpeg = {
+                        let st = lock_state();
+                        st.custom_ffmpeg_path.clone()
+                    };
+                    if let Some(det) = merge::detect_ffmpeg_with_custom(custom_ffmpeg.as_deref()) {
+                        let muxed = work_dir.join(format!("{safe_ep_stem}.muxed.mp4"));
+                        let final_muxed = work_dir.join(format!("{safe_ep_stem}.mp4"));
                         if merge::remux_single_with_ffmpeg_if_possible(
-                            &ffmpeg,
+                            &det.path,
                             &v_named,
                             Some(&a_named),
                             &muxed,
@@ -832,8 +952,10 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                         {
                             let _ = fs::remove_file(&v_named);
                             let _ = fs::remove_file(&a_named);
-                            muxed
+                            replace_temp_file(&muxed, &final_muxed)?;
+                            final_muxed
                         } else {
+                            let _ = fs::remove_file(&muxed);
                             let _ = fs::remove_file(&a_named);
                             v_named
                         }
@@ -874,8 +996,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 total_downloaded_bytes = total_downloaded_bytes.saturating_add(ep_bytes);
                 let ext = pick_direct_ext(&play_url, ctype.as_deref());
                 let named = work_dir.join(format!("{safe_ep_stem}.{ext}"));
-                fs::rename(&raw_tmp, &named)
-                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+                replace_temp_file(&raw_tmp, &named)?;
                 named
             };
 
@@ -890,27 +1011,30 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
             return Err(i18n_err::key("error.extDownloadCancelled"));
         }
 
+        let (custom_ffmpeg, keep_cache) = {
+            let st = lock_state();
+            (st.custom_ffmpeg_path.clone(), st.keep_episode_cache)
+        };
+
         if total_eps == 1 {
             let src = downloaded_files.remove(0);
             let single_stem = download_dir.join(&unique_stem);
             if merge::sniff_container(&src) == merge::ContainerKind::MpegTs {
-                if let Some(ffmpeg) = merge::detect_ffmpeg() {
+                if let Some(det) = merge::detect_ffmpeg_with_custom(custom_ffmpeg.as_deref()) {
                     let mp4_out = single_stem.with_extension("mp4");
-                    if merge::remux_single_with_ffmpeg_if_possible(&ffmpeg, &src, None, &mp4_out)
+                    if merge::remux_single_with_ffmpeg_if_possible(&det.path, &src, None, &mp4_out)
                         .is_ok()
                     {
-                        let _ = fs::remove_file(&src);
+                        if !keep_cache {
+                            let _ = fs::remove_file(&src);
+                        }
                         return Ok((mp4_out, false, None, true));
                     }
                 }
             }
             let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
             let dst = single_stem.with_extension(ext);
-            if fs::rename(&src, &dst).is_err() {
-                fs::copy(&src, &dst)
-                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
-                let _ = fs::remove_file(&src);
-            }
+            merge::export_file(&src, &dst, keep_cache)?;
             return Ok((dst, false, None, false));
         }
 
@@ -921,11 +1045,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
             for src in downloaded_files {
                 if let Some(name) = src.file_name() {
                     let dst = out_dir.join(name);
-                    if fs::rename(&src, &dst).is_err() {
-                        fs::copy(&src, &dst).map_err(|e| {
-                            i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string())
-                        })?;
-                    }
+                    merge::export_file(&src, &dst, keep_cache)?;
                 }
             }
             return Ok((out_dir, true, None, false));
@@ -940,7 +1060,13 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         let fallback_dir = download_dir.join(&unique_stem);
         let files_for_merge = std::mem::take(&mut downloaded_files);
         let outcome = tokio::task::spawn_blocking(move || {
-            merge::merge_episode_files(&files_for_merge, &out_stem, &fallback_dir)
+            merge::merge_episode_files(
+                &files_for_merge,
+                &out_stem,
+                &fallback_dir,
+                custom_ffmpeg.as_deref(),
+                keep_cache,
+            )
         })
         .await
         .map_err(|e| i18n_err::fmt1("error.extDownloadMergeFailed", e.to_string()))??;
@@ -956,14 +1082,26 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
     }
     .await;
 
-    let _ = fs::remove_dir_all(&work_dir);
+    let keep_cache_now = {
+        let st = lock_state();
+        st.keep_episode_cache
+    };
+    cleanup_partial_work_files(&work_dir);
+    if !keep_cache_now || dir_is_empty(&work_dir) {
+        let _ = fs::remove_dir_all(&work_dir);
+    }
 
     match result {
         Ok((output_path, output_is_dir, fallback_reason, used_ffmpeg)) => {
+            let actual_bytes = measure_output_bytes(&output_path, output_is_dir);
             update_task_and_emit(app, task_id, true, |t| {
                 t.status = DownloadTaskStatus::Completed;
                 t.completed_episodes = total_eps;
                 t.progress = 1.0;
+                if actual_bytes > 0 {
+                    t.downloaded_bytes = actual_bytes;
+                }
+                t.total_bytes = None;
                 t.output_path = Some(output_path.to_string_lossy().into_owned());
                 t.output_is_dir = output_is_dir;
                 t.merge_fallback_reason = fallback_reason;
@@ -1228,36 +1366,94 @@ fn refresh_default_download_dir(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn download_settings_get(app: AppHandle) -> Result<DownloadSettings, String> {
+pub async fn download_settings_get(app: AppHandle) -> Result<DownloadSettings, String> {
     refresh_default_download_dir(&app);
-    let st = lock_state();
-    let dir = resolve_download_dir_locked(&st);
-    Ok(DownloadSettings {
-        download_dir: dir.to_string_lossy().into_owned(),
-        ffmpeg_available: merge::detect_ffmpeg().is_some(),
-        reveal_supported: cfg!(all(desktop, not(target_env = "ohos"))),
+    let (dir, keep_cache, custom_ffmpeg) = {
+        let st = lock_state();
+        (
+            resolve_download_dir_locked(&st),
+            st.keep_episode_cache,
+            st.custom_ffmpeg_path.clone(),
+        )
+    };
+    tokio::task::spawn_blocking(move || {
+        build_settings_snapshot(&dir, keep_cache, custom_ffmpeg.as_deref())
     })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn download_settings_set(settings: DownloadSettingsUpdate) -> Result<DownloadSettings, String> {
-    let trimmed = settings.download_dir.trim();
+pub async fn download_settings_set(
+    settings: DownloadSettingsUpdate,
+) -> Result<DownloadSettings, String> {
+    let trimmed = settings.download_dir.trim().to_string();
     if trimmed.is_empty() {
         return Err(i18n_err::key("error.extDownloadInvalidDir"));
     }
-    let dir = PathBuf::from(trimmed);
+    let dir = PathBuf::from(&trimmed);
     if !dir.is_absolute() {
         return Err(i18n_err::key("error.extDownloadInvalidDir"));
     }
-    fs::create_dir_all(&dir)
-        .map_err(|e| i18n_err::fmt1("error.extDownloadInvalidDirDetail", e.to_string()))?;
-
-    let mut st = lock_state();
-    st.custom_download_dir = Some(dir.to_string_lossy().into_owned());
-    persist_settings_locked(&st);
-    Ok(DownloadSettings {
-        download_dir: dir.to_string_lossy().into_owned(),
-        ffmpeg_available: merge::detect_ffmpeg().is_some(),
-        reveal_supported: cfg!(all(desktop, not(target_env = "ohos"))),
+    let dir_for_io = dir.clone();
+    let ffmpeg_input = settings.ffmpeg_custom_path.clone();
+    let validated_ffmpeg = tokio::task::spawn_blocking(move || -> Result<Option<Option<String>>, String> {
+        fs::create_dir_all(&dir_for_io)
+            .map_err(|e| i18n_err::fmt1("error.extDownloadInvalidDirDetail", e.to_string()))?;
+        let Some(raw_ff) = ffmpeg_input else {
+            return Ok(None);
+        };
+        let cleaned = raw_ff.trim().trim_matches('"').trim_matches('\'').trim().to_string();
+        if cleaned.is_empty() {
+            return Ok(Some(None));
+        }
+        if merge::resolve_custom_ffmpeg_candidate(&cleaned).is_none() {
+            return Err(i18n_err::key("error.extDownloadInvalidFfmpegPath"));
+        }
+        Ok(Some(Some(cleaned)))
     })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let (keep_cache, custom_ffmpeg) = {
+        let mut st = lock_state();
+        st.custom_download_dir = Some(dir.to_string_lossy().into_owned());
+        if let Some(next_ff) = validated_ffmpeg {
+            st.custom_ffmpeg_path = next_ff;
+        }
+        if let Some(keep) = settings.keep_episode_cache {
+            st.keep_episode_cache = keep;
+        }
+        persist_settings_locked(&st);
+        (st.keep_episode_cache, st.custom_ffmpeg_path.clone())
+    };
+
+    tokio::task::spawn_blocking(move || {
+        build_settings_snapshot(&dir, keep_cache, custom_ffmpeg.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn download_open_cache_dir(app: AppHandle) -> Result<(), String> {
+    refresh_default_download_dir(&app);
+    let cache_dir = {
+        let st = lock_state();
+        resolve_cache_dir(&resolve_download_dir_locked(&st))
+    };
+    fs::create_dir_all(&cache_dir)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadRevealFailed", e.to_string()))?;
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    {
+        app.opener()
+            .open_path(cache_dir.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|e| i18n_err::fmt1("error.extDownloadRevealFailed", e.to_string()))?;
+        Ok(())
+    }
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    {
+        let _ = app;
+        Err(i18n_err::key("error.extDownloadRevealUnsupported"))
+    }
 }

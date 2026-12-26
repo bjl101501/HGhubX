@@ -125,6 +125,7 @@ export const BACKEND_I18N_KEYS = [
   N_("error.extDownloadInterrupted"),
   N_("error.extDownloadInvalidDir"),
   N_("error.extDownloadInvalidDirDetail"),
+  N_("error.extDownloadInvalidFfmpegPath"),
   N_("error.extDownloadKeyFailed"),
   N_("error.extDownloadMergeFailed"),
   N_("error.extDownloadNoEpisodes"),

@@ -1175,6 +1175,7 @@ pub fn run() {
             downloads::download_list,
             downloads::download_remove,
             downloads::download_reveal,
+            downloads::download_open_cache_dir,
             downloads::download_settings_get,
             downloads::download_settings_set,
             // [fork-ext] standalone player window commands

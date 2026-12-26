@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../shared/api/api";
 import { formatUserError } from "../shared/api/errorFormat";
 import type { Episode } from "../shared/api/types";
 import { tr } from "../shared/i18n";
 import { Button, Input, SegmentedControl } from "../shared/ui/ios/controls";
-import { DialogHeader, Empty, Modal } from "../shared/ui/ui";
+import { DialogHeader, Empty, Modal, Toggle } from "../shared/ui/ui";
 import {
-  cancelDownloadTask, closeDownloadModal, removeDownloadTask, revealDownloadTask,
-  setDownloadModalTab, startDownloadTask, updateDownloadDir,
+  cancelDownloadTask, closeDownloadModal, openDownloadCacheDir,
+  refreshDownloadSettings, removeDownloadTask, revealDownloadTask,
+  setDownloadModalTab, startDownloadTask, updateDownloadSettings,
   useDownloadModalState, useDownloadSettings, useDownloadTasks,
-  type DownloadTaskStatus,
+  type DownloadModalTab, type DownloadTaskStatus,
 } from "./downloadStore";
 import { IDownload } from "./icons";
 
 const CHUNK_SIZE = 50;
+const FFMPEG_DOWNLOAD_URL = "https://ffmpeg.org/download.html";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -90,7 +93,11 @@ export function DownloadModal() {
   const [epChunk, setEpChunk] = useState(0);
   const [starting, setStarting] = useState(false);
   const [dirDraft, setDirDraft] = useState("");
+  const [ffmpegDraft, setFfmpegDraft] = useState("");
   const [savingDir, setSavingDir] = useState(false);
+  const [savingFfmpeg, setSavingFfmpeg] = useState(false);
+  const [savingCache, setSavingCache] = useState(false);
+  const [redetecting, setRedetecting] = useState(false);
   const [dirSaved, setDirSaved] = useState(false);
   const lastClickedEpRef = useRef<number | null>(null);
 
@@ -109,6 +116,12 @@ export function DownloadModal() {
       setDirDraft(settings.downloadDir);
     }
   }, [settings?.downloadDir]);
+
+  useEffect(() => {
+    if (settings) {
+      setFfmpegDraft(settings.ffmpegCustomPath || "");
+    }
+  }, [settings?.ffmpegCustomPath]);
 
   const selectedSet = useMemo(() => new Set(selectedEps), [selectedEps]);
   const totalChunks = Math.ceil(effectiveEpisodes.length / CHUNK_SIZE);
@@ -171,30 +184,93 @@ export function DownloadModal() {
     if (savingDir || !dirDraft.trim()) return;
     setSavingDir(true);
     try {
-      await updateDownloadDir(dirDraft.trim());
-      setDirSaved(true);
-      window.setTimeout(() => setDirSaved(false), 1800);
+      const ok = await updateDownloadSettings(
+        { downloadDir: dirDraft.trim() },
+        tr("ext.downloadDirSaved"),
+      );
+      if (ok) {
+        setDirSaved(true);
+        window.setTimeout(() => setDirSaved(false), 1800);
+      }
     } finally {
       setSavingDir(false);
     }
   };
 
+  const handleToggleKeepCache = async (nextKeep: boolean) => {
+    const dir = (settings?.downloadDir || dirDraft).trim();
+    if (!dir || savingCache) return;
+    setSavingCache(true);
+    try {
+      await updateDownloadSettings(
+        { downloadDir: dir, keepEpisodeCache: nextKeep },
+        tr("ext.downloadSettingsSaved"),
+      );
+    } finally {
+      setSavingCache(false);
+    }
+  };
+
+  const handleSaveFfmpegPath = async (overridePath?: string) => {
+    const dir = (settings?.downloadDir || dirDraft).trim();
+    if (!dir || savingFfmpeg) return;
+    const nextPath = overridePath !== undefined ? overridePath : ffmpegDraft.trim();
+    setSavingFfmpeg(true);
+    try {
+      const ok = await updateDownloadSettings(
+        { downloadDir: dir, ffmpegCustomPath: nextPath },
+        tr("ext.downloadSettingsSaved"),
+      );
+      if (ok && overridePath !== undefined) {
+        setFfmpegDraft(overridePath);
+      }
+    } finally {
+      setSavingFfmpeg(false);
+    }
+  };
+
+  const handleRedetectFfmpeg = async () => {
+    if (redetecting) return;
+    setRedetecting(true);
+    try {
+      await refreshDownloadSettings();
+    } finally {
+      setRedetecting(false);
+    }
+  };
+
+  const handleOpenFfmpegSite = () => {
+    api.openUrl(FFMPEG_DOWNLOAD_URL).catch(() => {
+      window.open(FFMPEG_DOWNLOAD_URL, "_blank", "noopener,noreferrer");
+    });
+  };
+
   const showPickerTab = Boolean(ctx);
-  const activeTab = showPickerTab ? modal.tab : "queue";
+  const tabs: DownloadModalTab[] = showPickerTab
+    ? ["picker", "queue", "settings"]
+    : ["queue", "settings"];
+  const activeTab: DownloadModalTab = tabs.includes(modal.tab) ? modal.tab : tabs[0];
+  const activeTabIndex = Math.max(0, tabs.indexOf(activeTab));
+
+  const ffmpegStatusText = settings?.ffmpegSource === "custom"
+    ? tr("ext.downloadFfmpegStatusCustom")
+    : settings?.ffmpegAvailable
+      ? tr("ext.downloadFfmpegStatusAuto")
+      : tr("ext.downloadFfmpegStatusMissing");
 
   return (
     <Modal
       open={modal.open}
       onClose={closeDownloadModal}
-      width={620}
+      width={640}
       label={tr("ext.downloadTitle")}
     >
       <div className="ext-dl-modal">
         <DialogHeader title={tr("ext.downloadTitle")} onClose={closeDownloadModal} />
 
-        {showPickerTab && (
-          <div className="ext-dl-tabs-wrap">
-            <SegmentedControl activeIndex={activeTab === "picker" ? 0 : 1}>
+        <div className="ext-dl-tabs-wrap">
+          <SegmentedControl activeIndex={activeTabIndex}>
+            {showPickerTab && (
               <button
                 type="button"
                 aria-pressed={activeTab === "picker"}
@@ -202,16 +278,23 @@ export function DownloadModal() {
               >
                 {tr("ext.downloadTabPicker")}
               </button>
-              <button
-                type="button"
-                aria-pressed={activeTab === "queue"}
-                onClick={() => setDownloadModalTab("queue")}
-              >
-                {tr("ext.downloadTabQueueCount", tasks.length)}
-              </button>
-            </SegmentedControl>
-          </div>
-        )}
+            )}
+            <button
+              type="button"
+              aria-pressed={activeTab === "queue"}
+              onClick={() => setDownloadModalTab("queue")}
+            >
+              {tr("ext.downloadTabQueueCount", tasks.length)}
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeTab === "settings"}
+              onClick={() => setDownloadModalTab("settings")}
+            >
+              {tr("ext.downloadTabSettings")}
+            </button>
+          </SegmentedControl>
+        </div>
 
         <div className="ext-dl-body">
           {activeTab === "picker" && ctx && (
@@ -312,6 +395,19 @@ export function DownloadModal() {
                       </span>
                     </span>
                   </label>
+                  {settings && !settings.ffmpegAvailable && mergeEpisodes && (
+                    <div className="ext-dl-inline-banner">
+                      <span className="min-w-0 flex-1">{tr("ext.downloadBuiltInMergeActive")}</span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="h-7 px-2.5 text-[11px] shrink-0"
+                        onClick={() => setDownloadModalTab("settings")}
+                      >
+                        {tr("ext.downloadGoSettings")}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -335,32 +431,23 @@ export function DownloadModal() {
 
           {activeTab === "queue" && (
             <>
-              <div className="ext-dl-card">
-                <div className="text-[12px] font-semibold text-mut">
-                  {tr("ext.downloadDirLabel")}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={dirDraft}
-                    onChange={(e) => setDirDraft(e.target.value)}
-                    aria-label={tr("ext.downloadDirLabel")}
-                    className="flex-1 min-w-0"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={savingDir || !dirDraft.trim()}
-                    onClick={() => void handleSaveDir()}
-                  >
-                    {dirSaved ? tr("ext.downloadDirSaved") : tr("ext.downloadDirSave")}
-                  </Button>
-                </div>
-                {settings && !settings.ffmpegAvailable && (
-                  <div className="text-[11px] text-mut leading-snug">
-                    {tr("ext.downloadBuiltInMergeActive")}
+              {settings && !settings.ffmpegAvailable && (
+                <div className="ext-dl-callout is-warn">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 text-[12px] leading-snug">
+                      {tr("ext.downloadBuiltInMergeActive")}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="h-7 px-2.5 text-[11px] shrink-0"
+                      onClick={() => setDownloadModalTab("settings")}
+                    >
+                      {tr("ext.downloadGoSettings")}
+                    </Button>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {tasks.length === 0 ? (
                 <Empty
@@ -460,6 +547,179 @@ export function DownloadModal() {
                   })}
                 </div>
               )}
+            </>
+          )}
+
+          {activeTab === "settings" && (
+            <>
+              <div className="ext-dl-card ext-dl-card-compact">
+                <div className="text-[12.5px] font-semibold">
+                  {tr("ext.downloadDirLabel")}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={dirDraft}
+                    onChange={(e) => setDirDraft(e.target.value)}
+                    aria-label={tr("ext.downloadDirLabel")}
+                    className="flex-1 min-w-0 h-9"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="h-9 px-3 text-[12.5px] shrink-0"
+                    disabled={savingDir || !dirDraft.trim()}
+                    onClick={() => void handleSaveDir()}
+                  >
+                    {dirSaved ? tr("ext.downloadDirSaved") : tr("ext.downloadDirSave")}
+                  </Button>
+                </div>
+
+                {settings?.cacheDir && (
+                  <div className="ext-dl-cache-row">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-medium text-mut">
+                        {tr("ext.downloadCacheDirLabel")}
+                      </div>
+                      <div className="ext-dl-mono-path" title={settings.cacheDir}>
+                        {settings.cacheDir}
+                      </div>
+                    </div>
+                    {settings.revealSupported && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="h-7 px-2.5 text-[11.5px] shrink-0"
+                        onClick={() => void openDownloadCacheDir()}
+                      >
+                        {tr("ext.downloadCacheOpen")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                <div className="ext-dl-divider" />
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold">
+                      {tr("ext.downloadKeepCacheLabel")}
+                    </div>
+                    <div className="text-[11.5px] text-mut mt-0.5 leading-snug">
+                      {tr("ext.downloadKeepCacheHint")}
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    <Toggle
+                      on={settings?.keepEpisodeCache ?? true}
+                      disabled={savingCache}
+                      label={tr("ext.downloadKeepCacheLabel")}
+                      onChange={(next) => void handleToggleKeepCache(next)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="ext-dl-card ext-dl-card-compact">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[12.5px] font-semibold">
+                      {tr("ext.downloadFfmpegTitle")}
+                    </span>
+                    <span className={`ext-dl-badge ${settings?.ffmpegAvailable ? "is-ok" : "is-warn"}`}>
+                      {ffmpegStatusText}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="h-7 px-2.5 text-[11.5px] shrink-0"
+                    disabled={redetecting}
+                    onClick={() => void handleRedetectFfmpeg()}
+                  >
+                    {tr("ext.downloadFfmpegRedetect")}
+                  </Button>
+                </div>
+
+                {settings?.ffmpegResolvedPath && (
+                  <div className="ext-dl-mono-path" title={settings.ffmpegResolvedPath}>
+                    {settings.ffmpegResolvedPath}
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1">
+                  <div className="text-[11.5px] font-medium text-mut">
+                    {tr("ext.downloadFfmpegPathLabel")}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={ffmpegDraft}
+                      onChange={(e) => setFfmpegDraft(e.target.value)}
+                      placeholder={tr("ext.downloadFfmpegPathPlaceholder")}
+                      aria-label={tr("ext.downloadFfmpegPathLabel")}
+                      className="flex-1 min-w-0 h-9"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="h-9 px-3 text-[12.5px] shrink-0"
+                      disabled={savingFfmpeg}
+                      onClick={() => void handleSaveFfmpegPath()}
+                    >
+                      {tr("ext.downloadFfmpegPathSave")}
+                    </Button>
+                    {(settings?.ffmpegCustomPath || ffmpegDraft.trim()) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="h-9 px-2.5 text-[12px] shrink-0"
+                        disabled={savingFfmpeg}
+                        onClick={() => void handleSaveFfmpegPath("")}
+                      >
+                        {tr("ext.downloadFfmpegPathReset")}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {settings && !settings.ffmpegAvailable && (
+                  <div className="ext-dl-callout is-warn">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] font-semibold">
+                          {tr("ext.downloadFfmpegInstallTitle")}
+                        </div>
+                        <div className="text-[11.5px] mt-0.5 leading-snug opacity-90">
+                          {tr("ext.downloadFfmpegInstallGuide")}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        className="h-8 px-3 text-[12px] shrink-0"
+                        onClick={handleOpenFfmpegSite}
+                      >
+                        {tr("ext.downloadFfmpegDownloadBtn")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="ext-dl-compare">
+                  <div className="text-[12px] font-semibold">
+                    {tr("ext.downloadFfmpegCompareTitle")}
+                  </div>
+                  <ul className="ext-dl-compare-list">
+                    <li>
+                      <span className="ext-dl-dot is-ok" aria-hidden="true" />
+                      <span>{tr("ext.downloadFfmpegWithItem")}</span>
+                    </li>
+                    <li>
+                      <span className="ext-dl-dot is-muted" aria-hidden="true" />
+                      <span>{tr("ext.downloadFfmpegWithoutItem")}</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
             </>
           )}
         </div>

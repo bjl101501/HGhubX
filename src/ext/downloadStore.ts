@@ -39,10 +39,23 @@ export type DownloadTaskSnapshot = {
   finishedAtMs?: number | null;
 };
 
+export type DownloadFfmpegSource = "custom" | "auto" | "none";
+
 export type DownloadSettings = {
   downloadDir: string;
+  cacheDir: string;
+  keepEpisodeCache: boolean;
+  ffmpegCustomPath: string;
   ffmpegAvailable: boolean;
+  ffmpegResolvedPath?: string | null;
+  ffmpegSource: DownloadFfmpegSource;
   revealSupported: boolean;
+};
+
+export type DownloadSettingsUpdate = {
+  downloadDir: string;
+  ffmpegCustomPath?: string;
+  keepEpisodeCache?: boolean;
 };
 
 export type DownloadEpisodeInput = {
@@ -61,9 +74,11 @@ export type DownloadPickerContext = {
   preferQuality?: string;
 };
 
+export type DownloadModalTab = "picker" | "queue" | "settings";
+
 export type DownloadModalState = {
   open: boolean;
-  tab: "picker" | "queue";
+  tab: DownloadModalTab;
   context: DownloadPickerContext | null;
 };
 
@@ -148,22 +163,39 @@ export async function refreshDownloadSettings(): Promise<DownloadSettings | null
   }
 }
 
-export async function updateDownloadDir(downloadDir: string): Promise<boolean> {
+export async function updateDownloadSettings(
+  update: DownloadSettingsUpdate,
+  toastMessage?: string,
+): Promise<boolean> {
   if (!hasTauriRuntime()) {
     showToast(tr("ext.downloadDesktopOnly"));
     return false;
   }
   try {
     const s = await invoke<DownloadSettings>("download_settings_set", {
-      settings: { downloadDir },
+      settings: update,
     });
     settings = s;
     notify();
-    showToast(tr("ext.downloadDirSaved"));
+    if (toastMessage) {
+      showToast(toastMessage);
+    }
     return true;
   } catch (err) {
     showToast(formatUserError(err));
     return false;
+  }
+}
+
+export async function openDownloadCacheDir(): Promise<void> {
+  if (!hasTauriRuntime()) {
+    showToast(tr("ext.downloadDesktopOnly"));
+    return;
+  }
+  try {
+    await invoke("download_open_cache_dir");
+  } catch (err) {
+    showToast(formatUserError(err));
   }
 }
 
@@ -236,7 +268,7 @@ export function openDownloadQueue(): void {
   void refreshDownloadSettings();
 }
 
-export function setDownloadModalTab(tab: "picker" | "queue"): void {
+export function setDownloadModalTab(tab: DownloadModalTab): void {
   if (modalState.tab === tab) return;
   modalState = { ...modalState, tab };
   notify();

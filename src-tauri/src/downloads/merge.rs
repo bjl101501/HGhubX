@@ -1,7 +1,7 @@
 use crate::i18n_err;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,6 +11,12 @@ pub(super) enum ContainerKind {
     FragmentedMp4,
     StandardMp4,
     Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FfmpegDetection {
+    pub(super) path: PathBuf,
+    pub(super) source: &'static str, // "custom" | "auto"
 }
 
 #[derive(Debug)]
@@ -27,17 +33,90 @@ pub(super) enum MergeOutcome {
 
 const TS_PACKET_SIZE: usize = 188;
 const MPEG_CLOCK_MOD: u64 = 1u64 << 33;
+const MPEG_CLOCK_MASK: u64 = MPEG_CLOCK_MOD - 1;
 
-pub(super) fn detect_ffmpeg() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("HGHUBX_FFMPEG_PATH") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() && probe_ffmpeg_binary(&p) {
-            return Some(p);
+fn expand_ffmpeg_candidates_from_input(raw: &str) -> Vec<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let p = PathBuf::from(trimmed);
+    let mut candidates = Vec::new();
+    if p.is_file() {
+        candidates.push(p);
+    } else if p.is_dir() {
+        #[cfg(target_os = "windows")]
+        {
+            candidates.push(p.join("ffmpeg.exe"));
+            candidates.push(p.join("bin").join("ffmpeg.exe"));
+            candidates.push(p.join("ffmpeg"));
+            candidates.push(p.join("bin").join("ffmpeg"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            candidates.push(p.join("ffmpeg"));
+            candidates.push(p.join("bin").join("ffmpeg"));
         }
     }
+    candidates
+}
+
+pub(super) fn resolve_custom_ffmpeg_candidate(raw: &str) -> Option<PathBuf> {
+    expand_ffmpeg_candidates_from_input(raw)
+        .into_iter()
+        .find(|cand| cand.is_file() && probe_ffmpeg_binary(cand))
+}
+
+fn find_ffmpeg_in_path_env() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(target_os = "windows")]
+    let names: &[&str] = &["ffmpeg.exe", "ffmpeg.cmd", "ffmpeg.bat", "ffmpeg"];
+    #[cfg(not(target_os = "windows"))]
+    let names: &[&str] = &["ffmpeg"];
+
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() && probe_ffmpeg_binary(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn detect_ffmpeg_with_custom(custom_path: Option<&str>) -> Option<FfmpegDetection> {
+    if let Some(custom) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(resolved) = resolve_custom_ffmpeg_candidate(custom) {
+            return Some(FfmpegDetection {
+                path: resolved,
+                source: "custom",
+            });
+        }
+    }
+
+    if let Ok(explicit) = std::env::var("HGHUBX_FFMPEG_PATH") {
+        if let Some(resolved) = resolve_custom_ffmpeg_candidate(&explicit) {
+            return Some(FfmpegDetection {
+                path: resolved,
+                source: "auto",
+            });
+        }
+    }
+
+    if let Some(from_path) = find_ffmpeg_in_path_env() {
+        return Some(FfmpegDetection {
+            path: from_path,
+            source: "auto",
+        });
+    }
+
     let direct = PathBuf::from("ffmpeg");
     if probe_ffmpeg_binary(&direct) {
-        return Some(direct);
+        return Some(FfmpegDetection {
+            path: direct,
+            source: "auto",
+        });
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -47,14 +126,19 @@ pub(super) fn detect_ffmpeg() -> Option<PathBuf> {
             candidates.push(Path::new(&local).join("Programs\\ffmpeg\\bin\\ffmpeg.exe"));
             candidates.push(Path::new(&local).join("Microsoft\\WinGet\\Links\\ffmpeg.exe"));
         }
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            candidates.push(Path::new(&home).join("scoop\\shims\\ffmpeg.exe"));
+        }
         if let Ok(pf) = std::env::var("ProgramFiles") {
             candidates.push(Path::new(&pf).join("ffmpeg\\bin\\ffmpeg.exe"));
         }
+        candidates.push(PathBuf::from("C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe"));
         candidates.push(PathBuf::from("C:\\ffmpeg\\bin\\ffmpeg.exe"));
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 candidates.push(dir.join("ffmpeg.exe"));
                 candidates.push(dir.join("bin\\ffmpeg.exe"));
+                candidates.push(dir.join("ffmpeg\\bin\\ffmpeg.exe"));
             }
         }
     }
@@ -68,6 +152,10 @@ pub(super) fn detect_ffmpeg() -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|cand| cand.is_file() && probe_ffmpeg_binary(cand))
+        .map(|path| FfmpegDetection {
+            path,
+            source: "auto",
+        })
 }
 
 fn configure_silent_command(cmd: &mut Command) {
@@ -128,7 +216,7 @@ fn find_ts_alignment(buf: &[u8]) -> Option<usize> {
         }
         return None;
     }
-    let limit = buf.len().saturating_sub(TS_PACKET_SIZE * 2).min(TS_PACKET_SIZE * 8);
+    let limit = buf.len().saturating_sub(TS_PACKET_SIZE * 2).min(TS_PACKET_SIZE * 32);
     (0..limit).find(|&off| {
         buf[off] == 0x47
             && buf[off + TS_PACKET_SIZE] == 0x47
@@ -187,17 +275,85 @@ fn has_top_level_moof(path: &Path, file_len: u64) -> Result<bool, String> {
     Ok(false)
 }
 
-pub(super) fn remux_single_with_ffmpeg_if_possible(
+fn verify_mp4_structure(path: &Path, out_size: u64) -> Result<(), String> {
+    let (_len, boxes) = collect_top_level_boxes_strict(path)?;
+    let has_ftyp = boxes.iter().any(|b| &b.kind == b"ftyp");
+    let has_moov = boxes.iter().any(|b| &b.kind == b"moov");
+    let mdat_bytes: u64 = boxes
+        .iter()
+        .filter(|b| &b.kind == b"mdat")
+        .map(|b| b.size)
+        .sum();
+    if !has_ftyp || !has_moov || mdat_bytes == 0 {
+        return Err("merged MP4 is missing required ftyp/moov/mdat boxes".to_string());
+    }
+    if out_size > 1024 * 1024 && mdat_bytes < out_size.saturating_mul(45) / 100 {
+        return Err("merged MP4 media payload is abnormally small".to_string());
+    }
+    Ok(())
+}
+
+fn verify_merged_output(
+    inputs: &[PathBuf],
+    output: &Path,
+    expected_min_bytes: Option<u64>,
+) -> Result<(), String> {
+    let out_size = fs::metadata(output)
+        .map_err(|e| format!("missing merged output: {e}"))?
+        .len();
+    if out_size == 0 {
+        return Err("merged output file is empty".to_string());
+    }
+
+    let total_input_bytes: u64 = inputs
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+        .sum();
+
+    if inputs.len() > 1 && total_input_bytes > 0 {
+        let min_bytes = expected_min_bytes.unwrap_or_else(|| total_input_bytes.saturating_mul(70) / 100);
+        if out_size < min_bytes {
+            return Err(format!(
+                "merged output truncated ({out_size} bytes vs {total_input_bytes} input bytes)"
+            ));
+        }
+    } else if total_input_bytes > 64 * 1024 {
+        let min_bytes = expected_min_bytes.unwrap_or_else(|| total_input_bytes.saturating_mul(60) / 100);
+        if out_size < min_bytes {
+            return Err(format!(
+                "remuxed output truncated ({out_size} bytes vs {total_input_bytes} input bytes)"
+            ));
+        }
+    }
+
+    let ext = output
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "mp4" || ext == "m4v" || ext == "mov" {
+        verify_mp4_structure(output, out_size)?;
+    } else if ext == "ts" {
+        if sniff_container(output) != ContainerKind::MpegTs {
+            return Err("merged TS output failed sync check".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn run_ffmpeg_single_remux_once(
     ffmpeg: &Path,
     video_path: &Path,
     audio_path: Option<&Path>,
     output_mp4: &Path,
+    use_adts_bsf: bool,
 ) -> Result<(), String> {
-    let container = sniff_container(video_path);
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y")
         .arg("-v")
         .arg("error")
+        .arg("-fflags")
+        .arg("+genpts")
         .arg("-i")
         .arg(video_path);
     if let Some(audio) = audio_path {
@@ -206,8 +362,10 @@ pub(super) fn remux_single_with_ffmpeg_if_possible(
     cmd.arg("-c").arg("copy");
     if audio_path.is_some() {
         cmd.arg("-map").arg("0:v:0").arg("-map").arg("1:a:0");
+    } else {
+        cmd.arg("-map").arg("0:v:0?").arg("-map").arg("0:a:0?");
     }
-    if container == ContainerKind::MpegTs {
+    if use_adts_bsf {
         cmd.arg("-bsf:a").arg("aac_adtstoasc");
     }
     cmd.arg("-movflags")
@@ -231,12 +389,38 @@ pub(super) fn remux_single_with_ffmpeg_if_possible(
     })
 }
 
-fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output_mp4: &Path, bsf_adts: bool) -> Result<(), String> {
-    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
-    let list_path = parent.join(format!(
-        ".concat-{}.txt",
-        std::process::id()
-    ));
+pub(super) fn remux_single_with_ffmpeg_if_possible(
+    ffmpeg: &Path,
+    video_path: &Path,
+    audio_path: Option<&Path>,
+    output_mp4: &Path,
+) -> Result<(), String> {
+    let is_ts = sniff_container(video_path) == ContainerKind::MpegTs;
+    let mut inputs = vec![video_path.to_path_buf()];
+    if let Some(audio) = audio_path {
+        inputs.push(audio.to_path_buf());
+    }
+
+    let first_res = run_ffmpeg_single_remux_once(ffmpeg, video_path, audio_path, output_mp4, is_ts);
+    let run_res = match first_res {
+        Ok(()) => Ok(()),
+        Err(first_err) if is_ts => {
+            // Retry without aac_adtstoasc in case the stream has no audio or non-AAC audio.
+            run_ffmpeg_single_remux_once(ffmpeg, video_path, audio_path, output_mp4, false)
+                .map_err(|_| first_err)
+        }
+        Err(e) => Err(e),
+    };
+    run_res?;
+
+    if let Err(err) = verify_merged_output(&inputs, output_mp4, None) {
+        let _ = fs::remove_file(output_mp4);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn write_ffmpeg_concat_list(list_path: &Path, inputs: &[PathBuf]) -> Result<(), String> {
     let mut list_content = String::new();
     for p in inputs {
         let abs = p.canonicalize().unwrap_or_else(|_| p.clone());
@@ -252,18 +436,31 @@ fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output_mp4: &Path, bsf_a
         let escaped = normalized.replace('\'', "'\\''");
         list_content.push_str(&format!("file '{escaped}'\n"));
     }
-    fs::write(&list_path, list_content).map_err(|e| e.to_string())?;
+    fs::write(list_path, list_content).map_err(|e| e.to_string())
+}
 
+fn run_ffmpeg_concat_once(
+    ffmpeg: &Path,
+    list_path: &Path,
+    output_mp4: &Path,
+    bsf_adts: bool,
+) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y")
         .arg("-v")
         .arg("error")
+        .arg("-fflags")
+        .arg("+genpts")
         .arg("-f")
         .arg("concat")
         .arg("-safe")
         .arg("0")
         .arg("-i")
-        .arg(&list_path)
+        .arg(list_path)
+        .arg("-map")
+        .arg("0:v:0?")
+        .arg("-map")
+        .arg("0:a:0?")
         .arg("-c")
         .arg("copy");
     if bsf_adts {
@@ -277,20 +474,60 @@ fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output_mp4: &Path, bsf_a
         .stderr(std::process::Stdio::piped());
     configure_silent_command(&mut cmd);
 
-    let out = cmd.output();
-    let _ = fs::remove_file(&list_path);
-    let out = out.map_err(|e| e.to_string())?;
+    let out = cmd.output().map_err(|e| e.to_string())?;
     if out.status.success() && output_mp4.is_file() {
         return Ok(());
     }
     let _ = fs::remove_file(output_mp4);
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        "ffmpeg concat failed".to_string()
+    } else {
+        err
+    })
+}
+
+fn run_ffmpeg_concat(
+    ffmpeg: &Path,
+    inputs: &[PathBuf],
+    output_mp4: &Path,
+    bsf_adts: bool,
+) -> Result<(), String> {
+    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
+    let list_path = parent.join(format!(
+        ".hgdl-concat-{}-{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    write_ffmpeg_concat_list(&list_path, inputs)?;
+
+    let first_res = run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, bsf_adts);
+    let run_res = match first_res {
+        Ok(()) => Ok(()),
+        Err(first_err) if bsf_adts => {
+            run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, false).map_err(|_| first_err)
+        }
+        Err(e) => Err(e),
+    };
+    let _ = fs::remove_file(&list_path);
+    run_res?;
+
+    if let Err(err) = verify_merged_output(inputs, output_mp4, None) {
+        let _ = fs::remove_file(output_mp4);
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub(super) fn merge_episode_files(
     episode_files: &[PathBuf],
     output_base_without_ext: &Path,
     fallback_dir: &Path,
+    ffmpeg_custom_path: Option<&str>,
+    keep_source_files: bool,
 ) -> Result<MergeOutcome, String> {
     if episode_files.is_empty() {
         return Err(i18n_err::key("error.extDownloadNoSegments"));
@@ -300,7 +537,7 @@ pub(super) fn merge_episode_files(
         let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
         let dst = output_base_without_ext.with_extension(ext);
         if dst != *src {
-            move_or_copy_file(src, &dst)?;
+            export_file(src, &dst, keep_source_files)?;
         }
         return Ok(MergeOutcome::SingleFile {
             path: dst,
@@ -313,27 +550,84 @@ pub(super) fn merge_episode_files(
     let all_fmp4 = kinds.iter().all(|k| *k == ContainerKind::FragmentedMp4);
     let all_std_mp4 = kinds.iter().all(|k| *k == ContainerKind::StandardMp4);
 
-    if let Some(ffmpeg) = detect_ffmpeg() {
+    let detected_ffmpeg = detect_ffmpeg_with_custom(ffmpeg_custom_path);
+    let mut last_err: Option<String> = None;
+
+    if let Some(ref det) = detected_ffmpeg {
         let target_mp4 = output_base_without_ext.with_extension("mp4");
-        if run_ffmpeg_concat(&ffmpeg, episode_files, &target_mp4, all_ts).is_ok() {
-            return Ok(MergeOutcome::SingleFile {
-                path: target_mp4,
-                used_ffmpeg: true,
-            });
+        match run_ffmpeg_concat(&det.path, episode_files, &target_mp4, all_ts) {
+            Ok(()) => {
+                return Ok(MergeOutcome::SingleFile {
+                    path: target_mp4,
+                    used_ffmpeg: true,
+                });
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+
+        // For TS inputs, if direct ffmpeg concat failed or produced a truncated file,
+        // first build a cleanly resynced & timestamp-rebased TS stream, then remux to MP4.
+        if all_ts {
+            let tmp_ts = output_base_without_ext.with_extension("tmp-merge.ts");
+            match merge_mpeg_ts_files(episode_files, &tmp_ts) {
+                Ok(expected_non_null) => {
+                    let min_mp4_bytes = expected_non_null.saturating_mul(75) / 100;
+                    let remux_ok =
+                        remux_single_with_ffmpeg_if_possible(&det.path, &tmp_ts, None, &target_mp4)
+                            .and_then(|()| {
+                                verify_merged_output(episode_files, &target_mp4, Some(min_mp4_bytes))
+                            });
+                    let _ = fs::remove_file(&tmp_ts);
+                    match remux_ok {
+                        Ok(()) => {
+                            return Ok(MergeOutcome::SingleFile {
+                                path: target_mp4,
+                                used_ffmpeg: true,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = fs::remove_file(&target_mp4);
+                            last_err = Some(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = fs::remove_file(&tmp_ts);
+                    last_err = Some(err);
+                }
+            }
         }
     }
 
     let rust_res = if all_ts {
         let target_ts = output_base_without_ext.with_extension("ts");
-        merge_mpeg_ts_files(episode_files, &target_ts).map(|()| target_ts)
+        merge_mpeg_ts_files(episode_files, &target_ts).and_then(|expected_non_null| {
+            let min_ts_bytes = expected_non_null.saturating_mul(85) / 100;
+            verify_merged_output(episode_files, &target_ts, Some(min_ts_bytes)).map(|()| target_ts.clone())
+        }).map_err(|err| {
+            let _ = fs::remove_file(&target_ts);
+            err
+        })
     } else if all_fmp4 {
         let target_mp4 = output_base_without_ext.with_extension("mp4");
-        merge_fmp4_files(episode_files, &target_mp4).map(|()| target_mp4)
+        merge_fmp4_files(episode_files, &target_mp4).and_then(|()| {
+            verify_merged_output(episode_files, &target_mp4, None).map(|()| target_mp4.clone())
+        }).map_err(|err| {
+            let _ = fs::remove_file(&target_mp4);
+            err
+        })
     } else if all_std_mp4 {
         let target_mp4 = output_base_without_ext.with_extension("mp4");
-        merge_standard_mp4_to_fmp4(episode_files, &target_mp4).map(|()| target_mp4)
+        merge_standard_mp4_to_fmp4(episode_files, &target_mp4).and_then(|()| {
+            verify_merged_output(episode_files, &target_mp4, None).map(|()| target_mp4.clone())
+        }).map_err(|err| {
+            let _ = fs::remove_file(&target_mp4);
+            err
+        })
     } else {
-        Err("mixed or unknown container formats".to_string())
+        Err(last_err.unwrap_or_else(|| "mixed or unknown container formats".to_string()))
     };
 
     match rust_res {
@@ -348,7 +642,7 @@ pub(super) fn merge_episode_files(
                 if let Some(name) = src.file_name() {
                     let dst = fallback_dir.join(name);
                     if dst != *src {
-                        move_or_copy_file(src, &dst)?;
+                        export_file(src, &dst, keep_source_files)?;
                     }
                 }
             }
@@ -360,10 +654,18 @@ pub(super) fn merge_episode_files(
     }
 }
 
-fn move_or_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
+pub(super) fn export_file(src: &Path, dst: &Path, keep_src: bool) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+    }
+    if keep_src {
+        fs::copy(src, dst)
+            .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+        return Ok(());
+    }
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
     }
     if fs::rename(src, dst).is_ok() {
         return Ok(());
@@ -386,11 +688,177 @@ struct TsStreamSignature {
 }
 
 struct TsFileSpan {
-    align_offset: u64,
     sig: Option<TsStreamSignature>,
-    min_ts: u64,
-    max_ts: u64,
+    min_ts: i128,
+    max_ts: i128,
     estimated_step: u64,
+    non_null_bytes: u64,
+    total_file_bytes: u64,
+    valid_packets: u64,
+}
+
+struct TsPacketReader {
+    file: File,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+    eof: bool,
+    synced: bool,
+    valid_packets: u64,
+    skipped_bytes: u64,
+}
+
+impl TsPacketReader {
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        Ok(Self {
+            file,
+            buf: vec![0u8; TS_PACKET_SIZE * 1024],
+            pos: 0,
+            len: 0,
+            eof: false,
+            synced: false,
+            valid_packets: 0,
+            skipped_bytes: 0,
+        })
+    }
+
+    fn ensure_bytes(&mut self, min_need: usize) -> Result<(), String> {
+        if self.len - self.pos >= min_need || self.eof {
+            return Ok(());
+        }
+        if self.pos > 0 {
+            let rem = self.len - self.pos;
+            if rem > 0 {
+                self.buf.copy_within(self.pos..self.len, 0);
+            }
+            self.len = rem;
+            self.pos = 0;
+        }
+        while self.len < self.buf.len() {
+            let n = self
+                .file
+                .read(&mut self.buf[self.len..])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                self.eof = true;
+                break;
+            }
+            self.len += n;
+            if self.len - self.pos >= min_need {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn find_sync_in_window(&self, start: usize, end_limit: usize) -> Option<usize> {
+        let avail = self.len;
+        let max_start = end_limit.min(avail);
+        if start >= max_start {
+            return None;
+        }
+        if avail >= start + TS_PACKET_SIZE * 3 {
+            let limit = max_start.min(avail - TS_PACKET_SIZE * 2);
+            for off in start..limit {
+                if self.buf[off] == 0x47
+                    && self.buf[off + TS_PACKET_SIZE] == 0x47
+                    && self.buf[off + TS_PACKET_SIZE * 2] == 0x47
+                {
+                    return Some(off);
+                }
+            }
+            if !self.eof {
+                return None;
+            }
+        }
+        if self.eof {
+            if avail >= start + TS_PACKET_SIZE * 2 {
+                let limit = max_start.min(avail - TS_PACKET_SIZE);
+                for off in start..limit {
+                    if self.buf[off] == 0x47 && self.buf[off + TS_PACKET_SIZE] == 0x47 {
+                        return Some(off);
+                    }
+                }
+            }
+            if avail >= start + TS_PACKET_SIZE {
+                let limit = max_start.min(avail - TS_PACKET_SIZE + 1);
+                for off in start..limit {
+                    if self.buf[off] == 0x47 && avail - off == TS_PACKET_SIZE {
+                        return Some(off);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn next_packet(&mut self) -> Result<Option<[u8; TS_PACKET_SIZE]>, String> {
+        loop {
+            self.ensure_bytes(TS_PACKET_SIZE * 4)?;
+            let avail = self.len - self.pos;
+            if avail < TS_PACKET_SIZE {
+                self.skipped_bytes = self.skipped_bytes.saturating_add(avail as u64);
+                self.pos = self.len;
+                return Ok(None);
+            }
+
+            if self.synced {
+                if self.buf[self.pos] == 0x47 {
+                    // Check whether the next packet boundary loses sync (e.g. inter-segment ID3 or truncated tail).
+                    let boundary_ok = avail < TS_PACKET_SIZE * 2
+                        || self.buf[self.pos + TS_PACKET_SIZE] == 0x47;
+                    if !boundary_ok {
+                        // If a fresh 3-packet sync begins inside this 188-byte window, current bytes are a truncated tail.
+                        if let Some(resync_off) = self.find_sync_in_window(
+                            self.pos + 1,
+                            (self.pos + TS_PACKET_SIZE).min(self.len),
+                        ) {
+                            self.skipped_bytes = self
+                                .skipped_bytes
+                                .saturating_add((resync_off - self.pos) as u64);
+                            self.pos = resync_off;
+                            continue;
+                        }
+                        // Otherwise this is a valid final packet before an inter-segment metadata block (e.g. ID3).
+                        self.synced = false;
+                    }
+                    let mut pkt = [0u8; TS_PACKET_SIZE];
+                    pkt.copy_from_slice(&self.buf[self.pos..self.pos + TS_PACKET_SIZE]);
+                    self.pos += TS_PACKET_SIZE;
+                    self.valid_packets = self.valid_packets.saturating_add(1);
+                    return Ok(Some(pkt));
+                }
+                self.synced = false;
+            }
+
+            if let Some(sync_off) = self.find_sync_in_window(self.pos, self.len) {
+                self.skipped_bytes = self
+                    .skipped_bytes
+                    .saturating_add((sync_off - self.pos) as u64);
+                self.pos = sync_off;
+                self.synced = true;
+                continue;
+            }
+
+            if self.eof {
+                self.skipped_bytes = self.skipped_bytes.saturating_add(avail as u64);
+                self.pos = self.len;
+                return Ok(None);
+            }
+
+            // Advance past un-synced bytes while keeping enough tail overlap for a 3-packet sync.
+            let keep = TS_PACKET_SIZE * 3;
+            if avail > keep {
+                let drop_n = avail - keep;
+                self.skipped_bytes = self.skipped_bytes.saturating_add(drop_n as u64);
+                self.pos += drop_n;
+            } else {
+                self.skipped_bytes = self.skipped_bytes.saturating_add(1);
+                self.pos += 1;
+            }
+        }
+    }
 }
 
 fn decode_pts_dts(b: &[u8]) -> Option<u64> {
@@ -408,7 +876,7 @@ fn decode_pts_dts(b: &[u8]) -> Option<u64> {
 }
 
 fn encode_pts_dts(b: &mut [u8], val: u64) {
-    let v = val & (MPEG_CLOCK_MOD - 1);
+    let v = val & MPEG_CLOCK_MASK;
     let prefix = b[0] & 0xF0;
     b[0] = prefix | ((((v >> 30) & 0x07) as u8) << 1) | 0x01;
     b[1] = ((v >> 22) & 0xFF) as u8;
@@ -426,7 +894,7 @@ fn decode_pcr_base(b: &[u8]) -> u64 {
 }
 
 fn encode_pcr_base(b: &mut [u8], base: u64) {
-    let v = base & (MPEG_CLOCK_MOD - 1);
+    let v = base & MPEG_CLOCK_MASK;
     b[0] = ((v >> 25) & 0xFF) as u8;
     b[1] = ((v >> 17) & 0xFF) as u8;
     b[2] = ((v >> 9) & 0xFF) as u8;
@@ -499,122 +967,119 @@ fn parse_pmt_signature(pkt: &[u8], pmt_pid: u16) -> Option<TsStreamSignature> {
     })
 }
 
-fn unwrap_ts_pts(cur: u64, anchor: u64) -> u64 {
-    let half = MPEG_CLOCK_MOD / 2;
-    if cur + half < anchor {
-        cur + MPEG_CLOCK_MOD
-    } else if anchor + half < cur {
-        cur.saturating_sub(MPEG_CLOCK_MOD)
+fn signed_33bit_diff(cur: u64, anchor: u64) -> i64 {
+    let diff = cur.wrapping_sub(anchor) & MPEG_CLOCK_MASK;
+    if diff >= (MPEG_CLOCK_MOD / 2) {
+        (diff as i64) - (MPEG_CLOCK_MOD as i64)
     } else {
-        cur
+        diff as i64
     }
 }
 
 fn scan_ts_file_span(path: &Path) -> Result<TsFileSpan, String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
-    let mut head = vec![0u8; 64 * 1024];
-    let n = f.read(&mut head).map_err(|e| e.to_string())?;
-    let align_offset = find_ts_alignment(&head[..n])
-        .ok_or_else(|| "not a valid MPEG-TS stream".to_string())? as u64;
+    let total_file_bytes = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let mut reader = TsPacketReader::open(path)?;
 
-    f.seek(SeekFrom::Start(align_offset)).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::with_capacity(256 * 1024, f);
-    let mut buf = [0u8; TS_PACKET_SIZE * 256];
     let mut pmt_pid: Option<u16> = None;
     let mut sig: Option<TsStreamSignature> = None;
-    let mut anchor: Option<u64> = None;
-    let mut min_ts: Option<u64> = None;
-    let mut max_ts: Option<u64> = None;
-    let mut prev_by_pid: HashMap<u16, u64> = HashMap::new();
+    let mut pes_anchor: Option<u64> = None;
+    let mut pes_min_rel: Option<i64> = None;
+    let mut pes_max_rel: Option<i64> = None;
+    let mut pcr_anchor: Option<u64> = None;
+    let mut pcr_min_rel: Option<i64> = None;
+    let mut pcr_max_rel: Option<i64> = None;
+    let mut prev_by_pid: HashMap<u16, i64> = HashMap::new();
     let mut best_step: Option<u64> = None;
+    let mut non_null_packets: u64 = 0;
 
-    loop {
-        let mut filled = 0usize;
-        while filled < buf.len() {
-            let r = reader.read(&mut buf[filled..]).map_err(|e| e.to_string())?;
-            if r == 0 {
-                break;
-            }
-            filled += r;
+    while let Some(pkt) = reader.next_packet()? {
+        let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
+        if pid != 0x1FFF {
+            non_null_packets = non_null_packets.saturating_add(1);
         }
-        if filled < TS_PACKET_SIZE {
-            break;
+        if pid == 0x0000 && pmt_pid.is_none() {
+            pmt_pid = parse_pat_pmt_pid(&pkt);
+        } else if Some(pid) == pmt_pid && sig.is_none() {
+            sig = parse_pmt_signature(&pkt, pid);
         }
-        let usable = filled - (filled % TS_PACKET_SIZE);
-        for pkt in buf[..usable].chunks_exact(TS_PACKET_SIZE) {
-            if pkt[0] != 0x47 {
-                continue;
-            }
-            let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
-            if pid == 0x0000 && pmt_pid.is_none() {
-                pmt_pid = parse_pat_pmt_pid(pkt);
-            } else if Some(pid) == pmt_pid && sig.is_none() {
-                sig = parse_pmt_signature(pkt, pid);
-            }
 
-            let pusi = (pkt[1] & 0x40) != 0;
-            let afc = (pkt[3] >> 4) & 0x03;
-            let mut payload_off = 4usize;
-            if (afc & 2) != 0 {
-                let af_len = pkt[4] as usize;
-                if af_len >= 7 && (pkt[5] & 0x10) != 0 && 12 <= TS_PACKET_SIZE {
-                    let pcr = decode_pcr_base(&pkt[6..11]);
-                    let base_anchor = *anchor.get_or_insert(pcr);
-                    let unwrapped = unwrap_ts_pts(pcr, base_anchor);
-                    min_ts = Some(min_ts.map_or(unwrapped, |m| m.min(unwrapped)));
-                    max_ts = Some(max_ts.map_or(unwrapped, |m| m.max(unwrapped)));
-                }
-                payload_off = 5usize.saturating_add(af_len);
+        let pusi = (pkt[1] & 0x40) != 0;
+        let afc = (pkt[3] >> 4) & 0x03;
+        let mut payload_off = 4usize;
+        if (afc & 2) != 0 {
+            let af_len = pkt[4] as usize;
+            if af_len >= 7 && (pkt[5] & 0x10) != 0 && 12 <= TS_PACKET_SIZE {
+                let pcr = decode_pcr_base(&pkt[6..11]);
+                let base_anchor = *pcr_anchor.get_or_insert(pcr);
+                let rel = signed_33bit_diff(pcr, base_anchor);
+                pcr_min_rel = Some(pcr_min_rel.map_or(rel, |m| m.min(rel)));
+                pcr_max_rel = Some(pcr_max_rel.map_or(rel, |m| m.max(rel)));
             }
-            if pusi && (afc & 1) != 0 && payload_off + 14 <= TS_PACKET_SIZE {
-                let pes = &pkt[payload_off..];
-                if pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01 {
-                    let sid = pes[3];
-                    if (0xC0..=0xEF).contains(&sid) {
-                        let flags = (pes[7] >> 6) & 0x03;
-                        if flags == 2 || flags == 3 {
-                            if let Some(pts_raw) = decode_pts_dts(&pes[9..14]) {
-                                let base_anchor = *anchor.get_or_insert(pts_raw);
-                                let unwrapped = unwrap_ts_pts(pts_raw, base_anchor);
-                                min_ts = Some(min_ts.map_or(unwrapped, |m| m.min(unwrapped)));
-                                max_ts = Some(max_ts.map_or(unwrapped, |m| m.max(unwrapped)));
-                                if let Some(prev) = prev_by_pid.insert(pid, unwrapped) {
-                                    if unwrapped > prev {
-                                        let diff = unwrapped - prev;
-                                        if (90..=18_000).contains(&diff) {
-                                            best_step = Some(best_step.map_or(diff, |s| s.min(diff)));
-                                        }
+            payload_off = 5usize.saturating_add(af_len);
+        }
+        if pusi && (afc & 1) != 0 && payload_off + 14 <= TS_PACKET_SIZE {
+            let pes = &pkt[payload_off..];
+            if pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01 {
+                let sid = pes[3];
+                if (0xC0..=0xEF).contains(&sid) {
+                    let flags = (pes[7] >> 6) & 0x03;
+                    if flags == 2 || flags == 3 {
+                        if let Some(pts_raw) = decode_pts_dts(&pes[9..14]) {
+                            let base_anchor = *pes_anchor.get_or_insert(pts_raw);
+                            let rel = signed_33bit_diff(pts_raw, base_anchor);
+                            pes_min_rel = Some(pes_min_rel.map_or(rel, |m| m.min(rel)));
+                            pes_max_rel = Some(pes_max_rel.map_or(rel, |m| m.max(rel)));
+                            if let Some(prev) = prev_by_pid.insert(pid, rel) {
+                                if rel > prev {
+                                    let diff = (rel - prev) as u64;
+                                    if (90..=18_000).contains(&diff) {
+                                        best_step = Some(best_step.map_or(diff, |s| s.min(diff)));
                                     }
                                 }
                             }
                         }
-                        if flags == 3 && payload_off + 19 <= TS_PACKET_SIZE {
-                            if let Some(dts_raw) = decode_pts_dts(&pes[14..19]) {
-                                let base_anchor = *anchor.get_or_insert(dts_raw);
-                                let unwrapped = unwrap_ts_pts(dts_raw, base_anchor);
-                                min_ts = Some(min_ts.map_or(unwrapped, |m| m.min(unwrapped)));
-                                max_ts = Some(max_ts.map_or(unwrapped, |m| m.max(unwrapped)));
-                            }
+                    }
+                    if flags == 3 && payload_off + 19 <= TS_PACKET_SIZE {
+                        if let Some(dts_raw) = decode_pts_dts(&pes[14..19]) {
+                            let base_anchor = *pes_anchor.get_or_insert(dts_raw);
+                            let rel = signed_33bit_diff(dts_raw, base_anchor);
+                            pes_min_rel = Some(pes_min_rel.map_or(rel, |m| m.min(rel)));
+                            pes_max_rel = Some(pes_max_rel.map_or(rel, |m| m.max(rel)));
                         }
                     }
                 }
             }
         }
-        if filled < buf.len() {
-            break;
-        }
     }
 
+    if reader.valid_packets == 0 || non_null_packets == 0 {
+        return Err("not a valid MPEG-TS stream".to_string());
+    }
+    let valid_bytes = reader.valid_packets.saturating_mul(TS_PACKET_SIZE as u64);
+    if total_file_bytes > 64 * 1024 && valid_bytes < total_file_bytes.saturating_mul(65) / 100 {
+        return Err("MPEG-TS stream has too many un-synced bytes".to_string());
+    }
+
+    let (min_ts, max_ts) = if let (Some(a), Some(min_r), Some(max_r)) = (pes_anchor, pes_min_rel, pes_max_rel) {
+        (a as i128 + min_r as i128, a as i128 + max_r as i128)
+    } else if let (Some(a), Some(min_r), Some(max_r)) = (pcr_anchor, pcr_min_rel, pcr_max_rel) {
+        (a as i128 + min_r as i128, a as i128 + max_r as i128)
+    } else {
+        (0, 0)
+    };
+
     Ok(TsFileSpan {
-        align_offset,
         sig,
-        min_ts: min_ts.unwrap_or(0),
-        max_ts: max_ts.unwrap_or(0),
+        min_ts,
+        max_ts,
         estimated_step: best_step.unwrap_or(3600),
+        non_null_bytes: non_null_packets.saturating_mul(TS_PACKET_SIZE as u64),
+        total_file_bytes,
+        valid_packets: reader.valid_packets,
     })
 }
 
-fn merge_mpeg_ts_files(inputs: &[PathBuf], output_ts: &Path) -> Result<(), String> {
+fn merge_mpeg_ts_files(inputs: &[PathBuf], output_ts: &Path) -> Result<u64, String> {
     let mut spans = Vec::with_capacity(inputs.len());
     for p in inputs {
         spans.push(scan_ts_file_span(p)?);
@@ -634,113 +1099,99 @@ fn merge_mpeg_ts_files(inputs: &[PathBuf], output_ts: &Path) -> Result<(), Strin
     let mut writer = BufWriter::with_capacity(512 * 1024, out_file);
     let mut cc_table = vec![0u8; 8192];
     let mut cc_seen = vec![false; 8192];
-    let mut timeline_end: u64 = 0;
+    let mut timeline_end: i128 = 0;
+    let mut total_expected_non_null: u64 = 0;
 
     for (ep_idx, (path, span)) in inputs.iter().zip(spans.iter()).enumerate() {
         let ep_shift_signed: i128 = if ep_idx == 0 {
             0
         } else {
-            (timeline_end as i128) - (span.min_ts as i128)
+            timeline_end - span.min_ts
         };
-        let ep_duration = span.max_ts.saturating_sub(span.min_ts).saturating_add(span.estimated_step);
+        let ep_duration: i128 = (span.max_ts - span.min_ts).max(0) + (span.estimated_step as i128);
         if ep_idx == 0 {
-            timeline_end = span.max_ts.saturating_add(span.estimated_step);
+            timeline_end = span.max_ts + (span.estimated_step as i128);
         } else {
-            timeline_end = timeline_end.saturating_add(ep_duration);
+            timeline_end += ep_duration;
+        }
+        total_expected_non_null = total_expected_non_null.saturating_add(span.non_null_bytes);
+
+        let mut reader = TsPacketReader::open(path)?;
+        let mut ep_written_packets: u64 = 0;
+
+        while let Some(mut pkt) = reader.next_packet()? {
+            let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
+            if pid == 0x1FFF {
+                continue;
+            }
+
+            let pid_usize = pid as usize;
+            let afc = (pkt[3] >> 4) & 0x03;
+            let next_cc = if (afc & 1) != 0 {
+                if !cc_seen[pid_usize] {
+                    cc_seen[pid_usize] = true;
+                    cc_table[pid_usize] = pkt[3] & 0x0F;
+                } else {
+                    cc_table[pid_usize] = (cc_table[pid_usize] + 1) & 0x0F;
+                }
+                cc_table[pid_usize]
+            } else {
+                cc_table[pid_usize]
+            };
+            pkt[3] = (pkt[3] & 0xF0) | next_cc;
+
+            let mut payload_off = 4usize;
+            if (afc & 2) != 0 {
+                let af_len = pkt[4] as usize;
+                if ep_idx > 0 && af_len >= 7 && (pkt[5] & 0x10) != 0 && 12 <= TS_PACKET_SIZE {
+                    let pcr = decode_pcr_base(&pkt[6..11]);
+                    let shifted = ((pcr as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
+                    encode_pcr_base(&mut pkt[6..11], shifted);
+                }
+                payload_off = 5usize.saturating_add(af_len);
+            }
+
+            let pusi = (pkt[1] & 0x40) != 0;
+            if ep_idx > 0 && pusi && (afc & 1) != 0 && payload_off + 14 <= TS_PACKET_SIZE {
+                let pes = &mut pkt[payload_off..];
+                if pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01 && (0xC0..=0xEF).contains(&pes[3]) {
+                    let flags = (pes[7] >> 6) & 0x03;
+                    if flags == 2 || flags == 3 {
+                        if let Some(pts_raw) = decode_pts_dts(&pes[9..14]) {
+                            let shifted = ((pts_raw as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
+                            encode_pts_dts(&mut pes[9..14], shifted);
+                        }
+                    }
+                    if flags == 3 && payload_off + 19 <= TS_PACKET_SIZE {
+                        if let Some(dts_raw) = decode_pts_dts(&pes[14..19]) {
+                            let shifted = ((dts_raw as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
+                            encode_pts_dts(&mut pes[14..19], shifted);
+                        }
+                    }
+                }
+            }
+
+            writer
+                .write_all(&pkt)
+                .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+            ep_written_packets = ep_written_packets.saturating_add(1);
         }
 
-        let mut f = File::open(path).map_err(|e| e.to_string())?;
-        f.seek(SeekFrom::Start(span.align_offset))
-            .map_err(|e| e.to_string())?;
-        let mut reader = BufReader::with_capacity(256 * 1024, f);
-        let mut buf = [0u8; TS_PACKET_SIZE * 256];
-
-        loop {
-            let mut filled = 0usize;
-            while filled < buf.len() {
-                let r = reader.read(&mut buf[filled..]).map_err(|e| e.to_string())?;
-                if r == 0 {
-                    break;
-                }
-                filled += r;
-            }
-            if filled < TS_PACKET_SIZE {
-                break;
-            }
-            let usable = filled - (filled % TS_PACKET_SIZE);
-            for pkt in buf[..usable].chunks_exact_mut(TS_PACKET_SIZE) {
-                if pkt[0] != 0x47 {
-                    continue;
-                }
-                let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
-                let pmt_pid = span.sig.as_ref().map(|s| s.pmt_pid);
-                if ep_idx > 0 && (pid == 0x0000 || Some(pid) == pmt_pid) {
-                    continue;
-                }
-                if pid == 0x1FFF {
-                    continue;
-                }
-
-                let pid_usize = pid as usize;
-                let afc = (pkt[3] >> 4) & 0x03;
-                let next_cc = if (afc & 1) != 0 {
-                    if !cc_seen[pid_usize] {
-                        cc_seen[pid_usize] = true;
-                        cc_table[pid_usize] = pkt[3] & 0x0F;
-                    } else {
-                        cc_table[pid_usize] = (cc_table[pid_usize] + 1) & 0x0F;
-                    }
-                    cc_table[pid_usize]
-                } else {
-                    cc_table[pid_usize]
-                };
-                pkt[3] = (pkt[3] & 0xF0) | next_cc;
-
-                let mut payload_off = 4usize;
-                if (afc & 2) != 0 {
-                    let af_len = pkt[4] as usize;
-                    if ep_idx > 0 && af_len >= 7 && (pkt[5] & 0x10) != 0 && 12 <= TS_PACKET_SIZE {
-                        let pcr = decode_pcr_base(&pkt[6..11]);
-                        let shifted = ((pcr as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
-                        encode_pcr_base(&mut pkt[6..11], shifted);
-                    }
-                    payload_off = 5usize.saturating_add(af_len);
-                }
-
-                let pusi = (pkt[1] & 0x40) != 0;
-                if ep_idx > 0 && pusi && (afc & 1) != 0 && payload_off + 14 <= TS_PACKET_SIZE {
-                    let pes = &mut pkt[payload_off..];
-                    if pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01 && (0xC0..=0xEF).contains(&pes[3]) {
-                        let flags = (pes[7] >> 6) & 0x03;
-                        if flags == 2 || flags == 3 {
-                            if let Some(pts_raw) = decode_pts_dts(&pes[9..14]) {
-                                let shifted = ((pts_raw as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
-                                encode_pts_dts(&mut pes[9..14], shifted);
-                            }
-                        }
-                        if flags == 3 && payload_off + 19 <= TS_PACKET_SIZE {
-                            if let Some(dts_raw) = decode_pts_dts(&pes[14..19]) {
-                                let shifted = ((dts_raw as i128 + ep_shift_signed).rem_euclid(MPEG_CLOCK_MOD as i128)) as u64;
-                                encode_pts_dts(&mut pes[14..19], shifted);
-                            }
-                        }
-                    }
-                }
-
-                writer
-                    .write_all(pkt)
-                    .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
-            }
-            if filled < buf.len() {
-                break;
-            }
+        let written_bytes = ep_written_packets.saturating_mul(TS_PACKET_SIZE as u64);
+        if ep_written_packets == 0 || (span.valid_packets > 0 && written_bytes < span.non_null_bytes.saturating_mul(95) / 100) {
+            return Err(format!(
+                "TS merge dropped packets in episode {} ({} written vs {} expected bytes)",
+                ep_idx + 1,
+                written_bytes,
+                span.non_null_bytes.max(span.total_file_bytes)
+            ));
         }
     }
 
     writer
         .flush()
         .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
-    Ok(())
+    Ok(total_expected_non_null)
 }
 
 // ============================================================================
@@ -751,30 +1202,47 @@ fn merge_mpeg_ts_files(inputs: &[PathBuf], output_ts: &Path) -> Result<(), Strin
 struct Mp4TrackSignature {
     track_id: u32,
     handler_type: [u8; 4],
+    timescale: u32,
     stsd_payload: Vec<u8>,
 }
 
 struct Mp4TopBox {
     offset: u64,
     size: u64,
+    hdr: usize,
     kind: [u8; 4],
 }
 
-fn collect_top_level_boxes(path: &Path) -> Result<(u64, Vec<Mp4TopBox>), String> {
+fn box_header_len(buf: &[u8]) -> usize {
+    if buf.len() >= 16 && u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) == 1 {
+        16
+    } else {
+        8
+    }
+}
+
+fn collect_top_level_boxes_strict(path: &Path) -> Result<(u64, Vec<Mp4TopBox>), String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
+    if len < 8 {
+        return Err("MP4 file too small".to_string());
+    }
     let mut out = Vec::new();
     let mut off = 0u64;
     while off < len {
-        let Some((sz, _hdr, kind)) = read_box_at(&mut f, off, len)? else {
-            break;
+        let Some((sz, hdr, kind)) = read_box_at(&mut f, off, len)? else {
+            return Err(format!("truncated or malformed MP4 box at offset {off}/{len}"));
         };
         out.push(Mp4TopBox {
             offset: off,
             size: sz,
+            hdr,
             kind,
         });
         off += sz;
+    }
+    if off != len {
+        return Err("MP4 top-level box traversal did not reach EOF".to_string());
     }
     Ok((len, out))
 }
@@ -817,7 +1285,11 @@ fn iter_mem_boxes(buf: &[u8]) -> Vec<(usize, usize, usize, [u8; 4])> {
 fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>, HashMap<u32, u32>) {
     let mut sigs = Vec::new();
     let mut default_durs = HashMap::new();
-    let moov_body = &moov[8..];
+    let moov_hdr = box_header_len(moov);
+    if moov.len() <= moov_hdr {
+        return (sigs, default_durs);
+    }
+    let moov_body = &moov[moov_hdr..];
     for (off, hdr, sz, kind) in iter_mem_boxes(moov_body) {
         let box_bytes = &moov_body[off..off + sz];
         if &kind == b"mvex" {
@@ -832,6 +1304,7 @@ fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>,
         } else if &kind == b"trak" {
             let mut track_id = 0u32;
             let mut handler = [0u8; 4];
+            let mut timescale = 0u32;
             let mut stsd = Vec::new();
             for (to, th, ts, tk) in iter_mem_boxes(&box_bytes[hdr..]) {
                 let tb = &box_bytes[hdr + to..hdr + to + ts];
@@ -849,7 +1322,18 @@ fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>,
                 } else if &tk == b"mdia" {
                     for (mo, mh, ms, mk) in iter_mem_boxes(&tb[th..]) {
                         let mb = &tb[th + mo..th + mo + ms];
-                        if &mk == b"hdlr" && mb.len() >= mh + 12 {
+                        if &mk == b"mdhd" && mb.len() >= mh + 20 {
+                            let ver = mb[mh];
+                            let ts_off = if ver == 1 { mh + 20 } else { mh + 12 };
+                            if ts_off + 4 <= mb.len() {
+                                timescale = u32::from_be_bytes([
+                                    mb[ts_off],
+                                    mb[ts_off + 1],
+                                    mb[ts_off + 2],
+                                    mb[ts_off + 3],
+                                ]);
+                            }
+                        } else if &mk == b"hdlr" && mb.len() >= mh + 12 {
                             handler.copy_from_slice(&mb[mh + 8..mh + 12]);
                         } else if &mk == b"minf" {
                             for (no, nh, ns, nk) in iter_mem_boxes(&mb[mh..]) {
@@ -870,6 +1354,7 @@ fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>,
                 sigs.push(Mp4TrackSignature {
                     track_id,
                     handler_type: handler,
+                    timescale,
                     stsd_payload: stsd,
                 });
             }
@@ -879,14 +1364,15 @@ fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>,
 }
 
 fn rewrite_moov_mehd_zero(moov: &mut [u8]) {
-    if moov.len() < 16 {
+    let moov_hdr = box_header_len(moov);
+    if moov.len() < moov_hdr + 8 {
         return;
     }
-    let boxes = iter_mem_boxes(&moov[8..]);
+    let boxes = iter_mem_boxes(&moov[moov_hdr..]);
     for (off, hdr, sz, kind) in boxes {
         if &kind == b"mvex" {
-            let mvex_start = 8 + off + hdr;
-            let mvex_end = 8 + off + sz;
+            let mvex_start = moov_hdr + off + hdr;
+            let mvex_end = moov_hdr + off + sz;
             let sub = iter_mem_boxes(&moov[mvex_start..mvex_end]);
             for (so, sh, ss, sk) in sub {
                 if &sk == b"mehd" {
@@ -922,12 +1408,13 @@ fn update_fmp4_moof(
     ep_track_first_tfdt: &mut HashMap<u32, u64>,
     ep_track_max_end: &mut HashMap<u32, u64>,
 ) -> Result<Vec<u8>, String> {
-    if moof_bytes.len() < 16 {
+    let moof_hdr = box_header_len(moof_bytes);
+    if moof_bytes.len() < moof_hdr + 8 {
         return Err("invalid moof box".to_string());
     }
     let mut children = Vec::new();
-    let mut moof_delta: i32 = 0;
-    let body = &moof_bytes[8..];
+    let mut moof_delta: i32 = 8i32 - (moof_hdr as i32);
+    let body = &moof_bytes[moof_hdr..];
 
     for (off, hdr, sz, kind) in iter_mem_boxes(body) {
         let box_raw = &body[off..off + sz];
@@ -936,7 +1423,9 @@ fn update_fmp4_moof(
             if mfhd_payload.len() >= 8 {
                 mfhd_payload[4..8].copy_from_slice(&seq_number.to_be_bytes());
             }
-            children.push(make_box(b"mfhd", &mfhd_payload));
+            let new_mfhd = make_box(b"mfhd", &mfhd_payload);
+            moof_delta += (new_mfhd.len() as i32) - (box_raw.len() as i32);
+            children.push(new_mfhd);
             continue;
         }
         if &kind != b"traf" {
@@ -957,10 +1446,11 @@ fn update_fmp4_moof(
             if tk == b"tfhd" && p.len() >= 8 {
                 let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
                 track_id = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
-                let mut cur = 8usize;
                 if (flags & 0x01) != 0 {
-                    cur += 8;
+                    // Absolute base-data-offset points to offsets inside the original source file and breaks when merged.
+                    return Err("fMP4 fragment uses absolute base_data_offset".to_string());
                 }
+                let mut cur = 8usize;
                 if (flags & 0x02) != 0 {
                     cur += 4;
                 }
@@ -1008,7 +1498,7 @@ fn update_fmp4_moof(
                     let per_sample = tfhd_default_dur
                         .or_else(|| default_durs.get(&track_id).copied())
                         .unwrap_or(0) as u64;
-                    trun_dur_total = per_sample.saturating_mul(count as u64);
+                    trun_dur_total = trun_dur_total.saturating_add(per_sample.saturating_mul(count as u64));
                 }
             }
         }
@@ -1029,7 +1519,7 @@ fn update_fmp4_moof(
             .or_insert(seg_end);
 
         let mut traf_children = Vec::new();
-        let mut local_delta: i32 = 0;
+        let mut local_delta: i32 = 8i32 - (hdr as i32);
         let mut has_tfdt = false;
         for (to, th, ts, tk) in &traf_subs {
             let tb = &traf_body[*to..*to + *ts];
@@ -1110,7 +1600,7 @@ fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String>
     let mut init_moov: Option<Vec<u8>> = None;
 
     for (idx, p) in inputs.iter().enumerate() {
-        let (_len, boxes) = collect_top_level_boxes(p)?;
+        let (_len, boxes) = collect_top_level_boxes_strict(p)?;
         let mut f = File::open(p).map_err(|e| e.to_string())?;
         let moov_box = boxes
             .iter()
@@ -1165,15 +1655,22 @@ fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String>
     let mut copy_buf = vec![0u8; 256 * 1024];
 
     for p in inputs {
-        let (_len, boxes) = collect_top_level_boxes(p)?;
+        let (_len, boxes) = collect_top_level_boxes_strict(p)?;
         let mut f = File::open(p).map_err(|e| e.to_string())?;
         let mut ep_track_first_tfdt = HashMap::new();
         let mut ep_track_max_end = HashMap::new();
+        let mut ep_moof_count = 0usize;
 
-        for b in boxes {
+        for (bi, b) in boxes.iter().enumerate() {
             if &b.kind == b"moof" {
+                ep_moof_count += 1;
                 if b.size > 32 * 1024 * 1024 {
                     return Err("moof box too large".to_string());
+                }
+                if let Some(next_b) = boxes.get(bi + 1) {
+                    if &next_b.kind != b"mdat" {
+                        return Err("unexpected box between moof and mdat".to_string());
+                    }
                 }
                 let mut raw_moof = vec![0u8; b.size as usize];
                 f.seek(SeekFrom::Start(b.offset)).map_err(|e| e.to_string())?;
@@ -1203,6 +1700,9 @@ fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String>
                     rem -= take as u64;
                 }
             }
+        }
+        if ep_moof_count == 0 {
+            return Err("fMP4 episode contains no moof fragments".to_string());
         }
         for (tid, end_val) in ep_track_max_end {
             track_base_offsets.insert(tid, end_val);
@@ -1244,8 +1744,31 @@ fn parse_u32_be(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
+fn ensure_fragmented_ftyp_brands(raw_ftyp: &[u8]) -> Vec<u8> {
+    let hdr = box_header_len(raw_ftyp);
+    if raw_ftyp.len() < hdr + 8 {
+        let mut payload = Vec::with_capacity(20);
+        payload.extend_from_slice(b"iso5");
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload.extend_from_slice(b"iso5");
+        payload.extend_from_slice(b"iso6");
+        payload.extend_from_slice(b"mp41");
+        return make_box(b"ftyp", &payload);
+    }
+    let mut payload = raw_ftyp[hdr..].to_vec();
+    let has_iso5 = payload[8..].chunks_exact(4).any(|c| c == b"iso5");
+    let has_iso6 = payload[8..].chunks_exact(4).any(|c| c == b"iso6");
+    if !has_iso5 {
+        payload.extend_from_slice(b"iso5");
+    }
+    if !has_iso6 {
+        payload.extend_from_slice(b"iso6");
+    }
+    make_box(b"ftyp", &payload)
+}
+
 fn parse_standard_mp4(path: &Path) -> Result<(Vec<u8>, u32, Vec<StdTrackTable>), String> {
-    let (_len, boxes) = collect_top_level_boxes(path)?;
+    let (_len, boxes) = collect_top_level_boxes_strict(path)?;
     let mut f = File::open(path).map_err(|e| e.to_string())?;
 
     let ftyp = boxes
@@ -1269,8 +1792,9 @@ fn parse_standard_mp4(path: &Path) -> Result<(Vec<u8>, u32, Vec<StdTrackTable>),
 
     let mut mvhd_timescale: u32 = 1000;
     let mut tracks = Vec::new();
-    for (off, hdr, sz, kind) in iter_mem_boxes(&moov_bytes[8..]) {
-        let b = &moov_bytes[8 + off..8 + off + sz];
+    let moov_hdr = moov.hdr.min(moov_bytes.len());
+    for (off, hdr, sz, kind) in iter_mem_boxes(&moov_bytes[moov_hdr..]) {
+        let b = &moov_bytes[moov_hdr + off..moov_hdr + off + sz];
         if &kind == b"mvhd" && b.len() >= hdr + 20 {
             let ver = b[hdr];
             let ts_off = if ver == 1 { hdr + 20 } else { hdr + 12 };
@@ -1309,8 +1833,9 @@ fn parse_std_trak(trak: &[u8]) -> Result<Option<StdTrackTable>, String> {
     let mut chunk_offsets: Vec<u64> = Vec::new();
     let mut sync_set: Option<HashSet<u32>> = None;
 
-    for (to, th, ts, tk) in iter_mem_boxes(&trak[8..]) {
-        let tb = &trak[8 + to..8 + to + ts];
+    let trak_hdr = box_header_len(trak).min(trak.len());
+    for (to, th, ts, tk) in iter_mem_boxes(&trak[trak_hdr..]) {
+        let tb = &trak[trak_hdr + to..trak_hdr + to + ts];
         if &tk == b"tkhd" && tb.len() >= th + 24 {
             tkhd_box = tb.to_vec();
             let ver = tb[th];
@@ -1531,6 +2056,7 @@ fn parse_std_trak(trak: &[u8]) -> Result<Option<StdTrackTable>, String> {
         sig: Mp4TrackSignature {
             track_id,
             handler_type,
+            timescale,
             stsd_payload,
         },
         tkhd_box,
@@ -1681,10 +2207,12 @@ fn emit_track_fragment(
         }
     }
 
+    let mdat_total = 8u64.saturating_add(total_data_bytes);
+    let mdat_hdr_size: usize = if mdat_total <= u32::MAX as u64 { 8 } else { 16 };
     let trun_size = 8 + trun_payload.len();
     let traf_size = 8 + tfhd_box.len() + tfdt_box.len() + trun_size;
     let moof_size = 8 + mfhd_box.len() + traf_size;
-    let data_offset = (moof_size + 8) as i32; // + mdat header
+    let data_offset = (moof_size + mdat_hdr_size) as i32; // + mdat header
     trun_payload[8..12].copy_from_slice(&data_offset.to_be_bytes());
     let trun_box = make_box(b"trun", &trun_payload);
 
@@ -1703,7 +2231,6 @@ fn emit_track_fragment(
         .write_all(&moof_box)
         .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
 
-    let mdat_total = 8u64.saturating_add(total_data_bytes);
     if mdat_total <= u32::MAX as u64 {
         writer
             .write_all(&(mdat_total as u32).to_be_bytes())
@@ -1755,6 +2282,7 @@ fn merge_standard_mp4_to_fmp4(inputs: &[PathBuf], output_mp4: &Path) -> Result<(
     }
 
     let (first_ftyp, first_mvhd_ts, first_tracks) = &parsed_episodes[0];
+    let out_ftyp = ensure_fragmented_ftyp_brands(first_ftyp);
     let total_mvhd_duration: u64 = parsed_episodes
         .iter()
         .map(|(_, _, tracks)| {
@@ -1771,7 +2299,7 @@ fn merge_standard_mp4_to_fmp4(inputs: &[PathBuf], output_mp4: &Path) -> Result<(
         .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
     let mut writer = BufWriter::with_capacity(512 * 1024, out_file);
     writer
-        .write_all(first_ftyp)
+        .write_all(&out_ftyp)
         .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
     writer
         .write_all(&moov_bytes)

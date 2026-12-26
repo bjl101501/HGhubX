@@ -634,6 +634,28 @@ fn sniff_segment_container(bytes: &[u8]) -> HlsContainer {
     HlsContainer::Unknown
 }
 
+fn align_ts_segment_slice(bytes: &[u8]) -> &[u8] {
+    const TS_PKT: usize = 188;
+    if bytes.len() < TS_PKT {
+        return bytes;
+    }
+    if bytes[0] == 0x47 && bytes.len() % TS_PKT == 0 {
+        if bytes.len() < TS_PKT * 2 || bytes[TS_PKT] == 0x47 {
+            return bytes;
+        }
+    }
+    let Some(off) = find_ts_sync_offset(bytes, 65_536) else {
+        return bytes;
+    };
+    let rem = bytes.len().saturating_sub(off);
+    let aligned_len = rem - (rem % TS_PKT);
+    if aligned_len >= TS_PKT {
+        &bytes[off..off + aligned_len]
+    } else {
+        bytes
+    }
+}
+
 fn sequence_iv(seq: u64) -> [u8; 16] {
     let mut iv = [0u8; 16];
     iv[8..16].copy_from_slice(&seq.to_be_bytes());
@@ -769,11 +791,16 @@ where
             if container == HlsContainer::Unknown && !seg_bytes.is_empty() {
                 container = sniff_segment_container(&seg_bytes);
             }
+            let write_slice: &[u8] = if container == HlsContainer::MpegTs {
+                align_ts_segment_slice(&seg_bytes)
+            } else {
+                &seg_bytes
+            };
             out_file
-                .write_all(&seg_bytes)
+                .write_all(write_slice)
                 .await
                 .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
-            bytes_written = bytes_written.saturating_add(seg_bytes.len() as u64);
+            bytes_written = bytes_written.saturating_add(write_slice.len() as u64);
             next_write += 1;
         }
 
