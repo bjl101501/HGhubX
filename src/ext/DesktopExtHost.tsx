@@ -1,6 +1,7 @@
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { isMobile } from "../shared/api/api";
+import { normalizePlaybackRate } from "../shared/lib/playbackRates";
 import {
   useAccount, useNavigation, usePlaybackAudio, usePreferences, useSourceState, type Page,
 } from "../shared/model/store";
@@ -57,6 +58,7 @@ type InteractEventPayload = {
 type PrefEventPayload = {
   swipeEp?: boolean;
   preferHevc?: boolean;
+  playbackRate?: number;
 };
 
 type VideoChangedEventPayload = {
@@ -72,7 +74,7 @@ export function DesktopExtHost() {
   const { activeSource, lineEpoch } = useSourceState();
   const { accountScope, addHistory, isLiked, isFav, setLiked, setCollected } = useAccount();
   const { setMuted, setVolume } = usePlaybackAudio();
-  const { setSwipeEp, setPreferHevc } = usePreferences();
+  const { setSwipeEp, setPreferHevc, setPlaybackRate } = usePreferences();
   const infoVisible = useVideoInfoVisible();
   const downloadModal = useDownloadModalState();
 
@@ -88,11 +90,11 @@ export function DesktopExtHost() {
 
   const hostRef = useRef({
     stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
-    setMuted, setVolume, setSwipeEp, setPreferHevc,
+    setMuted, setVolume, setSwipeEp, setPreferHevc, setPlaybackRate,
   });
   hostRef.current = {
     stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
-    setMuted, setVolume, setSwipeEp, setPreferHevc,
+    setMuted, setVolume, setSwipeEp, setPreferHevc, setPlaybackRate,
   };
 
   useEffect(() => {
@@ -123,6 +125,7 @@ export function DesktopExtHost() {
       const {
         stack: curStack, setTab: goTab, push: pushPage, pop: popPage,
         addHistory: saveHist, setMuted: syncMuted, setVolume: syncVolume,
+        setPlaybackRate: syncPlaybackRate,
       } = hostRef.current;
       if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
         saveHist(state.videoId, state.ep, state.timeSec, state.duration);
@@ -132,6 +135,12 @@ export function DesktopExtHost() {
         syncVolume(state.volume);
       }
       syncMuted(Boolean(state.muted));
+      const syncedRate = typeof state.rate === "number" && Number.isFinite(state.rate) && state.rate > 0
+        ? normalizePlaybackRate(state.rate)
+        : undefined;
+      if (syncedRate !== undefined) {
+        syncPlaybackRate(syncedRate);
+      }
       const originPage = consumePoppedOriginPage();
       const homeLive = getLivePlayback();
       clearMiniSessionFromExternal();
@@ -140,6 +149,7 @@ export function DesktopExtHost() {
         ep: state.ep,
         timeSec: state.timeSec,
         autoplay: !state.paused,
+        ...(syncedRate !== undefined ? { rate: syncedRate } : undefined),
       });
 
       handbackNavigatingRef.current = true;
@@ -210,6 +220,9 @@ export function DesktopExtHost() {
         hostRef.current.setVolume(state.volume);
       }
       hostRef.current.setMuted(Boolean(state.muted));
+      if (typeof state.rate === "number" && Number.isFinite(state.rate) && state.rate > 0) {
+        hostRef.current.setPlaybackRate(normalizePlaybackRate(state.rate));
+      }
       clearMiniSessionFromExternal();
     });
 
@@ -279,6 +292,11 @@ export function DesktopExtHost() {
       if (typeof pref.preferHevc === "boolean") {
         hostRef.current.setPreferHevc(pref.preferHevc);
         updateMiniSession({ preferHevc: pref.preferHevc });
+      }
+      if (typeof pref.playbackRate === "number" && Number.isFinite(pref.playbackRate) && pref.playbackRate > 0) {
+        const normalized = normalizePlaybackRate(pref.playbackRate);
+        hostRef.current.setPlaybackRate(normalized);
+        updateMiniSession({ rate: normalized });
       }
     });
 

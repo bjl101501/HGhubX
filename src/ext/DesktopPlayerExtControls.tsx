@@ -333,6 +333,9 @@ export function useDesktopFeedExt({
 
     clearPendingHomeRestore();
     const targetTime = Math.max(0, restore.timeSec);
+    const targetRate = typeof restore.rate === "number" && Number.isFinite(restore.rate) && restore.rate > 0
+      ? restore.rate
+      : undefined;
     const autoplay = restore.autoplay;
     let settled = false;
     let disposed = false;
@@ -361,6 +364,9 @@ export function useDesktopFeedExt({
       if (mediaEl.muted !== mutedRef.current) {
         mediaEl.muted = mutedRef.current;
       }
+      if (targetRate !== undefined && Math.abs(mediaEl.playbackRate - targetRate) > 0.01) {
+        handle.rate(targetRate);
+      }
       if (mediaEl.readyState >= 1) {
         if (!seekIssued && !mediaEl.seeking && Math.abs(mediaEl.currentTime - targetTime) > 1.0) {
           seekIssued = true;
@@ -375,7 +381,8 @@ export function useDesktopFeedExt({
 
         const timeMatched = !mediaEl.seeking && Math.abs(mediaEl.currentTime - targetTime) <= 1.5;
         const playMatched = autoplay ? !mediaEl.paused : mediaEl.paused;
-        if (mediaEl.readyState >= 2 && (seekIssued || timeMatched) && playMatched) {
+        const rateMatched = targetRate === undefined || Math.abs(mediaEl.playbackRate - targetRate) <= 0.01;
+        if (mediaEl.readyState >= 2 && (seekIssued || timeMatched) && playMatched && rateMatched) {
           settled = true;
           cleanup();
         }

@@ -526,6 +526,7 @@ export type PendingHomeRestore = {
   ep: number;
   timeSec: number;
   autoplay: boolean;
+  rate?: number;
   at: number;
 };
 
@@ -538,6 +539,7 @@ export function queuePendingRestore(target: Omit<PendingHomeRestore, "at">): voi
     ep: target.ep,
     timeSec: Math.max(0, target.timeSec),
     autoplay: target.autoplay,
+    ...(typeof target.rate === "number" && Number.isFinite(target.rate) && target.rate > 0 ? { rate: target.rate } : undefined),
     at: Date.now(),
   };
   pendingRestoreSeq += 1;

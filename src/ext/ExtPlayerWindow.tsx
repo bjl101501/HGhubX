@@ -336,6 +336,11 @@ export default function ExtPlayerWindow() {
           swipeEpRef.current = next.swipeEp;
           setSwipeEp(next.swipeEp);
           setPreferHevc(next.preferHevc);
+          if (rateRef.current !== next.playbackRate) {
+            rateRef.current = next.playbackRate;
+            setRate(next.playbackRate);
+            videoRef.current?.rate(next.playbackRate);
+          }
         }
       } else if (ev.key === STORAGE_KEYS.danmakuConfig && ev.newValue) {
         try {
@@ -516,8 +521,12 @@ export default function ExtPlayerWindow() {
       mediaEl.volume = Math.max(0, Math.min(1, next.volume));
       mediaEl.muted = next.muted;
     }
-    setRate(next.rate > 0 ? next.rate : 1);
-    rateRef.current = next.rate > 0 ? next.rate : 1;
+    const incomingRate = normalizePlaybackRate(next.rate, readPopoutPrefs().playbackRate);
+    setRate(incomingRate);
+    rateRef.current = incomingRate;
+    if (mediaEl) {
+      mediaEl.playbackRate = incomingRate;
+    }
     swipeEpRef.current = next.swipeEp !== false;
     setSwipeEp(next.swipeEp !== false);
     setPreferHevc(Boolean(next.preferHevc));
@@ -1599,12 +1608,15 @@ export default function ExtPlayerWindow() {
   }, [showToast, syncStateToHost]);
 
   const changeRate = useCallback((next: number, notify = false) => {
-    rateRef.current = next;
-    setRate(next);
-    videoRef.current?.rate(next);
-    syncStateToHost(true, { rate: next });
+    const normalized = normalizePlaybackRate(next, rateRef.current);
+    selfPrefWriteUntilRef.current = Date.now() + 800;
+    rateRef.current = normalized;
+    setRate(normalized);
+    videoRef.current?.rate(normalized);
+    syncStateToHost(true, { rate: normalized });
+    void emit("hg:ext-player-pref", { playbackRate: normalized }).catch(() => {});
     if (notify) {
-      showToast(next === 1 ? tr("player.normal") : `${next}x`);
+      showToast(normalized === 1 ? tr("player.normal") : `${normalized}x`);
     }
   }, [showToast, syncStateToHost]);
 
