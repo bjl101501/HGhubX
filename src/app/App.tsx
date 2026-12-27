@@ -1,7 +1,7 @@
 import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
 import { Button } from "../shared/ui/ios/controls";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type AnimationEvent as ReactAnimationEvent, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
+import { NAV_BUCKETS, useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type NavBucket, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext, PageEnteringContext } from "../shared/model/pageVisibility";
 import {
   clearDesktopVideoDimensions,
@@ -49,7 +49,7 @@ import {
 } from "../features/settings/lanBridge";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { retainDarkSystemBarSurface } from "../shared/lib/systemTheme";
-import { useEdgeSwipeBack, wasRecentEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
+import { findPreviousStackLayer, useEdgeSwipeBack, wasRecentEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { exitDocumentFullscreen, getFullscreenElement } from "../shared/lib/fullscreen";
@@ -827,7 +827,7 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
 
 /** Hide covered pages from the compositor while keeping React state and scroll offsets intact. */
 function LayerBox({
-  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, revealOnUncover = false, tabTransitioning = false, onExited, children,
+  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, revealOnUncover = false, revealPreviousOnEnter = true, backgroundBucket = false, tabTransitioning = false, onExited, children,
 }: {
   hidden: boolean;
   inert: boolean;
@@ -838,25 +838,29 @@ function LayerBox({
   style?: CSSProperties;
   swipeBack?: { enabled: boolean; onBack: () => void };
   revealOnUncover?: boolean;
+  revealPreviousOnEnter?: boolean;
+  backgroundBucket?: boolean;
   tabTransitioning?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEdgeSwipeBack(ref, !!swipeBack?.enabled && !hidden, swipeBack?.onBack);
-  const scrollOffsetsRef = useRef<Map<HTMLElement, number>>(new Map());
+  const scrollOffsetsRef = useRef<Map<HTMLElement, { top: number; left: number }>>(new Map());
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
   const [entered, setEntered] = useState(() => !enterClass || hidden ||
     (enterClass === "hg-settings-enter" && prefersReducedMotion()));
-  const [revealState, setRevealState] = useState<{ hidden: boolean; active: boolean }>(() => ({
+  const [revealState, setRevealState] = useState<{ hidden: boolean; backgroundBucket: boolean; active: boolean }>(() => ({
     hidden,
+    backgroundBucket,
     active: false,
   }));
   let revealing = revealState.active;
-  if (revealState.hidden !== hidden) {
-    const shouldReveal = !hidden && revealOnUncover && !wasRecentEdgeSwipeBack() && !prefersReducedMotion();
+  if (revealState.hidden !== hidden || revealState.backgroundBucket !== backgroundBucket) {
+    const returnedFromBackgroundBucket = revealState.backgroundBucket && !backgroundBucket;
+    const shouldReveal = !hidden && !returnedFromBackgroundBucket && revealOnUncover && !wasRecentEdgeSwipeBack() && !prefersReducedMotion();
     revealing = shouldReveal;
-    setRevealState({ hidden, active: shouldReveal });
+    setRevealState({ hidden, backgroundBucket, active: shouldReveal });
   }
   const [hasPip, setHasPip] = useState(false);
 
@@ -892,16 +896,16 @@ function LayerBox({
   }, [entered, onExited]);
 
   useLayoutEffect(() => {
-    if (!entering) return undefined;
+    if (!entering || !revealPreviousOnEnter) return undefined;
     const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return undefined;
-    const prev = ref.current?.previousElementSibling;
-    if (!(prev instanceof HTMLElement) || !prev.classList.contains("ios-layer-hidden")) return undefined;
+    const prev = findPreviousStackLayer(ref.current);
+    if (!prev || !prev.classList.contains("ios-layer-hidden")) return undefined;
     prev.setAttribute("data-edge-reveal", "");
     return () => {
       prev.removeAttribute("data-edge-reveal");
     };
-  }, [entering]);
+  }, [entering, revealPreviousOnEnter]);
 
   useEffect(() => {
     const root = ref.current;
@@ -910,7 +914,7 @@ function LayerBox({
       if (hiddenRef.current) return;
       const target = e.target;
       if (target instanceof HTMLElement && root.contains(target)) {
-        scrollOffsetsRef.current.set(target, target.scrollTop);
+        scrollOffsetsRef.current.set(target, { top: target.scrollTop, left: target.scrollLeft });
       }
     };
     let activeWkVideo: HTMLVideoElement | null = null;
@@ -941,12 +945,13 @@ function LayerBox({
     if (hidden) return;
     const saved = scrollOffsetsRef.current;
     if (!saved.size) return;
-    for (const [el, top] of Array.from(saved.entries())) {
+    for (const [el, offset] of Array.from(saved.entries())) {
       if (!el.isConnected) {
         saved.delete(el);
         continue;
       }
-      if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+      if (Math.abs(el.scrollTop - offset.top) > 1) el.scrollTop = offset.top;
+      if (Math.abs(el.scrollLeft - offset.left) > 1) el.scrollLeft = offset.left;
     }
   }, [hidden]);
 
@@ -963,6 +968,7 @@ function LayerBox({
   return (
     <PageCoveredContext.Provider value={hidden || !!onExited}>
       <div ref={ref} inert={inert} aria-hidden={ariaHidden}
+        data-nav-inactive={backgroundBucket ? "" : undefined}
         data-tab-transitioning={tabTransitioning ? "true" : undefined}
         className={boxClass} style={boxStyle}
         onAnimationEnd={(e) => {
@@ -985,14 +991,16 @@ function prefersReducedMotion() {
 
 // pop() stays synchronous for every back path. Only the outgoing visual layer
 // survives, under the same React key, with input, accessibility and work disabled.
-const MobilePageStack = memo(function MobilePageStack({ stack, pop, wide, overlayOpen, fs, profileScope }: {
-  stack: Page[];
+const MobilePageStack = memo(function MobilePageStack({ navStacks, activeBucket, pop, wide, overlayOpen, fs, profileScope }: {
+  navStacks: Record<NavBucket, Page[]>;
+  activeBucket: NavBucket;
   pop: () => void;
   wide: boolean;
   overlayOpen: boolean;
   fs: boolean;
   profileScope: string | null;
 }) {
+  const stack = navStacks[activeBucket];
   const root = stack[0];
   const settings = profileScope && root?.kind === "settings" && !root.section ? root : null;
   const [held, setHeld] = useState<{ page: Page; scope: string } | null>(null);
@@ -1007,24 +1015,38 @@ const MobilePageStack = memo(function MobilePageStack({ stack, pop, wide, overla
   const finish = useCallback(() => {
     setHeld(value => value?.page === exiting ? null : value);
   }, [exiting]);
-  const layers = exiting ? [exiting] : stack;
-  const pages = layers.map((p, i) => {
-    const top = i === layers.length - 1;
-    const interactive = top && !exiting;
-    const enterClass = p === settings ? "hg-settings-enter"
-      : (platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in";
-    return (
-      <LayerBox key={p.key} hidden={!top} inert={!interactive} ariaHidden={!interactive || overlayOpen}
-        revealOnUncover={p.kind !== "feed"}
-        className={`absolute inset-0 bg-bg isolate${exiting ? " hg-settings-exit" : ""}`}
-        enterClass={enterClass}
-        onExited={exiting ? finish : undefined}
-        style={{ zIndex: exiting ? 60 : 30 + i }}
-        swipeBack={p.kind === "feed" ? undefined : { enabled: interactive && !overlayOpen && !fs, onBack: pop }}>
-        <StackPage page={p} onBack={pop} wide={wide} top={interactive} bottomInset={0} overlayOpen={overlayOpen} />
-      </LayerBox>
-    );
-  });
+  const pages: ReactNode[] = [];
+  for (const bucket of NAV_BUCKETS) {
+    if (bucket !== activeBucket) {
+      for (const p of navStacks[bucket]) {
+        pages.push(
+          <LayerBox key={p.key} hidden inert ariaHidden backgroundBucket revealOnUncover={false} revealPreviousOnEnter={false}
+            className="absolute inset-0 bg-bg isolate" style={{ zIndex: 20 }}>
+            <StackPage page={p} onBack={pop} wide={wide} top={false} bottomInset={0} overlayOpen={overlayOpen} />
+          </LayerBox>,
+        );
+      }
+      continue;
+    }
+    const layers = exiting ? [exiting] : stack;
+    layers.forEach((p, i) => {
+      const top = i === layers.length - 1;
+      const interactive = top && !exiting;
+      const enterClass = p === settings ? "hg-settings-enter"
+        : (platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in";
+      pages.push(
+        <LayerBox key={p.key} hidden={!top} inert={!interactive} ariaHidden={!interactive || overlayOpen}
+          revealOnUncover={p.kind !== "feed"}
+          className={`absolute inset-0 bg-bg isolate${exiting ? " hg-settings-exit" : ""}`}
+          enterClass={enterClass}
+          onExited={exiting ? finish : undefined}
+          style={{ zIndex: exiting ? 60 : 30 + i }}
+          swipeBack={p.kind === "feed" ? undefined : { enabled: interactive && !overlayOpen && !fs, onBack: pop }}>
+          <StackPage page={p} onBack={pop} wide={wide} top={interactive} bottomInset={0} overlayOpen={overlayOpen} />
+        </LayerBox>,
+      );
+    });
+  }
   // Swallow repeat taps while the inert page is still covering Profile and its tab bar.
   if (exiting) pages.push(
     <div key="settings-pop-shield" aria-hidden="true" data-tab-swipe-ignore=""
@@ -1293,6 +1315,34 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
     };
   }, [tab, covered, pageActive, sourceScope]);
 
+  const paneScrollOffsetsRef = useRef<Partial<Record<Tab, Map<HTMLElement, { top: number; left: number }>>>>({});
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
+
+  useEffect(() => {
+    const cleanups: (() => void)[] = [];
+    for (const key of ["search", "category", "profile"] as const) {
+      const pane = localPaneElsRef.current[key];
+      if (!pane) continue;
+      const onScroll = (e: Event) => {
+        if (coveredRef.current || tabRef.current !== key) return;
+        const target = e.target;
+        if (!(target instanceof HTMLElement) || !pane.contains(target)) return;
+        let map = paneScrollOffsetsRef.current[key];
+        if (!map) {
+          map = new Map();
+          paneScrollOffsetsRef.current[key] = map;
+        }
+        map.set(target, { top: target.scrollTop, left: target.scrollLeft });
+      };
+      pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      cleanups.push(() => pane.removeEventListener("scroll", onScroll, true));
+    }
+    return () => { cleanups.forEach((fn) => fn()); };
+  }, [sourceScope]);
+
   // Reconcile DOM inert directly after imperative hibernate() mutations so returning
   // to a hibernated tab cannot stay stuck inert when Fiber's memoizedProps.inert stayed false.
   useLayoutEffect(() => {
@@ -1303,6 +1353,19 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
       if (!el) continue;
       const shouldBeInert = covered || (tab !== key && !warmTabsRef.current.has(key) && !inSwipe.includes(key));
       if (el.inert !== shouldBeInert) el.inert = shouldBeInert;
+    }
+    if (!covered && tab !== "home") {
+      const saved = paneScrollOffsetsRef.current[tab];
+      if (saved?.size) {
+        for (const [el, offset] of Array.from(saved.entries())) {
+          if (!el.isConnected) {
+            saved.delete(el);
+            continue;
+          }
+          if (Math.abs(el.scrollTop - offset.top) > 1) el.scrollTop = offset.top;
+          if (Math.abs(el.scrollLeft - offset.left) > 1) el.scrollLeft = offset.left;
+        }
+      }
     }
   }, [tab, covered, pageActive, sourceScope, swiping, swipeVisual.visibleTabs]);
 
@@ -1422,7 +1485,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   sourceOverlayOpen: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { tab, setTab, stack, pop } = useNavigation();
+  const { tab, setTab, stack, navStacks, activeBucket, pop } = useNavigation();
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
   const { activeSource, capabilities, sourceStateStatus } = useSourceState();
@@ -1597,7 +1660,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
     && !duoSideNav;
   const showTabBar = !fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar;
   const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar || androidNavRail ? 0 : (shortLandscape ? 56 : 78);
-  const profileScope = tab === "profile" && activeSource
+  const profileScope = activeBucket === "profile" && activeSource
     ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : null;
   useWarmRootTabs(pageActive && sourceStateStatus !== "loading", availableTabs);
   useWarmSettings(!!profileScope && pageActive);
@@ -1633,7 +1696,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             </DuoSeatedDeckContext.Provider>
           </HomeNavIdleContext.Provider>
 
-          <MobilePageStack stack={stack} pop={pop} wide={wide} profileScope={profileScope}
+          <MobilePageStack navStacks={navStacks} activeBucket={activeBucket} pop={pop} wide={wide} profileScope={profileScope}
             overlayOpen={loginOpen || sourceOverlayOpen} fs={fs} />
 
           {showTabBar &&
@@ -1770,7 +1833,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { stack, pop, openRootPage } = useNavigationStack();
+  const { stack, navStacks, activeBucket, railBucket, pop, openRootPage } = useNavigationStack();
   const { setTab } = useNavigationActions();
   const { fs, setFs, setTheater, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
@@ -1819,9 +1882,9 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
         if (canCategory) targets.push(() => setTab("category"));
         targets.push(() => setTab("profile"));
         if (capabilities.catalog.rankings) {
-          targets.push(() => { if (stack[0]?.kind !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); });
+          targets.push(() => { if (railBucket !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); });
         } else {
-          targets.push(() => { if (stack[0]?.kind !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); });
+          targets.push(() => { if (railBucket !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); });
         }
         const action = targets[Number(e.key) - 1];
         if (action) {
@@ -1832,11 +1895,12 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [stack, topStackKind, pop, setTab, openRootPage, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs, capabilities.home, capabilities.catalog.rankings, canCategory]);
+  }, [stack, railBucket, topStackKind, pop, setTab, openRootPage, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs, capabilities.home, capabilities.catalog.rankings, canCategory]);
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   useWarmRootTabs(pageActive, availableTabs);
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
+  const overlayOpen = loginOpen || sourceOverlayOpen;
 
   return (
     <div className={`absolute inset-0 flex bg-canvas plat-${platform}`}>
@@ -1849,17 +1913,23 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
         {showDemoBanner && <DemoSourceBanner />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <MainTabs wide={wide} pageActive={pageActive} covered={stack.length > 0} bottomInset={14} />
-          {stack.map((p, i) => {
-            const top = i === stack.length - 1;
-            const overlayOpen = loginOpen || sourceOverlayOpen;
-            return (
-              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
-                revealOnUncover={p.kind !== "feed"}
-                className="absolute inset-0 bg-bg isolate" enterClass="win-page-in"
-                style={{ zIndex: 30 + i }}>
-                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} overlayOpen={overlayOpen} />
-              </LayerBox>
-            );
+          {NAV_BUCKETS.map((bucket) => {
+            const bucketStack = navStacks[bucket];
+            const isActiveBucket = bucket === activeBucket;
+            const isRailBucket = bucket === "ranks" || bucket === "settings";
+            return bucketStack.map((p, i) => {
+              const top = isActiveBucket && i === bucketStack.length - 1;
+              return (
+                <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
+                  backgroundBucket={!isActiveBucket}
+                  revealOnUncover={isActiveBucket && p.kind !== "feed"}
+                  revealPreviousOnEnter={isActiveBucket && !(isRailBucket && i === 0)}
+                  className="absolute inset-0 bg-bg isolate" enterClass="win-page-in"
+                  style={{ zIndex: isActiveBucket ? 30 + i : 20 }}>
+                  <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} overlayOpen={overlayOpen} />
+                </LayerBox>
+              );
+            });
           })}
         </div>
         <DesktopQuickLanguageBar baseSuppressed={langBarSuppressed || theater || portraitDocked} />
@@ -2227,11 +2297,11 @@ const TabEffectsBridge = memo(function TabEffectsBridge({
   fs: boolean;
   canHome: boolean;
 }) {
-  const { tab, setTab, stack } = useNavigation();
+  const { tab, railBucket, setTab, stack } = useNavigation();
   tabRef.current = tab;
   const topStackKind = stack[stack.length - 1]?.kind;
   const hasBackConsumer = useHasBackConsumer();
-  const canConsumeBack = hasBackConsumer || rootOverlayOpen || incomingHandoffActive || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
+  const canConsumeBack = hasBackConsumer || rootOverlayOpen || incomingHandoffActive || fs || loginOpen || stack.length > 0 || railBucket !== null || tab !== defaultTab;
 
   const immediateDarkBar = isMobile && (fs || topStackKind === "feed");
   const homeDarkBar = isMobile && tab === "home" && canHome && stack.length === 0;
@@ -2274,8 +2344,8 @@ const TabEffectsBridge = memo(function TabEffectsBridge({
   }, []);
 
   useEffect(() => {
-    if (!availableTabs.includes(tab)) setTab(defaultTab);
-  }, [availableTabs, tab, defaultTab, setTab]);
+    if (railBucket === null && !availableTabs.includes(tab)) setTab(defaultTab);
+  }, [availableTabs, tab, railBucket, defaultTab, setTab]);
   useEffect(() => {
     tracePlayback("navigation.change", { tab, stack: stack.map(p => ({ page: p.kind, key: p.key })), login_open: loginOpen });
   }, [tab, stack, loginOpen]);

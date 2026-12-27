@@ -187,7 +187,7 @@ export const DesktopPinnedSources = memo(function DesktopPinnedSources() {
 
 export const DesktopRail = memo(function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: boolean; onOpenSourceSwitcher?: () => void }) {
   const updateDescription = useId();
-  const { tab, setTab, openRootPage, stack } = useNavigation();
+  const { tab, railBucket, setTab, openRootPage, stack } = useNavigation();
   const { user } = useAccount();
   const { capabilities, activeSource } = useSourceState();
   const homeLongPress = useLongPress({
@@ -197,11 +197,10 @@ export const DesktopRail = memo(function DesktopRail({ collapsed, onOpenSourceSw
     allowKeyboardMenu: true,
   });
   /* 从侧栏进入的栈页（排行榜 / 设置）接管高亮，否则「我的」会一直亮着，看起来不像独立页面 */
-  const root = stack[0];
-  const railPage: "ranks" | "settings" | null =
-    root?.kind === "settings" ? "settings" : root?.kind === "ranks" ? "ranks" : null;
-  const onTab = (key: Tab | "search") => !stack.length && tab === key;
-  const onOriginTab = (key: Tab | "search") => stack.length > 0 && railPage === null && tab === key;
+  const onTab = (key: Tab | "search") => railBucket === null && !stack.length && tab === key;
+  const onOriginTab = (key: Tab | "search") => railBucket === null && stack.length > 0 && tab === key;
+  const onRailRoot = (key: "ranks" | "settings") => railBucket === key && stack.length <= 1;
+  const onRailAncestor = (key: "ranks" | "settings") => railBucket === key && stack.length > 1;
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
   const items: { key: Tab; label: string; Icon: typeof IHome; Filled: typeof IHomeF }[] = [
     ...(capabilities.home ? [{ key: "home" as const, label: tr("nav.home"), Icon: IHome, Filled: IHomeF }] : []),
@@ -254,16 +253,16 @@ export const DesktopRail = memo(function DesktopRail({ collapsed, onOpenSourceSw
             );
           })}
           {capabilities.catalog.rankings && (
-            <Button aria-label={tr("app.rankings")} title={tr("app.rankings")} className={`win-nav-item ${railPage === "ranks" ? "is-selected" : ""}`}
-              aria-current={railPage === "ranks" ? "page" : undefined}
-              onClick={() => { if (railPage !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); }}>
+            <Button aria-label={tr("app.rankings")} title={tr("app.rankings")} className={`win-nav-item ${onRailRoot("ranks") ? "is-selected" : onRailAncestor("ranks") ? "is-ancestor" : ""}`}
+              aria-current={onRailRoot("ranks") ? "page" : undefined}
+              onClick={() => { if (railBucket !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); }}>
               <span className="win-nav-symbol"><ITrophy size={21} strokeWidth={1.7} /></span>
               <span className="win-nav-copy">{tr("app.rankings")}</span>
             </Button>
           )}
-          <Button aria-label={tr("nav.settings")} title={tr("nav.settings")} aria-describedby={updateDescription} className={`win-nav-item ${railPage === "settings" ? "is-selected" : ""}`}
-            aria-current={railPage === "settings" ? "page" : undefined}
-            onClick={() => { if (railPage !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); }}>
+          <Button aria-label={tr("nav.settings")} title={tr("nav.settings")} aria-describedby={updateDescription} className={`win-nav-item ${onRailRoot("settings") ? "is-selected" : onRailAncestor("settings") ? "is-ancestor" : ""}`}
+            aria-current={onRailRoot("settings") ? "page" : undefined}
+            onClick={() => { if (railBucket !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); }}>
             <span className="win-nav-symbol relative"><ISettings size={21} strokeWidth={1.7} /><AppUpdateDot descriptionId={updateDescription} /></span>
             <span className="win-nav-copy">{tr("nav.settings")}</span>
           </Button>

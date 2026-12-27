@@ -41,6 +41,18 @@ function isBlockedTarget(target: EventTarget | null, root: HTMLElement): boolean
   return false;
 }
 
+/** Walk backwards across sibling layers while skipping hidden background navigation buckets. */
+export function findPreviousStackLayer(el: HTMLElement | null): HTMLElement | null {
+  let prev = el?.previousElementSibling ?? null;
+  while (prev) {
+    if (prev instanceof HTMLElement && !prev.hasAttribute("data-nav-inactive")) {
+      return prev;
+    }
+    prev = prev.previousElementSibling;
+  }
+  return null;
+}
+
 /** 移动端子页左缘右滑跟手返回（覆盖鸿蒙分屏/自由窗、iOS/iPadOS 与 Android）。 */
 export function useEdgeSwipeBack(
   ref: RefObject<HTMLDivElement | null>,
@@ -121,8 +133,8 @@ export function useEdgeSwipeBack(
         }
         locked = true;
         el.setAttribute("data-edge-swiping", "");
-        const prev = el.previousElementSibling;
-        if (prev instanceof HTMLElement && prev.classList.contains("ios-layer-hidden")) {
+        const prev = findPreviousStackLayer(el);
+        if (prev && prev.classList.contains("ios-layer-hidden")) {
           revealed = prev;
           revealed.setAttribute("data-edge-reveal", "");
         }
