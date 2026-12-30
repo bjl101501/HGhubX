@@ -1566,6 +1566,24 @@ html[data-desktop-fs="true"] .ext-popout-surface {
   cursor: default;
 }
 
+/* Sidebar divider separating core navigation from desktop extension entries */
+.ext-nav-divider {
+  position: relative;
+  height: 1px;
+  margin: 8px 10px 6px;
+  background: color-mix(in srgb, var(--p-on) 18%, transparent);
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+html.theme-light .ext-nav-divider {
+  background: color-mix(in srgb, var(--p-on) 16%, transparent);
+}
+
+.win-sidebar.is-compact .ext-nav-divider {
+  margin: 8px 10px 6px;
+}
+
 /* Source Hub Modal */
 .ext-hub-modal {
   display: flex;
@@ -1938,11 +1956,17 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 
 .ext-hub-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
+  .ext-hub-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
   .ext-hub-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1951,8 +1975,8 @@ html[data-desktop-fs="true"] .ext-popout-surface {
 .ext-hub-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 7px;
+  padding: 11px 12px;
   border-radius: 13px;
   background: var(--p-s2);
   border: 1px solid var(--ios-edge);

@@ -1054,6 +1054,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                             &v_named,
                             Some(&a_named),
                             &muxed,
+                            Some(&cancel),
                         )
                         .is_ok()
                         {
@@ -1064,6 +1065,9 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                         } else {
                             let _ = fs::remove_file(&muxed);
                             let _ = fs::remove_file(&a_named);
+                            if cancel.load(Ordering::Acquire) {
+                                return Err(i18n_err::key("error.extDownloadCancelled"));
+                            }
                             v_named
                         }
                     } else {
@@ -1130,13 +1134,23 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
             if merge::sniff_container(&src) == merge::ContainerKind::MpegTs {
                 if let Some(det) = merge::detect_ffmpeg_with_custom(custom_ffmpeg.as_deref()) {
                     let mp4_out = single_stem.with_extension("mp4");
-                    if merge::remux_single_with_ffmpeg_if_possible(&det.path, &src, None, &mp4_out)
-                        .is_ok()
+                    if merge::remux_single_with_ffmpeg_if_possible(
+                        &det.path,
+                        &src,
+                        None,
+                        &mp4_out,
+                        Some(&cancel),
+                    )
+                    .is_ok()
                     {
                         if !keep_cache {
                             let _ = fs::remove_file(&src);
                         }
                         return Ok((mp4_out, false, None, true));
+                    }
+                    if cancel.load(Ordering::Acquire) {
+                        let _ = fs::remove_file(&mp4_out);
+                        return Err(i18n_err::key("error.extDownloadCancelled"));
                     }
                 }
             }
@@ -1170,13 +1184,17 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         let files_for_pending = files_for_merge.clone();
         let out_stem_for_pending = out_stem.clone();
         let fallback_for_pending = fallback_dir.clone();
+        let work_dir_for_merge = work_dir.clone();
+        let cancel_for_merge = Arc::clone(&cancel);
         let outcome = tokio::task::spawn_blocking(move || {
             merge::merge_episode_files(
                 &files_for_merge,
                 &out_stem,
+                &work_dir_for_merge,
                 &fallback_dir,
                 custom_ffmpeg.as_deref(),
                 keep_cache,
+                Some(&cancel_for_merge),
             )
         })
         .await
@@ -1550,6 +1568,7 @@ pub async fn download_confirm_transcode(
         let target_mp4 = out_stem.with_extension("mp4");
         let target_mp4_run = target_mp4.clone();
         let files_run = episode_files.clone();
+        let work_dir_run = work_dir.clone();
         let plan_run = plan.clone();
         let cancel_run = Arc::clone(&transcode_cancel);
         let app_progress = app_handle.clone();
@@ -1560,9 +1579,13 @@ pub async fn download_confirm_transcode(
                 &ffmpeg_path,
                 &files_run,
                 &target_mp4_run,
+                &work_dir_run,
                 &plan_run,
                 &cancel_run,
                 |done_idx, total| {
+                    if cancel_run.load(Ordering::Acquire) {
+                        return;
+                    }
                     let frac = if total > 0 {
                         0.05 + (done_idx as f64 / total as f64) * 0.88
                     } else {
@@ -1585,6 +1608,9 @@ pub async fn download_confirm_transcode(
             st.transcode_cancels.remove(&task_id);
             st.keep_episode_cache
         };
+        if res.is_err() {
+            let _ = fs::remove_file(&target_mp4);
+        }
         cleanup_partial_work_files(&work_dir);
         if res.is_ok() && !keep_cache_now {
             for f in &episode_files {

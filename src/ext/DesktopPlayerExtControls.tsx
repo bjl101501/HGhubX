@@ -743,19 +743,22 @@ export function DesktopSourceHubRailItem() {
     : 0;
 
   return (
-    <Button
-      aria-label={tr("ext.sourceHubNav")}
-      title={tr("ext.sourceHubNav")}
-      className={`win-nav-item ${hub.open ? "is-selected" : ""}`}
-      onClick={() => openSourceHub()}
-    >
-      <span className="win-nav-symbol relative">
-        <ISourceHub size={20} strokeWidth={1.7} />
-        {updatableCount > 0 && (
-          <span className="win-nav-badge">{updatableCount > 99 ? "99+" : updatableCount}</span>
-        )}
-      </span>
-      <span className="win-nav-copy">{tr("ext.sourceHubNav")}</span>
-    </Button>
+    <>
+      <div className="ext-nav-divider" role="separator" aria-hidden="true" />
+      <Button
+        aria-label={tr("ext.sourceHubNav")}
+        title={tr("ext.sourceHubNav")}
+        className={`win-nav-item ${hub.open ? "is-selected" : ""}`}
+        onClick={() => openSourceHub()}
+      >
+        <span className="win-nav-symbol relative">
+          <ISourceHub size={20} strokeWidth={1.7} />
+          {updatableCount > 0 && (
+            <span className="win-nav-badge">{updatableCount > 99 ? "99+" : updatableCount}</span>
+          )}
+        </span>
+        <span className="win-nav-copy">{tr("ext.sourceHubNav")}</span>
+      </Button>
+    </>
   );
 }

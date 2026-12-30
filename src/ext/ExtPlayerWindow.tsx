@@ -746,6 +746,12 @@ export default function ExtPlayerWindow() {
     }).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (err) {
+      syncStateToHost(true, { reveal: true });
+    }
+  }, [err, syncStateToHost]);
+
   const reportHistoryToHost = useCallback((timeSec: number, durSec: number, epOverride?: number) => {
     const s = sessionRef.current;
     if (!s || s.kind !== "video" || s.videoId <= 0 || durSec <= 0) return;
@@ -1965,6 +1971,8 @@ export default function ExtPlayerWindow() {
                     height: mediaEl.videoHeight,
                   }).catch(() => {});
                 }
+              } else {
+                syncStateToHost(true, { paused: false, reveal: true });
               }
               syncStateToHost(true, { paused: false });
               prefetchNextMedia();
@@ -1981,6 +1989,7 @@ export default function ExtPlayerWindow() {
               if (quality.tryFallback()) return;
               setErr(msg);
               setWaiting(false);
+              syncStateToHost(true, { reveal: true });
             }}
             onSeeked={() => {
               const cur = videoRef.current?.el()?.currentTime;

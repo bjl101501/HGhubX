@@ -201,6 +201,62 @@ fn probe_ffmpeg_binary(path: &Path) -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
+fn run_cancellable_ffmpeg(
+    cmd: &mut Command,
+    cancel: Option<&AtomicBool>,
+) -> Result<std::process::Output, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(i18n_err::key("error.extDownloadCancelled"));
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(cmd);
+
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            return Err(i18n_err::key("error.extDownloadCancelled"));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stderr = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                return Ok(std::process::Output {
+                    status,
+                    stdout: Vec::new(),
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
 pub(super) fn sniff_container(path: &Path) -> ContainerKind {
     let Ok(mut f) = File::open(path) else {
         return ContainerKind::Unknown;
@@ -840,6 +896,7 @@ fn run_ffmpeg_single_remux_once(
     is_ts_input: bool,
     use_adts_bsf: bool,
     hevc_tag: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y").arg("-v").arg("error");
@@ -862,15 +919,15 @@ fn run_ffmpeg_single_remux_once(
     if hevc_tag {
         cmd.arg("-tag:v").arg("hvc1");
     }
-    cmd.arg("-movflags")
-        .arg("+faststart")
-        .arg(output_mp4)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    configure_silent_command(&mut cmd);
+    cmd.arg("-movflags").arg("+faststart").arg(output_mp4);
 
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = match run_cancellable_ffmpeg(&mut cmd, cancel) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(output_mp4);
+            return Err(e);
+        }
+    };
     if out.status.success() && output_mp4.is_file() {
         return Ok(());
     }
@@ -888,6 +945,7 @@ pub(super) fn remux_single_with_ffmpeg_if_possible(
     video_path: &Path,
     audio_path: Option<&Path>,
     output_mp4: &Path,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let is_ts = sniff_container(video_path) == ContainerKind::MpegTs;
     let probe = probe_media_info(video_path, Some(ffmpeg));
@@ -898,14 +956,14 @@ pub(super) fn remux_single_with_ffmpeg_if_possible(
     }
 
     let first_res = run_ffmpeg_single_remux_once(
-        ffmpeg, video_path, audio_path, output_mp4, is_ts, is_ts, is_hevc,
+        ffmpeg, video_path, audio_path, output_mp4, is_ts, is_ts, is_hevc, cancel,
     );
     let run_res = match first_res {
         Ok(()) => Ok(()),
-        Err(first_err) if is_ts => {
+        Err(first_err) if is_ts && !cancel.is_some_and(|c| c.load(Ordering::Acquire)) => {
             // Retry without aac_adtstoasc in case the stream has no audio or non-AAC audio.
             run_ffmpeg_single_remux_once(
-                ffmpeg, video_path, audio_path, output_mp4, is_ts, false, is_hevc,
+                ffmpeg, video_path, audio_path, output_mp4, is_ts, false, is_hevc, cancel,
             )
             .map_err(|_| first_err)
         }
@@ -946,6 +1004,7 @@ fn run_ffmpeg_concat_once(
     is_ts_input: bool,
     bsf_adts: bool,
     hevc_tag: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y").arg("-v").arg("error");
@@ -971,15 +1030,15 @@ fn run_ffmpeg_concat_once(
     if hevc_tag {
         cmd.arg("-tag:v").arg("hvc1");
     }
-    cmd.arg("-movflags")
-        .arg("+faststart")
-        .arg(output_mp4)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    configure_silent_command(&mut cmd);
+    cmd.arg("-movflags").arg("+faststart").arg(output_mp4);
 
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = match run_cancellable_ffmpeg(&mut cmd, cancel) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(output_mp4);
+            return Err(e);
+        }
+    };
     if out.status.success() && output_mp4.is_file() {
         return Ok(());
     }
@@ -996,12 +1055,14 @@ fn run_ffmpeg_concat(
     ffmpeg: &Path,
     inputs: &[PathBuf],
     output_mp4: &Path,
+    temp_dir: &Path,
     is_ts_input: bool,
     hevc_tag: bool,
     expected_duration_secs: Option<f64>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
-    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
-    let list_path = parent.join(format!(
+    let _ = fs::create_dir_all(temp_dir);
+    let list_path = temp_dir.join(format!(
         ".hgdl-concat-{}-{}.txt",
         std::process::id(),
         std::time::SystemTime::now()
@@ -1011,11 +1072,13 @@ fn run_ffmpeg_concat(
     ));
     write_ffmpeg_concat_list(&list_path, inputs)?;
 
-    let first_res = run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, is_ts_input, is_ts_input, hevc_tag);
+    let first_res = run_ffmpeg_concat_once(
+        ffmpeg, &list_path, output_mp4, is_ts_input, is_ts_input, hevc_tag, cancel,
+    );
     let run_res = match first_res {
         Ok(()) => Ok(()),
-        Err(first_err) if is_ts_input => {
-            run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, is_ts_input, false, hevc_tag)
+        Err(first_err) if is_ts_input && !cancel.is_some_and(|c| c.load(Ordering::Acquire)) => {
+            run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, is_ts_input, false, hevc_tag, cancel)
                 .map_err(|_| first_err)
         }
         Err(e) => Err(e),
@@ -1035,6 +1098,7 @@ fn run_ffmpeg_episode_to_normalized_ts(
     input: &Path,
     output_ts: &Path,
     video_codec: &str,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let is_ts = sniff_container(input) == ContainerKind::MpegTs;
     let bsf = if is_ts {
@@ -1066,13 +1130,15 @@ fn run_ffmpeg_episode_to_normalized_ts(
         .arg("0")
         .arg("-f")
         .arg("mpegts")
-        .arg(output_ts)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    configure_silent_command(&mut cmd);
+        .arg(output_ts);
 
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = match run_cancellable_ffmpeg(&mut cmd, cancel) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(output_ts);
+            return Err(e);
+        }
+    };
     if out.status.success() && output_ts.is_file() && fs::metadata(output_ts).is_ok_and(|m| m.len() > 0) {
         return Ok(());
     }
@@ -1090,6 +1156,7 @@ fn run_ffmpeg_episode_to_normalized_mp4(
     input: &Path,
     output_mp4: &Path,
     hevc_tag: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y")
@@ -1110,15 +1177,15 @@ fn run_ffmpeg_episode_to_normalized_mp4(
     if hevc_tag {
         cmd.arg("-tag:v").arg("hvc1");
     }
-    cmd.arg("-movflags")
-        .arg("+faststart")
-        .arg(output_mp4)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    configure_silent_command(&mut cmd);
+    cmd.arg("-movflags").arg("+faststart").arg(output_mp4);
 
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = match run_cancellable_ffmpeg(&mut cmd, cancel) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(output_mp4);
+            return Err(e);
+        }
+    };
     if out.status.success() && output_mp4.is_file() && fs::metadata(output_mp4).is_ok_and(|m| m.len() > 0) {
         return Ok(());
     }
@@ -1135,10 +1202,12 @@ fn merge_via_normalized_ts_and_remux(
     ffmpeg: &Path,
     episode_files: &[PathBuf],
     output_mp4: &Path,
+    temp_dir: &Path,
     video_codec: &str,
     expected_duration_secs: Option<f64>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
-    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
+    let _ = fs::create_dir_all(temp_dir);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -1157,8 +1226,8 @@ fn merge_via_normalized_ts_and_remux(
     };
 
     for (idx, ep) in episode_files.iter().enumerate() {
-        let tmp = parent.join(format!(".hgdl-norm-{pid}-{stamp}-{idx}.ts"));
-        if let Err(err) = run_ffmpeg_episode_to_normalized_ts(ffmpeg, ep, &tmp, video_codec) {
+        let tmp = temp_dir.join(format!(".hgdl-norm-{pid}-{stamp}-{idx}.ts"));
+        if let Err(err) = run_ffmpeg_episode_to_normalized_ts(ffmpeg, ep, &tmp, video_codec, cancel) {
             cleanup(&temp_ts_files, None);
             return Err(err);
         }
@@ -1166,7 +1235,12 @@ fn merge_via_normalized_ts_and_remux(
         norm_inputs.push(tmp);
     }
 
-    let tmp_merged_ts = parent.join(format!(".hgdl-norm-merged-{pid}-{stamp}.ts"));
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        cleanup(&temp_ts_files, None);
+        return Err(i18n_err::key("error.extDownloadCancelled"));
+    }
+
+    let tmp_merged_ts = temp_dir.join(format!(".hgdl-norm-merged-{pid}-{stamp}.ts"));
     let expected_non_null = match merge_mpeg_ts_files(&norm_inputs, &tmp_merged_ts) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -1177,14 +1251,17 @@ fn merge_via_normalized_ts_and_remux(
 
     let hevc_tag = video_codec == "hevc";
     let first_remux = run_ffmpeg_single_remux_once(
-        ffmpeg, &tmp_merged_ts, None, output_mp4, true, true, hevc_tag,
+        ffmpeg, &tmp_merged_ts, None, output_mp4, true, true, hevc_tag, cancel,
     );
     let remux_res = match first_remux {
         Ok(()) => Ok(()),
-        Err(first_err) => run_ffmpeg_single_remux_once(
-            ffmpeg, &tmp_merged_ts, None, output_mp4, true, false, hevc_tag,
-        )
-        .map_err(|_| first_err),
+        Err(first_err) if !cancel.is_some_and(|c| c.load(Ordering::Acquire)) => {
+            run_ffmpeg_single_remux_once(
+                ffmpeg, &tmp_merged_ts, None, output_mp4, true, false, hevc_tag, cancel,
+            )
+            .map_err(|_| first_err)
+        }
+        Err(e) => Err(e),
     };
     cleanup(&temp_ts_files, Some(&tmp_merged_ts));
     remux_res?;
@@ -1207,10 +1284,12 @@ fn merge_via_normalized_mp4_concat(
     ffmpeg: &Path,
     episode_files: &[PathBuf],
     output_mp4: &Path,
+    temp_dir: &Path,
     hevc_tag: bool,
     expected_duration_secs: Option<f64>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
-    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
+    let _ = fs::create_dir_all(temp_dir);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -1219,8 +1298,8 @@ fn merge_via_normalized_mp4_concat(
     let mut norm_files: Vec<PathBuf> = Vec::with_capacity(episode_files.len());
 
     for (idx, ep) in episode_files.iter().enumerate() {
-        let tmp = parent.join(format!(".hgdl-norm-{pid}-{stamp}-{idx}.mp4"));
-        if let Err(err) = run_ffmpeg_episode_to_normalized_mp4(ffmpeg, ep, &tmp, hevc_tag) {
+        let tmp = temp_dir.join(format!(".hgdl-norm-{pid}-{stamp}-{idx}.mp4"));
+        if let Err(err) = run_ffmpeg_episode_to_normalized_mp4(ffmpeg, ep, &tmp, hevc_tag, cancel) {
             for p in &norm_files {
                 let _ = fs::remove_file(p);
             }
@@ -1229,7 +1308,16 @@ fn merge_via_normalized_mp4_concat(
         norm_files.push(tmp);
     }
 
-    let res = run_ffmpeg_concat(ffmpeg, &norm_files, output_mp4, false, hevc_tag, expected_duration_secs);
+    let res = run_ffmpeg_concat(
+        ffmpeg,
+        &norm_files,
+        output_mp4,
+        temp_dir,
+        false,
+        hevc_tag,
+        expected_duration_secs,
+        cancel,
+    );
     for p in &norm_files {
         let _ = fs::remove_file(p);
     }
@@ -1239,12 +1327,17 @@ fn merge_via_normalized_mp4_concat(
 pub(super) fn merge_episode_files(
     episode_files: &[PathBuf],
     output_base_without_ext: &Path,
+    work_dir: &Path,
     fallback_dir: &Path,
     ffmpeg_custom_path: Option<&str>,
     keep_source_files: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<MergeOutcome, String> {
     if episode_files.is_empty() {
         return Err(i18n_err::key("error.extDownloadNoSegments"));
+    }
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(i18n_err::key("error.extDownloadCancelled"));
     }
     if episode_files.len() == 1 {
         let src = &episode_files[0];
@@ -1327,9 +1420,11 @@ pub(super) fn merge_episode_files(
                 &det.path,
                 episode_files,
                 &target_mp4,
+                work_dir,
                 all_ts,
                 is_hevc_series,
                 expected_duration_secs,
+                cancel,
             ) {
                 Ok(()) => {
                     return Ok(MergeOutcome::SingleFile {
@@ -1338,6 +1433,9 @@ pub(super) fn merge_episode_files(
                     });
                 }
                 Err(err) => {
+                    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                        return Err(i18n_err::key("error.extDownloadCancelled"));
+                    }
                     last_err = Some(err);
                 }
             }
@@ -1346,21 +1444,34 @@ pub(super) fn merge_episode_files(
         // For TS inputs whose direct concat failed or violated duration/size checks,
         // rebuild a cleanly resynced & timestamp-rebased TS stream, then remux to MP4.
         if all_ts && streams_compatible {
-            let tmp_ts = output_base_without_ext.with_extension("tmp-merge.ts");
+            let _ = fs::create_dir_all(work_dir);
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_ts = work_dir.join(format!(
+                ".hgdl-merge-{}-{stamp}.tmp-merge.ts",
+                std::process::id()
+            ));
             match merge_mpeg_ts_files(episode_files, &tmp_ts) {
                 Ok(expected_non_null) => {
                     let min_mp4_bytes = expected_non_null.saturating_mul(75) / 100;
-                    let remux_ok =
-                        remux_single_with_ffmpeg_if_possible(&det.path, &tmp_ts, None, &target_mp4)
-                            .and_then(|()| {
-                                verify_merged_output(
-                                    episode_files,
-                                    &target_mp4,
-                                    Some(min_mp4_bytes),
-                                    expected_duration_secs,
-                                    Some(&det.path),
-                                )
-                            });
+                    let remux_ok = remux_single_with_ffmpeg_if_possible(
+                        &det.path,
+                        &tmp_ts,
+                        None,
+                        &target_mp4,
+                        cancel,
+                    )
+                    .and_then(|()| {
+                        verify_merged_output(
+                            episode_files,
+                            &target_mp4,
+                            Some(min_mp4_bytes),
+                            expected_duration_secs,
+                            Some(&det.path),
+                        )
+                    });
                     let _ = fs::remove_file(&tmp_ts);
                     match remux_ok {
                         Ok(()) => {
@@ -1371,6 +1482,9 @@ pub(super) fn merge_episode_files(
                         }
                         Err(err) => {
                             let _ = fs::remove_file(&target_mp4);
+                            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                                return Err(i18n_err::key("error.extDownloadCancelled"));
+                            }
                             last_err = Some(err);
                         }
                     }
@@ -1391,8 +1505,10 @@ pub(super) fn merge_episode_files(
                     &det.path,
                     episode_files,
                     &target_mp4,
+                    work_dir,
                     vc,
                     expected_duration_secs,
+                    cancel,
                 ) {
                     Ok(()) => {
                         return Ok(MergeOutcome::SingleFile {
@@ -1402,6 +1518,9 @@ pub(super) fn merge_episode_files(
                     }
                     Err(err) => {
                         let _ = fs::remove_file(&target_mp4);
+                        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                            return Err(i18n_err::key("error.extDownloadCancelled"));
+                        }
                         last_err = Some(err);
                     }
                 }
@@ -1411,8 +1530,10 @@ pub(super) fn merge_episode_files(
                     &det.path,
                     episode_files,
                     &target_mp4,
+                    work_dir,
                     is_hevc_series,
                     expected_duration_secs,
+                    cancel,
                 ) {
                     Ok(()) => {
                         return Ok(MergeOutcome::SingleFile {
@@ -1422,6 +1543,9 @@ pub(super) fn merge_episode_files(
                     }
                     Err(err) => {
                         let _ = fs::remove_file(&target_mp4);
+                        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                            return Err(i18n_err::key("error.extDownloadCancelled"));
+                        }
                         last_err = Some(err);
                     }
                 }
@@ -1429,6 +1553,10 @@ pub(super) fn merge_episode_files(
         } else if !streams_compatible {
             last_err = Some("episode codecs, resolutions, or audio parameters differ".to_string());
         }
+    }
+
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(i18n_err::key("error.extDownloadCancelled"));
     }
 
     let rust_res = if !streams_compatible {
@@ -1514,7 +1642,7 @@ pub(super) fn merge_episode_files(
     }
 }
 
-fn ffmpeg_has_encoder(ffmpeg: &Path, encoder: &str) -> bool {
+fn query_ffmpeg_encoders(ffmpeg: &Path) -> HashSet<String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-hide_banner")
         .arg("-encoders")
@@ -1523,17 +1651,159 @@ fn ffmpeg_has_encoder(ffmpeg: &Path, encoder: &str) -> bool {
         .stderr(std::process::Stdio::null());
     configure_silent_command(&mut cmd);
     let Ok(out) = cmd.output() else {
-        return false;
+        return HashSet::new();
     };
     if !out.status.success() {
-        return false;
+        return HashSet::new();
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout.lines().any(|line| {
-        line.split_whitespace()
-            .nth(1)
-            .is_some_and(|name| name == encoder)
-    })
+    stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_string))
+        .collect()
+}
+
+fn preferred_video_encoders(target_codec: &str) -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        if target_codec == "hevc" {
+            &["hevc_videotoolbox", "libx265"]
+        } else {
+            &["h264_videotoolbox", "libx264"]
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if target_codec == "hevc" {
+            &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]
+        } else {
+            &["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
+        }
+    }
+}
+
+fn select_video_encoder_chain(
+    target_codec: &str,
+    available: &HashSet<String>,
+) -> Vec<&'static str> {
+    let cpu_fallback = if target_codec == "hevc" {
+        "libx265"
+    } else {
+        "libx264"
+    };
+    let mut chain: Vec<&'static str> = preferred_video_encoders(target_codec)
+        .iter()
+        .copied()
+        .filter(|enc| available.is_empty() || available.contains(*enc))
+        .collect();
+    if !chain.contains(&cpu_fallback) {
+        chain.push(cpu_fallback);
+    }
+    chain
+}
+
+fn apply_video_encoder_args(cmd: &mut Command, encoder: &str) {
+    match encoder {
+        "hevc_nvenc" => {
+            cmd.arg("-c:v")
+                .arg("hevc_nvenc")
+                .arg("-preset")
+                .arg("p4")
+                .arg("-rc")
+                .arg("vbr")
+                .arg("-cq")
+                .arg("20")
+                .arg("-b:v")
+                .arg("0")
+                .arg("-tag:v")
+                .arg("hvc1");
+        }
+        "hevc_qsv" => {
+            cmd.arg("-c:v")
+                .arg("hevc_qsv")
+                .arg("-preset")
+                .arg("medium")
+                .arg("-global_quality")
+                .arg("20")
+                .arg("-tag:v")
+                .arg("hvc1");
+        }
+        "hevc_amf" => {
+            cmd.arg("-c:v")
+                .arg("hevc_amf")
+                .arg("-quality")
+                .arg("balanced")
+                .arg("-rc")
+                .arg("cqp")
+                .arg("-qp_i")
+                .arg("20")
+                .arg("-qp_p")
+                .arg("20")
+                .arg("-tag:v")
+                .arg("hvc1");
+        }
+        "hevc_videotoolbox" => {
+            cmd.arg("-c:v")
+                .arg("hevc_videotoolbox")
+                .arg("-q:v")
+                .arg("65")
+                .arg("-tag:v")
+                .arg("hvc1");
+        }
+        "libx265" => {
+            cmd.arg("-c:v")
+                .arg("libx265")
+                .arg("-crf")
+                .arg("20")
+                .arg("-preset")
+                .arg("fast")
+                .arg("-tag:v")
+                .arg("hvc1");
+        }
+        "h264_nvenc" => {
+            cmd.arg("-c:v")
+                .arg("h264_nvenc")
+                .arg("-preset")
+                .arg("p4")
+                .arg("-rc")
+                .arg("vbr")
+                .arg("-cq")
+                .arg("19")
+                .arg("-b:v")
+                .arg("0");
+        }
+        "h264_qsv" => {
+            cmd.arg("-c:v")
+                .arg("h264_qsv")
+                .arg("-preset")
+                .arg("medium")
+                .arg("-global_quality")
+                .arg("19");
+        }
+        "h264_amf" => {
+            cmd.arg("-c:v")
+                .arg("h264_amf")
+                .arg("-quality")
+                .arg("balanced")
+                .arg("-rc")
+                .arg("cqp")
+                .arg("-qp_i")
+                .arg("19")
+                .arg("-qp_p")
+                .arg("19");
+        }
+        "h264_videotoolbox" => {
+            cmd.arg("-c:v").arg("h264_videotoolbox").arg("-q:v").arg("65");
+        }
+        _ => {
+            cmd.arg("-c:v")
+                .arg("libx264")
+                .arg("-crf")
+                .arg("18")
+                .arg("-preset")
+                .arg("veryfast");
+        }
+    }
 }
 
 fn round_even_dim(val: u32, fallback: u32) -> u32 {
@@ -1629,7 +1899,13 @@ fn build_transcode_plan(
     let target_width = round_even_dim(best_w, 1920);
     let target_height = round_even_dim(best_h, 1080);
     let target_fps = normalize_target_fps(best_fps);
-    let can_hevc = has_hevc && ffmpeg.is_none_or(|ff| ffmpeg_has_encoder(ff, "libx265"));
+    let can_hevc = has_hevc
+        && ffmpeg.is_none_or(|ff| {
+            let avail = query_ffmpeg_encoders(ff);
+            preferred_video_encoders("hevc")
+                .iter()
+                .any(|enc| avail.contains(*enc))
+        });
     let target_video_codec = if can_hevc {
         "hevc".to_string()
     } else {
@@ -1674,12 +1950,14 @@ fn build_transcode_plan(
     plan
 }
 
-fn transcode_episode_to_target(
+fn transcode_episode_with_encoder(
     ffmpeg: &Path,
     input: &Path,
     output_mp4: &Path,
     plan: &TranscodePlan,
     has_audio_in_source: bool,
+    encoder: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let w = plan.target_width;
     let h = plan.target_height;
@@ -1717,23 +1995,7 @@ fn transcode_episode_to_target(
     }
 
     cmd.arg("-vf").arg(&vf);
-    if plan.target_video_codec == "hevc" {
-        cmd.arg("-c:v")
-            .arg("libx265")
-            .arg("-crf")
-            .arg("20")
-            .arg("-preset")
-            .arg("fast")
-            .arg("-tag:v")
-            .arg("hvc1");
-    } else {
-        cmd.arg("-c:v")
-            .arg("libx264")
-            .arg("-crf")
-            .arg("18")
-            .arg("-preset")
-            .arg("veryfast");
-    }
+    apply_video_encoder_args(&mut cmd, encoder);
 
     cmd.arg("-c:a")
         .arg("aac")
@@ -1749,13 +2011,15 @@ fn transcode_episode_to_target(
         .arg("make_zero")
         .arg("-movflags")
         .arg("+faststart")
-        .arg(output_mp4)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    configure_silent_command(&mut cmd);
+        .arg(output_mp4);
 
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = match run_cancellable_ffmpeg(&mut cmd, Some(cancel)) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(output_mp4);
+            return Err(e);
+        }
+    };
     if out.status.success()
         && output_mp4.is_file()
         && fs::metadata(output_mp4).is_ok_and(|m| m.len() > 0)
@@ -1765,16 +2029,60 @@ fn transcode_episode_to_target(
     let _ = fs::remove_file(output_mp4);
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     Err(if err.is_empty() {
-        "ffmpeg transcode failed".to_string()
+        format!("ffmpeg transcode failed ({encoder})")
     } else {
         err
     })
+}
+
+fn transcode_episode_to_target(
+    ffmpeg: &Path,
+    input: &Path,
+    output_mp4: &Path,
+    plan: &TranscodePlan,
+    has_audio_in_source: bool,
+    encoder_chain: &[&str],
+    active_encoder_idx: &mut usize,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let start = (*active_encoder_idx).min(encoder_chain.len().saturating_sub(1));
+    let mut last_err = "ffmpeg transcode failed".to_string();
+    for (offset, &encoder) in encoder_chain[start..].iter().enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            let _ = fs::remove_file(output_mp4);
+            return Err(i18n_err::key("error.extDownloadCancelled"));
+        }
+        match transcode_episode_with_encoder(
+            ffmpeg,
+            input,
+            output_mp4,
+            plan,
+            has_audio_in_source,
+            encoder,
+            cancel,
+        ) {
+            Ok(()) => {
+                *active_encoder_idx = start + offset;
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = fs::remove_file(output_mp4);
+                if cancel.load(Ordering::Acquire) {
+                    return Err(i18n_err::key("error.extDownloadCancelled"));
+                }
+                last_err = err;
+                *active_encoder_idx = (start + offset + 1).min(encoder_chain.len().saturating_sub(1));
+            }
+        }
+    }
+    Err(last_err)
 }
 
 pub(super) fn transcode_and_merge_to_highest<F>(
     ffmpeg: &Path,
     episode_files: &[PathBuf],
     output_mp4: &Path,
+    work_dir: &Path,
     plan: &TranscodePlan,
     cancel: &AtomicBool,
     mut on_episode_progress: F,
@@ -1785,14 +2093,17 @@ where
     if episode_files.is_empty() {
         return Err(i18n_err::key("error.extDownloadNoSegments"));
     }
-    let parent = output_mp4
-        .parent()
-        .ok_or_else(|| "missing output dir".to_string())?;
+    fs::create_dir_all(work_dir)
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let pid = std::process::id();
+
+    let available_encoders = query_ffmpeg_encoders(ffmpeg);
+    let encoder_chain = select_video_encoder_chain(&plan.target_video_codec, &available_encoders);
+    let mut active_encoder_idx: usize = 0;
 
     let probes: Vec<MediaProbeInfo> = episode_files
         .iter()
@@ -1826,10 +2137,17 @@ where
             ready_files.push(ep.clone());
             copied_indices.push(idx);
         } else {
-            let tmp = parent.join(format!(".hgdl-xc-{pid}-{stamp}-{idx}.mp4"));
-            if let Err(err) =
-                transcode_episode_to_target(ffmpeg, ep, &tmp, plan, probe.audio_codec.is_some())
-            {
+            let tmp = work_dir.join(format!(".hgdl-xc-{pid}-{stamp}-{idx}.mp4"));
+            if let Err(err) = transcode_episode_to_target(
+                ffmpeg,
+                ep,
+                &tmp,
+                plan,
+                probe.audio_codec.is_some(),
+                &encoder_chain,
+                &mut active_encoder_idx,
+                cancel,
+            ) {
                 cleanup(&temp_files);
                 return Err(err);
             }
@@ -1850,17 +2168,24 @@ where
         ffmpeg,
         &ready_files,
         output_mp4,
+        work_dir,
         &plan.target_video_codec,
         expected_duration_secs,
+        Some(cancel),
     )
-    .or_else(|_| {
+    .or_else(|first_err| {
         let _ = fs::remove_file(output_mp4);
+        if cancel.load(Ordering::Acquire) {
+            return Err(first_err);
+        }
         merge_via_normalized_mp4_concat(
             ffmpeg,
             &ready_files,
             output_mp4,
+            work_dir,
             hevc_tag,
             expected_duration_secs,
+            Some(cancel),
         )
     });
 
@@ -1868,22 +2193,31 @@ where
         cleanup(&temp_files);
         return Ok(());
     }
+    if cancel.load(Ordering::Acquire) {
+        let _ = fs::remove_file(output_mp4);
+        cleanup(&temp_files);
+        return Err(i18n_err::key("error.extDownloadCancelled"));
+    }
 
     // If copied high-quality episodes still had incompatible parameter sets with transcoded episodes,
     // normalize those remaining episodes to the exact same encoder profile and concat cleanly.
     if !copied_indices.is_empty() {
         for idx in copied_indices {
             if cancel.load(Ordering::Acquire) {
+                let _ = fs::remove_file(output_mp4);
                 cleanup(&temp_files);
                 return Err(i18n_err::key("error.extDownloadCancelled"));
             }
-            let tmp = parent.join(format!(".hgdl-xc-all-{pid}-{stamp}-{idx}.mp4"));
+            let tmp = work_dir.join(format!(".hgdl-xc-all-{pid}-{stamp}-{idx}.mp4"));
             if let Err(err) = transcode_episode_to_target(
                 ffmpeg,
                 &episode_files[idx],
                 &tmp,
                 plan,
                 probes[idx].audio_codec.is_some(),
+                &encoder_chain,
+                &mut active_encoder_idx,
+                cancel,
             ) {
                 cleanup(&temp_files);
                 return Err(err);
@@ -1896,18 +2230,25 @@ where
             ffmpeg,
             &ready_files,
             output_mp4,
+            work_dir,
             false,
             hevc_tag,
             expected_duration_secs,
+            Some(cancel),
         )
-        .or_else(|_| {
+        .or_else(|first_err| {
             let _ = fs::remove_file(output_mp4);
+            if cancel.load(Ordering::Acquire) {
+                return Err(first_err);
+            }
             merge_via_normalized_ts_and_remux(
                 ffmpeg,
                 &ready_files,
                 output_mp4,
+                work_dir,
                 &plan.target_video_codec,
                 expected_duration_secs,
+                Some(cancel),
             )
         });
         cleanup(&temp_files);
@@ -3790,6 +4131,60 @@ mod transcode_plan_tests {
         assert_eq!(plan.total_episodes, 2);
         assert!(plan.reason_detail.contains("1280x720"));
         assert!(plan.reason_detail.contains("1920x1080"));
+    }
+
+    #[test]
+    fn gpu_first_encoder_chain_falls_back_to_cpu() {
+        let mut avail = HashSet::new();
+        for name in [
+            "hevc_nvenc",
+            "hevc_qsv",
+            "hevc_amf",
+            "hevc_videotoolbox",
+            "libx265",
+            "h264_nvenc",
+            "h264_qsv",
+            "h264_amf",
+            "h264_videotoolbox",
+            "libx264",
+        ] {
+            avail.insert(name.to_string());
+        }
+        let hevc = select_video_encoder_chain("hevc", &avail);
+        assert!(hevc.len() >= 2);
+        assert_ne!(hevc[0], "libx265");
+        assert_eq!(*hevc.last().unwrap(), "libx265");
+
+        let h264 = select_video_encoder_chain("h264", &avail);
+        assert!(h264.len() >= 2);
+        assert_ne!(h264[0], "libx264");
+        assert_eq!(*h264.last().unwrap(), "libx264");
+
+        // When no GPU encoders exist in ffmpeg, falls back cleanly to CPU only.
+        let mut cpu_only = HashSet::new();
+        cpu_only.insert("libx264".to_string());
+        assert_eq!(select_video_encoder_chain("h264", &cpu_only), vec!["libx264"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cancellable_ffmpeg_kills_running_child_on_cancel() {
+        use std::sync::Arc;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            cancel_bg.store(true, Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let res = run_cancellable_ffmpeg(&mut cmd, Some(&cancel));
+        assert!(res.is_err());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "child process was not killed promptly on cancel"
+        );
     }
 }
 

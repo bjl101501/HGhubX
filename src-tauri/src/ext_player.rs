@@ -85,6 +85,8 @@ pub struct ExtPlayerSessionPayload {
     pub open_seq: u64,
     #[serde(default)]
     pub feed_video_ids: Vec<i64>,
+    #[serde(default)]
+    pub defer_reveal: bool,
 }
 
 fn default_true() -> bool {
@@ -149,6 +151,7 @@ mod imp {
 
     const GEOMETRY_FILE_NAME: &str = "ext_player_state.json";
     const PROGRAMMATIC_SETTLE_MS: u64 = 380;
+    const DEFERRED_REVEAL_FALLBACK_MS: u64 = 2400;
 
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -183,6 +186,9 @@ mod imp {
         last_pos: Option<PhysicalPosition<i32>>,
         anchor_center: Option<PhysicalPosition<i32>>,
         last_ratio: Option<f64>,
+        pending_reveal: bool,
+        pending_focus: bool,
+        pending_reveal_seq: u64,
         geometry: PersistedGeometry,
         geometry_loaded: bool,
         settle_until: Option<std::time::Instant>,
@@ -1461,6 +1467,37 @@ mod imp {
         (actual_ratio - target_ratio).abs() / target_ratio.max(0.2) > 0.04
     }
 
+    fn schedule_deferred_reveal_fallback(app: AppHandle, my_gen: u64, seq: u64) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(DEFERRED_REVEAL_FALLBACK_MS)).await;
+            let _op = WINDOW_OP_LOCK.lock().await;
+            let should_focus = {
+                let mut st = lock_runtime();
+                if st.active_gen != my_gen
+                    || !st.pending_reveal
+                    || st.pending_reveal_seq != seq
+                    || st.session.is_none()
+                {
+                    return;
+                }
+                st.pending_reveal = false;
+                st.pending_focus
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
+                    if win.is_minimized().unwrap_or(false) {
+                        let _ = win.unminimize();
+                    }
+                    let _ = win.show();
+                    if should_focus {
+                        let _ = win.set_focus();
+                    }
+                }
+            })
+            .await;
+        });
+    }
+
     fn open_blocking(app: AppHandle, mut payload: ExtPlayerSessionPayload) -> Result<(), String> {
         ensure_geometry_loaded(&app);
         let existing_win = app.get_webview_window(EXT_PLAYER_LABEL);
@@ -1482,9 +1519,13 @@ mod imp {
             area,
             &saved_geo,
         );
-        ACTIVE_RATIO_BITS.store(new_ratio.to_bits(), Ordering::Release);
+        let defer_new_window = existing_win.is_none() && payload.defer_reveal;
+        let skip_placeholder_resize = existing_win.is_some() && payload.defer_reveal;
+        if !skip_placeholder_resize {
+            ACTIVE_RATIO_BITS.store(new_ratio.to_bits(), Ordering::Release);
+        }
 
-        let (anchor_center, last_pos, prev_ratio) = {
+        let (anchor_center, last_pos, prev_ratio, my_open_seq, existing_still_deferred, my_gen_existing) = {
             let mut st = lock_runtime();
             st.open_seq = st.open_seq.wrapping_add(1);
             payload.open_seq = st.open_seq;
@@ -1492,28 +1533,45 @@ mod imp {
             let ac = st.anchor_center;
             let lp = st.last_pos;
             let pr = st.last_ratio;
-            st.last_ratio = Some(new_ratio);
+            if !skip_placeholder_resize {
+                st.last_ratio = Some(new_ratio);
+            }
+            let keep_deferred = existing_win.is_some() && st.pending_reveal && payload.defer_reveal;
+            if defer_new_window || keep_deferred {
+                st.pending_reveal = true;
+                st.pending_focus = payload.entered_mode == "manual";
+                st.pending_reveal_seq = payload.open_seq;
+            } else {
+                st.pending_reveal = false;
+                st.pending_focus = false;
+            }
             st.live = Some(live_from_session(&payload));
             st.session = Some(payload.clone());
-            (ac, lp, pr)
+            (ac, lp, pr, payload.open_seq, keep_deferred, st.active_gen)
         };
 
         if let Some(existing) = existing_win {
             let _ = existing.set_title(&payload.window_title);
             let _ = existing.set_always_on_top(payload.always_on_top);
-            if existing.is_minimized().unwrap_or(false) {
-                let _ = existing.unminimize();
-            }
-            let _ = existing.show();
-            let is_max = existing.is_maximized().unwrap_or(false);
-            let is_fs = existing.is_fullscreen().unwrap_or(false);
-            let ratio_changed = prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025)
-                || window_aspect_mismatch(&existing, new_ratio);
-            if !is_max && !is_fs && ratio_changed {
-                reposition_and_resize_window(&existing, win_w, win_h, area);
-            }
-            if payload.entered_mode == "manual" {
-                let _ = existing.set_focus();
+            if existing_still_deferred {
+                schedule_deferred_reveal_fallback(app.clone(), my_gen_existing, my_open_seq);
+            } else {
+                if existing.is_minimized().unwrap_or(false) {
+                    let _ = existing.unminimize();
+                }
+                let _ = existing.show();
+                let is_max = existing.is_maximized().unwrap_or(false);
+                let is_fs = existing.is_fullscreen().unwrap_or(false);
+                if !skip_placeholder_resize {
+                    let ratio_changed = prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025)
+                        || window_aspect_mismatch(&existing, new_ratio);
+                    if !is_max && !is_fs && ratio_changed {
+                        reposition_and_resize_window(&existing, win_w, win_h, area);
+                    }
+                }
+                if payload.entered_mode == "manual" {
+                    let _ = existing.set_focus();
+                }
             }
             let _ = app.emit("hg:ext-player-session", &payload);
             return Ok(());
@@ -1555,7 +1613,7 @@ mod imp {
                 .inner_size(win_w, win_h)
                 .min_inner_size(380.0, 220.0)
                 .position(pos_x, pos_y)
-                .visible(true)
+                .visible(!defer_new_window)
                 .decorations(false)
                 .shadow(true)
                 .resizable(true)
@@ -1564,7 +1622,7 @@ mod imp {
                 .always_on_top(payload.always_on_top)
                 .theme(Some(Theme::Dark))
                 .background_color(Color(0, 0, 0, 255))
-                .focused(payload.entered_mode == "manual")
+                .focused(!defer_new_window && payload.entered_mode == "manual")
                 .initialization_script("window.__HG_EXT_PLAYER_WINDOW__ = true;");
 
         let win = match builder.build() {
@@ -1574,10 +1632,15 @@ mod imp {
                 if st.active_gen == my_gen {
                     st.session = None;
                     st.live = None;
+                    st.pending_reveal = false;
                 }
                 return Err(e.to_string());
             }
         };
+
+        if defer_new_window {
+            schedule_deferred_reveal_fallback(app.clone(), my_gen, my_open_seq);
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -1595,7 +1658,7 @@ mod imp {
             WindowEvent::Moved(pos) => {
                 if pos.x > -10000 && pos.y > -10000 {
                     let mut st = lock_runtime();
-                    if st.active_gen == my_gen && !in_settle_grace(&st) {
+                    if st.active_gen == my_gen && !in_settle_grace(&st) && !st.pending_reveal {
                         st.last_pos = Some(*pos);
                         // Invalidate cached anchor center on user move so non-WM_EXITSIZEMOVE moves
                         // (e.g. Win+Arrow / macOS / Linux) re-anchor from the window's new live center.
@@ -1608,7 +1671,7 @@ mod imp {
                 if size.width > 0 && size.height > 0 {
                     let next_seq = {
                         let mut st = lock_runtime();
-                        if st.active_gen != my_gen {
+                        if st.active_gen != my_gen || st.pending_reveal {
                             return;
                         }
                         if st.ignore_resize_once {
@@ -1627,6 +1690,7 @@ mod imp {
                     if st.active_gen != my_gen {
                         return;
                     }
+                    st.pending_reveal = false;
                     if st.suppressed_destroy_gen == my_gen {
                         None
                     } else {
@@ -1664,7 +1728,7 @@ mod imp {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let title_changed = {
+        let (title_changed, reveal_focus) = {
             let mut st = lock_runtime();
             let merged = merge_sync_state(&state, st.session.as_ref(), st.live.as_ref());
             if let Some(ref mut s) = st.session {
@@ -1680,7 +1744,13 @@ mod imp {
                 s.volume = merged.volume;
             }
             st.live = Some(merged);
-            if let Some(ref next_t) = new_title {
+            let focus = if should_reveal && st.pending_reveal {
+                st.pending_reveal = false;
+                st.pending_focus
+            } else {
+                false
+            };
+            let next_title = if let Some(ref next_t) = new_title {
                 if let Some(ref mut s) = st.session {
                     if s.window_title != *next_t {
                         s.window_title = next_t.clone();
@@ -1693,7 +1763,8 @@ mod imp {
                 }
             } else {
                 None
-            }
+            };
+            (next_title, focus)
         };
         if title_changed.is_some() || should_reveal {
             let _ = tokio::task::spawn_blocking(move || {
@@ -1706,6 +1777,9 @@ mod imp {
                             let _ = win.unminimize();
                         }
                         let _ = win.show();
+                        if reveal_focus {
+                            let _ = win.set_focus();
+                        }
                     }
                 }
             })
@@ -1744,6 +1818,7 @@ mod imp {
             let merged = merge_sync_state(&state, st.session.as_ref(), st.live.as_ref());
             let gen = st.active_gen;
             st.suppressed_destroy_gen = gen;
+            st.pending_reveal = false;
             st.session = None;
             st.live = None;
             (merged, gen)
@@ -1767,6 +1842,7 @@ mod imp {
             let mut st = lock_runtime();
             let gen = st.active_gen;
             st.suppressed_destroy_gen = gen;
+            st.pending_reveal = false;
             st.session = None;
             (st.live.take(), gen)
         };
@@ -1792,18 +1868,33 @@ mod imp {
             || win.is_fullscreen().unwrap_or(false)
             || win.is_minimized().unwrap_or(false)
         {
-            let mut st = lock_runtime();
-            if let Some(ref mut s) = st.session {
-                s.width = width;
-                s.height = height;
-                s.landscape_video = width >= height;
+            let should_reveal = {
+                let mut st = lock_runtime();
+                if let Some(ref mut s) = st.session {
+                    s.width = width;
+                    s.height = height;
+                    s.landscape_video = width >= height;
+                }
+                let was = st.pending_reveal;
+                st.pending_reveal = false;
+                (was, st.pending_focus)
+            };
+            if should_reveal.0 {
+                let _ = win.show();
+                if should_reveal.1 {
+                    let _ = win.set_focus();
+                }
             }
             return;
         }
         let actual_mismatch = window_aspect_mismatch(&win, new_ratio);
-        let (should_resize, stage_w, stage_h, saved_geo) = {
+        let (should_resize, was_pending_reveal, should_focus, stage_w, stage_h, saved_geo) = {
             let mut st = lock_runtime();
-            let changed = actual_mismatch
+            let was_pending = st.pending_reveal;
+            let focus = st.pending_focus;
+            st.pending_reveal = false;
+            let changed = was_pending
+                || actual_mismatch
                 || st
                     .last_ratio
                     .is_none_or(|prev| (prev - new_ratio).abs() > 0.025);
@@ -1813,25 +1904,27 @@ mod imp {
                 s.height = height;
                 s.landscape_video = width >= height;
             }
-            if !changed {
-                return;
-            }
             let sw = st.session.as_ref().and_then(|s| s.stage_width);
             let sh = st.session.as_ref().and_then(|s| s.stage_height);
-            (true, sw, sh, st.geometry.clone())
+            (changed, was_pending, focus, sw, sh, st.geometry.clone())
         };
-        if !should_resize {
-            return;
+        if should_resize {
+            let area = win
+                .current_monitor()
+                .ok()
+                .flatten()
+                .and_then(|m| work_area_from_monitor(&m))
+                .unwrap_or_else(|| main_work_area(app));
+            let (target_w, target_h, _) =
+                compute_target_size(width, height, width >= height, stage_w, stage_h, area, &saved_geo);
+            reposition_and_resize_window(&win, target_w, target_h, area);
         }
-        let area = win
-            .current_monitor()
-            .ok()
-            .flatten()
-            .and_then(|m| work_area_from_monitor(&m))
-            .unwrap_or_else(|| main_work_area(app));
-        let (target_w, target_h, _) =
-            compute_target_size(width, height, width >= height, stage_w, stage_h, area, &saved_geo);
-        reposition_and_resize_window(&win, target_w, target_h, area);
+        if was_pending_reveal {
+            let _ = win.show();
+            if should_focus {
+                let _ = win.set_focus();
+            }
+        }
     }
 
     pub async fn resize_for_video(app: AppHandle, width: u32, height: u32) -> Result<(), String> {

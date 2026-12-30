@@ -118,6 +118,7 @@ export type MiniPlayerSession = {
   originKind: "home" | "detail";
   lineEpoch: number;
   feedVideoIds?: number[];
+  deferReveal?: boolean;
 };
 
 export type ExtPlayerSessionPayload = MiniPlayerSession & {
@@ -496,6 +497,7 @@ export function startMiniFromLive(
     originKind: src.originKind,
     lineEpoch: src.lineEpoch,
     feedVideoIds: resolvedDeck,
+    deferReveal: !(src.width > 16 && src.height > 16),
   };
 
   miniSession = nextSession;
@@ -872,6 +874,7 @@ export function startMiniDirectFromFeedPage(opts: {
     originKind: "detail",
     lineEpoch: opts.lineEpoch,
     feedVideoIds: deck,
+    deferReveal: true,
   };
 
   miniSession = nextSession;

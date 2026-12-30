@@ -497,7 +497,7 @@ export function SourceHubModal() {
       <Modal
         open={hub.open}
         onClose={closeSourceHub}
-        width={960}
+        width={1120}
         label={tr("ext.sourceHubTitle")}
       >
         <div className="ext-hub-modal">

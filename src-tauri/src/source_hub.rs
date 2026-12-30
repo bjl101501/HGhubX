@@ -8,8 +8,8 @@ use crate::i18n_err;
 use crate::source::store::InstalledSourceSummary;
 use once_cell::sync::Lazy;
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, SET_COOKIE,
-    USER_AGENT,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERER,
+    SET_COOKIE, USER_AGENT,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
@@ -23,6 +23,7 @@ const HUB_REFERER: &str = "https://hub.zxsos.codes/";
 const HUB_VERIFY_SOURCE_ID: &str = "__ext_source_hub__";
 const HUB_STATE_FILE: &str = "ext_source_hub.json";
 const MAX_HUB_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static AUTH_STATE: Lazy<Mutex<PersistedHubAuth>> =
@@ -358,7 +359,10 @@ fn persist_auth(state: &PersistedHubAuth) {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
-        let _ = std::fs::rename(&tmp, &path);
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::write(&path, &bytes);
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -429,6 +433,37 @@ fn base_headers(auth: &PersistedHubAuth, with_origin: bool) -> HeaderMap {
         }
     }
     headers
+}
+
+fn package_headers_for_url(target: &url::Url, auth: &PersistedHubAuth) -> HeaderMap {
+    if target.host_str() == Some(HUB_HOST) {
+        return base_headers(auth, true);
+    }
+    // Cross-origin package storage (e.g. pre-signed R2/CDN URL): never leak hub cookies/origin.
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT, HeaderValue::from_static("application/json, text/plain, */*"));
+    if let Some(ua) = auth.user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(val) = HeaderValue::from_str(ua) {
+            headers.insert(USER_AGENT, val);
+        }
+    }
+    headers
+}
+
+fn resolve_redirect_target(current: &url::Url, location: &str) -> Result<url::Url, String> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() {
+        return Err(i18n_err::key("error.extSourceHubInvalidResponse"));
+    }
+    let next = current
+        .join(trimmed)
+        .map_err(|_| i18n_err::key("error.extSourceHubInvalidResponse"))?;
+    let validated = crate::network_policy::parse_target(next.as_str())
+        .map_err(|_| i18n_err::key("error.extSourceHubInvalidResponse"))?;
+    if validated.scheme() != "https" {
+        return Err(i18n_err::key("error.extSourceHubInvalidResponse"));
+    }
+    Ok(validated)
 }
 
 fn merge_set_cookies(existing: Option<&str>, headers: &HeaderMap) -> Option<String> {
@@ -695,7 +730,7 @@ pub async fn source_hub_login(api_key: String) -> Result<SourceHubStatus, String
 }
 
 #[tauri::command]
-pub async fn source_hub_logout() -> Result<SourceHubStatus, String> {
+pub async fn source_hub_logout(app: tauri::AppHandle) -> Result<SourceHubStatus, String> {
     let auth = current_auth();
     if auth.cookie.is_some() {
         let url = format!("{HUB_ORIGIN}/api/authors/logout");
@@ -707,6 +742,7 @@ pub async fn source_hub_logout() -> Result<SourceHubStatus, String> {
                 .await;
         }
     }
+    crate::source::browser_fetch::clear_for_source(Some(&app), HUB_VERIFY_SOURCE_ID);
     update_auth(|st| {
         st.api_key = None;
         // Keep cf_clearance if present; drop session auth cookies.
@@ -842,9 +878,10 @@ pub async fn source_hub_inbox() -> Result<SourceHubInboxResponse, String> {
 }
 
 #[tauri::command]
-pub async fn source_hub_verify(app: tauri::AppHandle) -> Result<SourceHubStatus, String> {
+pub async fn source_hub_verify(_app: tauri::AppHandle) -> Result<SourceHubStatus, String> {
     let origins = vec![HUB_ORIGIN.to_string()];
-    crate::source::browser_fetch::clear_for_source(Some(&app), HUB_VERIFY_SOURCE_ID);
+    // Preserve the existing WebView2 session & cookies across re-opens (only cleared on logout)
+    // and seed any persisted cookies (e.g. after app restart or API-key login).
     let seed_cookies = parse_cookie_header_to_map(current_auth().cookie.as_deref());
 
     let bf_req = crate::source::browser_fetch::BrowserFetchRequest::for_manual_site_verify(
@@ -857,6 +894,11 @@ pub async fn source_hub_verify(app: tauri::AppHandle) -> Result<SourceHubStatus,
 
     let bf_resp = crate::source::browser_fetch::execute(bf_req).await?;
     let mut jar = parse_cookie_header_to_map(current_auth().cookie.as_deref());
+    for (k, v) in parse_cookie_header_to_map(Some(&bf_resp.cookie_header)) {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            jar.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
     for (raw_origin, map) in &bf_resp.cookies_by_origin {
         if let Ok(parsed) = url::Url::parse(raw_origin) {
             if parsed.scheme() == "https"
@@ -971,6 +1013,46 @@ async fn request_download_link_once(
     Ok((status, resp_headers, body))
 }
 
+async fn fetch_package_following_redirects(
+    initial_url: url::Url,
+    auth: &PersistedHubAuth,
+) -> Result<(u16, HeaderMap, String), String> {
+    let mut current_url = initial_url;
+    for hop in 0..=MAX_DOWNLOAD_REDIRECTS {
+        let client = build_hub_client(current_url.as_str())?;
+        let headers = package_headers_for_url(&current_url, auth);
+        let resp = client
+            .get(current_url.as_str())
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| {
+                i18n_err::fmt1("error.extSourceHubRequestFailed", crate::net::err_text(&e))
+            })?;
+        let status = resp.status().as_u16();
+        let resp_headers = resp.headers().clone();
+
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop >= MAX_DOWNLOAD_REDIRECTS {
+                return Err(i18n_err::fmt1(
+                    "error.extSourceHubRequestFailed",
+                    format!("HTTP {status}"),
+                ));
+            }
+            let loc = resp_headers
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| i18n_err::key("error.extSourceHubInvalidResponse"))?;
+            current_url = resolve_redirect_target(&current_url, loc)?;
+            continue;
+        }
+
+        let body = read_bounded_text(resp).await?;
+        return Ok((status, resp_headers, body));
+    }
+    Err(i18n_err::key("error.extSourceHubInvalidResponse"))
+}
+
 #[tauri::command]
 pub async fn source_hub_install(
     slug: String,
@@ -1067,16 +1149,8 @@ pub async fn source_hub_install(
         return Err(i18n_err::key("error.extSourceHubInvalidResponse"));
     }
 
-    let client = build_hub_client(&download_url)?;
-    let pkg_resp = client
-        .get(&download_url)
-        .headers(base_headers(&auth, true))
-        .send()
-        .await
-        .map_err(|e| i18n_err::fmt1("error.extSourceHubRequestFailed", crate::net::err_text(&e)))?;
-    let pkg_status = pkg_resp.status().as_u16();
-    let pkg_headers = pkg_resp.headers().clone();
-    let pkg_text = read_bounded_text(pkg_resp).await?;
+    let (pkg_status, pkg_headers, pkg_text) =
+        fetch_package_following_redirects(parsed_dl, &auth).await?;
     if looks_like_verification_challenge(pkg_status, &pkg_headers, &pkg_text) {
         return Err(i18n_err::key("error.extSourceHubVerifyRequired"));
     }
@@ -1115,6 +1189,47 @@ mod tests {
         let merged = merge_set_cookies(Some("other=abc"), &headers).unwrap();
         assert!(merged.contains("hg_author=tok123"));
         assert!(merged.contains("other=abc"));
+    }
+
+    #[test]
+    fn cross_origin_package_headers_strip_cookies_and_origin() {
+        let auth = PersistedHubAuth {
+            api_key: None,
+            cookie: Some("hg_author=secret; cf_clearance=abc".to_string()),
+            author_id: Some("auth_1".to_string()),
+            user_agent: Some("TestAgent/1.0".to_string()),
+        };
+        let hub_url = url::Url::parse("https://hub.zxsos.codes/s/demo.json?ticket=1").unwrap();
+        let hub_hdrs = package_headers_for_url(&hub_url, &auth);
+        assert!(hub_hdrs.contains_key(COOKIE));
+        assert!(hub_hdrs.contains_key(ORIGIN));
+        assert!(hub_hdrs.contains_key(REFERER));
+
+        let r2_url = url::Url::parse(
+            "https://storage.r2.cloudflarestorage.com/pkg/demo.json?X-Amz-Signature=deadbeef",
+        )
+        .unwrap();
+        let r2_hdrs = package_headers_for_url(&r2_url, &auth);
+        assert!(!r2_hdrs.contains_key(COOKIE));
+        assert!(!r2_hdrs.contains_key(ORIGIN));
+        assert!(!r2_hdrs.contains_key(REFERER));
+        assert_eq!(
+            r2_hdrs.get(USER_AGENT).and_then(|v| v.to_str().ok()),
+            Some("TestAgent/1.0")
+        );
+    }
+
+    #[test]
+    fn redirect_target_enforces_https_and_public_host() {
+        let cur = url::Url::parse("https://hub.zxsos.codes/s/demo.json?ticket=1").unwrap();
+        let ok = resolve_redirect_target(
+            &cur,
+            "https://bucket.r2.cloudflarestorage.com/pkg/abc.json?sig=1",
+        )
+        .expect("https public redirect allowed");
+        assert_eq!(ok.scheme(), "https");
+        assert!(resolve_redirect_target(&cur, "http://bucket.r2.cloudflarestorage.com/a.json").is_err());
+        assert!(resolve_redirect_target(&cur, "https://127.0.0.1/secret.json").is_err());
     }
 
     #[test]
