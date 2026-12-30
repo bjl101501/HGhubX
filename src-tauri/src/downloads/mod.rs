@@ -1413,7 +1413,7 @@ fn move_path_to_trash(path: &Path) -> Result<(), String> {
         let mut op = SHFILEOPSTRUCTW {
             wFunc: FO_DELETE,
             pFrom: PCWSTR(wide.as_ptr()),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
             ..Default::default()
         };
         let rc = unsafe { SHFileOperationW(&mut op) };
