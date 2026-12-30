@@ -94,7 +94,12 @@ export function registerMobileSearchDockInput(el: HTMLInputElement | null) {
 }
 
 export function focusMobileSearchDockInput() {
-  inputEl?.focus();
+  if (!inputEl) return;
+  try {
+    inputEl.focus({ preventScroll: true });
+  } catch {
+    inputEl.focus();
+  }
 }
 
 export function blurMobileSearchDockInput() {

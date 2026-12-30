@@ -1,6 +1,6 @@
 [package]
 name = "hghubx"
-version = "3.10.2"
+version = "3.10.3"
 description = "HGhubX client"
 authors = ["HGhubX"]
 license = "PolyForm-Noncommercial-1.0.0"

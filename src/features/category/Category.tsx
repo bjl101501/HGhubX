@@ -132,11 +132,12 @@ const ChannelVideoRowShelf = memo(function ChannelVideoRowShelf({ label, active,
     const { visible: list, title: feedTitle, push: navPush } = latestRef.current;
     navPush(buildCardOpenPage(v, list, feedTitle));
   }, []);
+  const cards = useMemo(() => visible.map((v, idx) => (
+    <RowCard key={cardIdentityKey(v)} v={v} fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined} onOpenVideo={handleOpenVideo} />
+  )), [visible, channelIndex, handleOpenVideo]);
   return (
     <ShelfRow label={label} active={active} itemCount={visible.length}>
-      {visible.map((v, idx) => (
-        <RowCard key={cardIdentityKey(v)} v={v} fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined} onOpenVideo={handleOpenVideo} />
-      ))}
+      {cards}
     </ShelfRow>
   );
 });
@@ -148,15 +149,16 @@ const ChannelPostRowShelf = memo(function ChannelPostRowShelf({ label, active, v
   channelIndex: number;
   onOpenPost: (id: number) => void;
 }) {
+  const cards = useMemo(() => visible.map((post, idx) => (
+    <div key={post.id} className="ios-row-card">
+      <MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
+        fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined}
+        subtitle={tr("common.views", fmt(post.hot))} onOpenId={onOpenPost} />
+    </div>
+  )), [visible, channelIndex, onOpenPost]);
   return (
     <ShelfRow label={label} active={active} itemCount={visible.length}>
-      {visible.map((post, idx) => (
-        <div key={post.id} className="ios-row-card">
-          <MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
-            fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined}
-            subtitle={tr("common.views", fmt(post.hot))} onOpenId={onOpenPost} />
-        </div>
-      ))}
+      {cards}
     </ShelfRow>
   );
 });

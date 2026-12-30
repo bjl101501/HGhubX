@@ -244,7 +244,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   /* 移动端进入搜索页不自动聚焦：iOS 会立刻弹键盘遮住内容（#20）。
      桌面端没有软键盘，聚焦便于直接打字。 */
   useEffect(() => {
-    if (active && !isMobile) inputRef.current?.focus();
+    if (active && !isMobile) inputRef.current?.focus({ preventScroll: true });
   }, [active]);
 
   const refreshHot = useCallback(async () => {
@@ -372,7 +372,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
       if (focus) focusMobileSearchDockInput();
       else blurMobileSearchDockInput();
     } else {
-      if (focus) inputRef.current?.focus();
+      if (focus) inputRef.current?.focus({ preventScroll: true });
       else inputRef.current?.blur();
     }
     scrollRef.current?.scrollTo({ top: 0 });

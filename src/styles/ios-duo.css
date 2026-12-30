@@ -164,6 +164,10 @@ html.theme-light :is(.plat-android, .plat-harmony, .plat-linux) .ios-mobile-nav:
 }
 
 :is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .ios-mobile-nav[data-over-video="true"] .ios-duo-search-orb.ios-button,
+[data-tab-transitioning="true"] ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
+.ios-layer-reveal ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
+html.theme-light [data-tab-transitioning="true"] ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
+html.theme-light .ios-layer-reveal ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
 html.theme-transitioning .ios-mobile-nav .ios-duo-search-orb.ios-button {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
