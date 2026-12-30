@@ -548,21 +548,74 @@ async fn resolve_is_hls(url: &str, cancel: &AtomicBool) -> Result<bool, String> 
     Ok(String::from_utf8_lossy(&head).contains("#EXTM3U"))
 }
 
-fn format_episode_file_stem(ep_idx: usize, ep: u32, ep_title: Option<&str>, total_eps: usize) -> String {
-    let num_part = if total_eps > 1 {
-        format!("E{:02}", ep.max((ep_idx + 1) as u32))
-    } else {
-        String::new()
-    };
+fn format_episode_file_stem(ep_idx: usize, ep: u32, ep_title: Option<&str>, _total_eps: usize) -> String {
+    let ep_num = ep.max((ep_idx + 1) as u32).max(1);
+    let num_part = format!("E{ep_num:02}");
     let clean_title = ep_title
         .map(|s| sanitize_filename_component(s, ""))
-        .filter(|s| !s.is_empty());
-    match (num_part.is_empty(), clean_title) {
-        (true, Some(t)) => t,
-        (true, None) => format!("E{:02}", ep.max(1)),
-        (false, Some(t)) => format!("{num_part} - {t}"),
-        (false, None) => num_part,
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(&num_part));
+    match clean_title {
+        Some(t) => format!("{num_part} - {t}"),
+        None => num_part,
     }
+}
+
+fn is_valid_cached_episode_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 1024 {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" | "mov" | "ts" => merge::sniff_container(path) != merge::ContainerKind::Unknown,
+        "mkv" | "webm" => true,
+        _ => false,
+    }
+}
+
+fn find_cached_episode_file(work_dir: &Path, ep_num: u32, safe_ep_stem: &str) -> Option<PathBuf> {
+    const VIDEO_EXTS: &[&str] = &["mp4", "ts", "mkv", "webm", "mov", "m4v"];
+    for ext in VIDEO_EXTS {
+        let exact = work_dir.join(format!("{safe_ep_stem}.{ext}"));
+        if is_valid_cached_episode_file(&exact) {
+            return Some(exact);
+        }
+    }
+    let prefix = format!("e{ep_num:02}");
+    let prefix_dash = format!("{prefix} - ");
+    let Ok(entries) = fs::read_dir(work_dir) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if name.ends_with(".part")
+            || name.ends_with(".tmp-merge.ts")
+            || name.ends_with(".audio.m4a")
+            || name.ends_with(".muxed.mp4")
+            || name.starts_with(".hgdl-")
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if (stem == prefix || stem.starts_with(&prefix_dash)) && is_valid_cached_episode_file(&path) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn format_ascii_episode_range(episodes: &[DownloadEpisodeInput]) -> Option<String> {
@@ -713,6 +766,7 @@ fn cleanup_partial_work_files(work_dir: &Path) {
             if let Some(name) = entry.file_name().to_str() {
                 if name.ends_with(".part")
                     || name.starts_with(".hgdl-concat-")
+                    || name.starts_with(".hgdl-norm-")
                     || name.ends_with(".tmp-merge.ts")
                 {
                     let _ = fs::remove_file(&path);
@@ -766,7 +820,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
     );
     let base_stem = match range_suffix {
         Some(ref suffix) => format!("{safe_title} {suffix}"),
-        None => safe_title,
+        None => safe_title.clone(),
     };
     let unique_stem = unique_path_stem(&download_dir, &base_stem, &["mp4", "ts", "mkv", "webm"]);
     let cache_root = resolve_cache_dir(&download_dir);
@@ -778,8 +832,8 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         });
         return;
     }
-    let cache_stem = unique_path_stem(&cache_root, &base_stem, &[]);
-    let work_dir = cache_root.join(&cache_stem);
+    // Stable per-video cache folder (without episode range suffix) so overlapping/repeated episode selections reuse cached files.
+    let work_dir = cache_root.join(&safe_title);
     if let Err(e) = fs::create_dir_all(&work_dir) {
         update_task_and_emit(app, task_id, true, |t| {
             t.status = DownloadTaskStatus::Failed;
@@ -792,6 +846,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
     let hls_unwrap = crate::source::active_hls_unwrap();
     let total_eps = job.request.episodes.len().max(1);
     let mut downloaded_files: Vec<PathBuf> = Vec::with_capacity(total_eps);
+    let mut task_episode_files: Vec<PathBuf> = Vec::with_capacity(total_eps);
     let mut used_ep_stems: HashSet<String> = HashSet::with_capacity(total_eps);
     let mut total_downloaded_bytes: u64 = 0;
 
@@ -813,6 +868,33 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 t.total_bytes = None;
                 t.progress = (ep_idx as f64) / (total_eps as f64);
             });
+
+            let ep_num = ep_spec.ep.max((ep_idx + 1) as u32).max(1);
+            let ep_stem = format_episode_file_stem(
+                ep_idx,
+                ep_spec.ep,
+                ep_spec.title.as_deref(),
+                total_eps,
+            );
+            let mut safe_ep_stem = sanitize_filename_component(&ep_stem, &format!("E{ep_num:02}"));
+            if !used_ep_stems.insert(safe_ep_stem.to_ascii_lowercase()) {
+                safe_ep_stem = format!("{safe_ep_stem} ({})", ep_idx + 1);
+                used_ep_stems.insert(safe_ep_stem.to_ascii_lowercase());
+            }
+
+            if let Some(cached_path) = find_cached_episode_file(&work_dir, ep_num, &safe_ep_stem) {
+                let cached_bytes = fs::metadata(&cached_path).map(|m| m.len()).unwrap_or(0);
+                total_downloaded_bytes = total_downloaded_bytes.saturating_add(cached_bytes);
+                task_episode_files.push(cached_path.clone());
+                downloaded_files.push(cached_path);
+                let next_progress = (((ep_idx + 1) as f64) * 0.92 / (total_eps as f64)).min(0.95);
+                update_task_and_emit(app, task_id, false, |t| {
+                    t.completed_episodes = ep_idx + 1;
+                    t.downloaded_bytes = total_downloaded_bytes;
+                    t.progress = next_progress;
+                });
+                continue;
+            }
 
             let mut play_url = resolve_episode_play_url(
                 job.request.video_id,
@@ -843,18 +925,6 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 }
                 Err(e) => return Err(e),
             };
-
-            let ep_stem = format_episode_file_stem(
-                ep_idx,
-                ep_spec.ep,
-                ep_spec.title.as_deref(),
-                total_eps,
-            );
-            let mut safe_ep_stem = sanitize_filename_component(&ep_stem, &format!("ep-{}", ep_idx + 1));
-            if !used_ep_stems.insert(safe_ep_stem.to_ascii_lowercase()) {
-                safe_ep_stem = format!("{safe_ep_stem} ({})", ep_idx + 1);
-                used_ep_stems.insert(safe_ep_stem.to_ascii_lowercase());
-            }
 
             let final_ep_path = if is_hls {
                 let plan = hls::resolve_hls_playlist(&play_url, hls_unwrap, &cancel).await?;
@@ -1000,6 +1070,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 named
             };
 
+            task_episode_files.push(final_ep_path.clone());
             downloaded_files.push(final_ep_path);
             update_task_and_emit(app, task_id, false, |t| {
                 t.completed_episodes = ep_idx + 1;
@@ -1087,8 +1158,15 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         st.keep_episode_cache
     };
     cleanup_partial_work_files(&work_dir);
-    if !keep_cache_now || dir_is_empty(&work_dir) {
-        let _ = fs::remove_dir_all(&work_dir);
+    if !keep_cache_now {
+        for f in &task_episode_files {
+            if f.starts_with(&work_dir) && f.is_file() {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
+    if dir_is_empty(&work_dir) {
+        let _ = fs::remove_dir(&work_dir);
     }
 
     match result {
@@ -1305,8 +1383,166 @@ pub fn download_list() -> Result<Vec<DownloadTaskSnapshot>, String> {
         .collect())
 }
 
+fn move_path_to_trash(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FO_DELETE, SHFILEOPSTRUCTW,
+        };
+        use windows_core::PCWSTR;
+
+        let clean_path: PathBuf = {
+            let raw = path.to_string_lossy();
+            if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{rest}"))
+            } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                PathBuf::from(rest)
+            } else {
+                path.to_path_buf()
+            }
+        };
+        let mut wide: Vec<u16> = clean_path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        wide.push(0);
+
+        let mut op = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: PCWSTR(wide.as_ptr()),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            ..Default::default()
+        };
+        let rc = unsafe { SHFileOperationW(&mut op) };
+        if rc != 0 || op.fAnyOperationsAborted.as_bool() {
+            return Err(i18n_err::fmt1(
+                "error.extDownloadTrashFailed",
+                format!("Win32 error {rc}"),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg("on run argv")
+            .arg("-e")
+            .arg("tell application \"Finder\" to delete POSIX file (item 1 of argv)")
+            .arg("-e")
+            .arg("end run")
+            .arg("--")
+            .arg(path)
+            .output()
+            .map_err(|e| i18n_err::fmt1("error.extDownloadTrashFailed", e.to_string()))?;
+        if !out.status.success() {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(i18n_err::fmt1("error.extDownloadTrashFailed", msg));
+        }
+        Ok(())
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        if let Ok(status) = std::process::Command::new("gio")
+            .arg("trash")
+            .arg("--")
+            .arg(path)
+            .status()
+        {
+            if status.success() {
+                return Ok(());
+            }
+        }
+        // FreeDesktop.org Trash fallback (never permanently delete).
+        let xdg_data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .ok_or_else(|| i18n_err::key("error.extDownloadTrashUnsupported"))?;
+        let trash_files = xdg_data.join("Trash/files");
+        let trash_info = xdg_data.join("Trash/info");
+        fs::create_dir_all(&trash_files)
+            .and_then(|()| fs::create_dir_all(&trash_info))
+            .map_err(|e| i18n_err::fmt1("error.extDownloadTrashFailed", e.to_string()))?;
+        let base_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("hghubx-download");
+        let mut dest_name = base_name.to_string();
+        let mut idx = 2u32;
+        while trash_files.join(&dest_name).exists()
+            || trash_info.join(format!("{dest_name}.trashinfo")).exists()
+        {
+            dest_name = format!("{base_name}.{idx}");
+            idx += 1;
+        }
+        let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let encoded_path = percent_encoding::utf8_percent_encode(
+            &abs.to_string_lossy(),
+            percent_encoding::CONTROLS,
+        )
+        .to_string();
+        let info_content = format!("[Trash Info]\nPath={encoded_path}\n");
+        let info_path = trash_info.join(format!("{dest_name}.trashinfo"));
+        let dest_path = trash_files.join(&dest_name);
+        fs::write(&info_path, info_content)
+            .map_err(|e| i18n_err::fmt1("error.extDownloadTrashFailed", e.to_string()))?;
+        if let Err(err) = fs::rename(&abs, &dest_path) {
+            let _ = fs::remove_file(&info_path);
+            return Err(i18n_err::fmt1("error.extDownloadTrashFailed", err.to_string()));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
+    {
+        let _ = path;
+        Err(i18n_err::key("error.extDownloadTrashUnsupported"))
+    }
+}
+
 #[tauri::command]
-pub fn download_remove(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn download_remove(
+    app: AppHandle,
+    id: String,
+    delete_local_files: Option<bool>,
+) -> Result<(), String> {
+    if delete_local_files.unwrap_or(false) {
+        let maybe_target: Option<(PathBuf, PathBuf)> = {
+            let st = lock_state();
+            let dl_dir = resolve_download_dir_locked(&st);
+            st.tasks
+                .get(&id)
+                .and_then(|t| t.output_path.as_ref())
+                .map(|p| (PathBuf::from(p), dl_dir))
+        };
+        if let Some((target, dl_dir)) = maybe_target {
+            if target.exists() {
+                let cache_dir = resolve_cache_dir(&dl_dir);
+                let canon_target = target.canonicalize().unwrap_or_else(|_| target.clone());
+                let canon_dl = dl_dir.canonicalize().unwrap_or_else(|_| dl_dir.clone());
+                let canon_cache = cache_dir.canonicalize().unwrap_or_else(|_| cache_dir.clone());
+                if canon_target == canon_dl
+                    || canon_target == canon_cache
+                    || canon_target.parent().is_none()
+                {
+                    return Err(i18n_err::fmt1(
+                        "error.extDownloadTrashFailed",
+                        "refusing to delete root or download directory",
+                    ));
+                }
+                tokio::task::spawn_blocking(move || move_path_to_trash(&target))
+                    .await
+                    .map_err(|e| i18n_err::fmt1("error.extDownloadTrashFailed", e.to_string()))??;
+            }
+        }
+    }
+
     let mut st = lock_state();
     if let Some(job) = st.jobs.get(&id) {
         job.cancel.store(true, Ordering::Release);

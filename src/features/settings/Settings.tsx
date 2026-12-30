@@ -52,6 +52,7 @@ const SourceManager = lazy(() => import("./SourceManager"));
 const SiteCookieManagerModal = lazy(() => import("./SiteCookieManagerModal"));
 const LanInterconnect = lazy(() => import("./LanInterconnect"));
 import { EngineChoice } from "../playback/native/EngineChoice";
+import { DesktopExtPlaybackSettings } from "../../ext/DesktopPlayerExtControls"; // [fork-ext]
 const UsageAgreementText = lazy(() => import("../../shared/ui/UsageAgreement").then((m) => ({ default: m.UsageAgreementText })));
 
 function IShield({ size = 16 }: { size?: number }) {
@@ -812,6 +813,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("feed.preferHd")} />
             </div>
             <AutoplaySetting />
+            <DesktopExtPlaybackSettings /> {/* [fork-ext] */}
             <EngineChoice />
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeadphones size={16} /></span>

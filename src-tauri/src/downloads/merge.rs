@@ -275,6 +275,428 @@ fn has_top_level_moof(path: &Path, file_len: u64) -> Result<bool, String> {
     Ok(false)
 }
 
+#[derive(Clone, Debug, Default)]
+struct MediaProbeInfo {
+    duration_secs: Option<f64>,
+    video_codec: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    audio_codec: Option<String>,
+    audio_rate: Option<u32>,
+    video_timescale: Option<u32>,
+}
+
+fn normalize_codec_name(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "hvc1" | "hev1" | "h265" | "hevc" => "hevc".to_string(),
+        "avc1" | "avc3" | "h264" => "h264".to_string(),
+        "av01" | "av1" => "av1".to_string(),
+        "vp09" | "vp9" => "vp9".to_string(),
+        "mp4a" | "aac" => "aac".to_string(),
+        _ => lower,
+    }
+}
+
+fn parse_hms_duration(raw: &str) -> Option<f64> {
+    let mut parts = raw.trim().split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    let total = h * 3600.0 + m * 60.0 + s;
+    (total.is_finite() && total > 0.0).then_some(total)
+}
+
+fn probe_with_ffmpeg(ffmpeg: &Path, path: &Path) -> Option<MediaProbeInfo> {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-hide_banner")
+        .arg("-i")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(&mut cmd);
+
+    let out = cmd.output().ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut info = MediaProbeInfo::default();
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if info.duration_secs.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("Duration:") {
+                let dur_token = rest.split(',').next().unwrap_or("").trim();
+                if let Some(secs) = parse_hms_duration(dur_token) {
+                    info.duration_secs = Some(secs);
+                }
+            }
+        }
+        if trimmed.starts_with("Stream #") && trimmed.contains("Video:") && info.video_codec.is_none() {
+            if let Some(after) = trimmed.split("Video:").nth(1) {
+                let codec_tok = after
+                    .split(|c: char| c == ',' || c == '(' || c.is_whitespace())
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                if !codec_tok.is_empty() {
+                    info.video_codec = Some(normalize_codec_name(codec_tok));
+                }
+                for field in after.split(',') {
+                    let f = field.trim();
+                    let dim_tok = f.split_whitespace().next().unwrap_or("");
+                    if let Some((ws, hs)) = dim_tok.split_once('x') {
+                        if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                            if w >= 64 && h >= 64 && w <= 16384 && h <= 16384 {
+                                info.width = Some(w);
+                                info.height = Some(h);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if trimmed.starts_with("Stream #") && trimmed.contains("Audio:") && info.audio_codec.is_none() {
+            if let Some(after) = trimmed.split("Audio:").nth(1) {
+                let codec_tok = after
+                    .split(|c: char| c == ',' || c == '(' || c.is_whitespace())
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                if !codec_tok.is_empty() {
+                    info.audio_codec = Some(normalize_codec_name(codec_tok));
+                }
+                for field in after.split(',') {
+                    let f = field.trim();
+                    if let Some(hz_part) = f.strip_suffix("Hz") {
+                        if let Ok(hz) = hz_part.trim().parse::<u32>() {
+                            if (8000..=384_000).contains(&hz) {
+                                info.audio_rate = Some(hz);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if info.duration_secs.is_some() || info.video_codec.is_some() || info.audio_codec.is_some() {
+        Some(info)
+    } else {
+        None
+    }
+}
+
+fn probe_mp4_basic_rust(path: &Path) -> Option<MediaProbeInfo> {
+    let (_len, boxes) = collect_top_level_boxes_strict(path).ok()?;
+    let moov_box = boxes.iter().find(|b| &b.kind == b"moov")?;
+    if moov_box.size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut f = File::open(path).ok()?;
+    let mut moov_bytes = vec![0u8; moov_box.size as usize];
+    f.seek(SeekFrom::Start(moov_box.offset)).ok()?;
+    f.read_exact(&mut moov_bytes).ok()?;
+
+    let mut info = MediaProbeInfo::default();
+    let moov_hdr = box_header_len(&moov_bytes).min(moov_bytes.len());
+    let mut mvhd_dur: Option<f64> = None;
+    let mut mehd_dur: Option<f64> = None;
+    let mut mvhd_ts: u32 = 1000;
+    let mut trak_durs: Vec<f64> = Vec::new();
+    let mut track_timescales: HashMap<u32, u32> = HashMap::new();
+
+    for (off, hdr, sz, kind) in iter_mem_boxes(&moov_bytes[moov_hdr..]) {
+        let b = &moov_bytes[moov_hdr + off..moov_hdr + off + sz];
+        if &kind == b"mvhd" && b.len() >= hdr + 24 {
+            let ver = b[hdr];
+            if ver == 1 && b.len() >= hdr + 32 {
+                let ts = parse_u32_be(&b[hdr + 20..hdr + 24]);
+                let dur = u64::from_be_bytes([
+                    b[hdr + 24], b[hdr + 25], b[hdr + 26], b[hdr + 27],
+                    b[hdr + 28], b[hdr + 29], b[hdr + 30], b[hdr + 31],
+                ]);
+                if ts > 0 {
+                    mvhd_ts = ts;
+                    if dur > 0 && dur != u64::MAX {
+                        mvhd_dur = Some(dur as f64 / ts as f64);
+                    }
+                }
+            } else if ver == 0 && b.len() >= hdr + 20 {
+                let ts = parse_u32_be(&b[hdr + 12..hdr + 16]);
+                let dur = parse_u32_be(&b[hdr + 16..hdr + 20]);
+                if ts > 0 {
+                    mvhd_ts = ts;
+                    if dur > 0 && dur != u32::MAX {
+                        mvhd_dur = Some(dur as f64 / ts as f64);
+                    }
+                }
+            }
+        } else if &kind == b"mvex" {
+            for (mo, mh, ms, mk) in iter_mem_boxes(&b[hdr..]) {
+                if &mk == b"mehd" && ms >= mh + 8 {
+                    let p = &b[hdr + mo + mh..hdr + mo + ms];
+                    let ver = p[0];
+                    let dur = if ver == 1 && p.len() >= 12 {
+                        u64::from_be_bytes([p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]])
+                    } else if p.len() >= 8 {
+                        parse_u32_be(&p[4..8]) as u64
+                    } else {
+                        0
+                    };
+                    if dur > 0 && mvhd_ts > 0 {
+                        mehd_dur = Some(dur as f64 / mvhd_ts as f64);
+                    }
+                }
+            }
+        } else if &kind == b"trak" {
+            let mut tid = 0u32;
+            let mut handler = [0u8; 4];
+            let mut ts = 0u32;
+            let mut md_dur = 0u64;
+            let mut fourcc: Option<[u8; 4]> = None;
+            for (to, th, tsz, tk) in iter_mem_boxes(&b[hdr..]) {
+                let tb = &b[hdr + to..hdr + to + tsz];
+                if &tk == b"tkhd" && tb.len() >= th + 24 {
+                    let ver = tb[th];
+                    let tid_off = if ver == 1 { th + 20 } else { th + 12 };
+                    if tid_off + 4 <= tb.len() {
+                        tid = parse_u32_be(&tb[tid_off..tid_off + 4]);
+                    }
+                } else if &tk == b"mdia" {
+                    for (mo, mh, ms, mk) in iter_mem_boxes(&tb[th..]) {
+                        let mb = &tb[th + mo..th + mo + ms];
+                        if &mk == b"mdhd" && mb.len() >= mh + 20 {
+                            let ver = mb[mh];
+                            if ver == 1 && mb.len() >= mh + 32 {
+                                ts = parse_u32_be(&mb[mh + 20..mh + 24]);
+                                md_dur = u64::from_be_bytes([
+                                    mb[mh + 24], mb[mh + 25], mb[mh + 26], mb[mh + 27],
+                                    mb[mh + 28], mb[mh + 29], mb[mh + 30], mb[mh + 31],
+                                ]);
+                            } else if ver == 0 && mb.len() >= mh + 20 {
+                                ts = parse_u32_be(&mb[mh + 12..mh + 16]);
+                                md_dur = parse_u32_be(&mb[mh + 16..mh + 20]) as u64;
+                            }
+                        } else if &mk == b"hdlr" && mb.len() >= mh + 12 {
+                            handler.copy_from_slice(&mb[mh + 8..mh + 12]);
+                        } else if &mk == b"minf" {
+                            for (no, nh, ns, nk) in iter_mem_boxes(&mb[mh..]) {
+                                if &nk == b"stbl" {
+                                    let sb = &mb[mh + no..mh + no + ns];
+                                    for (so, sh, ss, sk) in iter_mem_boxes(&sb[nh..]) {
+                                        if &sk == b"stsd" && ss >= sh + 16 {
+                                            let sp = &sb[nh + so + sh..nh + so + ss];
+                                            // FullBox(4) + entry_count(4) + first_entry_size(4) + first_entry_fourcc(4)
+                                            if sp.len() >= 16 {
+                                                fourcc = Some([sp[12], sp[13], sp[14], sp[15]]);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if tid > 0 && ts > 0 {
+                track_timescales.insert(tid, ts);
+            }
+            if ts > 0 && md_dur > 0 && md_dur != u64::MAX && md_dur != u32::MAX as u64 {
+                trak_durs.push(md_dur as f64 / ts as f64);
+            }
+            if &handler == b"vide" {
+                if ts > 0 {
+                    info.video_timescale = Some(ts);
+                }
+                if let Some(fc) = fourcc {
+                    info.video_codec = Some(normalize_codec_name(&String::from_utf8_lossy(&fc)));
+                }
+            } else if &handler == b"soun" {
+                if let Some(fc) = fourcc {
+                    info.audio_codec = Some(normalize_codec_name(&String::from_utf8_lossy(&fc)));
+                }
+            }
+        }
+    }
+
+    // For fragmented MP4s without accurate mvhd/mehd duration, compute duration from moof/trun.
+    let has_moof = boxes.iter().any(|b| &b.kind == b"moof");
+    let mut fmp4_dur: Option<f64> = None;
+    if has_moof {
+        let (_sigs, default_durs) = extract_moov_track_sigs_and_defaults(&moov_bytes);
+        let mut track_total_ticks: HashMap<u32, u64> = HashMap::new();
+        for b in &boxes {
+            if &b.kind != b"moof" || b.size > 32 * 1024 * 1024 {
+                continue;
+            }
+            let mut raw_moof = vec![0u8; b.size as usize];
+            if f.seek(SeekFrom::Start(b.offset)).is_err() || f.read_exact(&mut raw_moof).is_err() {
+                break;
+            }
+            let mhdr = box_header_len(&raw_moof);
+            if raw_moof.len() <= mhdr {
+                continue;
+            }
+            for (off, hdr, sz, kind) in iter_mem_boxes(&raw_moof[mhdr..]) {
+                if &kind != b"traf" {
+                    continue;
+                }
+                let traf_body = &raw_moof[mhdr + off + hdr..mhdr + off + sz];
+                let mut tid = 0u32;
+                let mut tfhd_dur: Option<u32> = None;
+                let mut trun_ticks = 0u64;
+                for (to, th, ts, tk) in iter_mem_boxes(traf_body) {
+                    let p = &traf_body[to + th..to + ts];
+                    if &tk == b"tfhd" && p.len() >= 8 {
+                        let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
+                        tid = parse_u32_be(&p[4..8]);
+                        let mut cur = 8usize;
+                        if (flags & 0x01) != 0 {
+                            cur += 8;
+                        }
+                        if (flags & 0x02) != 0 {
+                            cur += 4;
+                        }
+                        if (flags & 0x08) != 0 && cur + 4 <= p.len() {
+                            tfhd_dur = Some(parse_u32_be(&p[cur..cur + 4]));
+                        }
+                    } else if &tk == b"trun" && p.len() >= 8 {
+                        let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
+                        let count = parse_u32_be(&p[4..8]);
+                        let mut cur = 8usize;
+                        if (flags & 0x0001) != 0 {
+                            cur += 4;
+                        }
+                        if (flags & 0x0004) != 0 {
+                            cur += 4;
+                        }
+                        if (flags & 0x0100) != 0 {
+                            for _ in 0..count {
+                                if cur + 4 > p.len() {
+                                    break;
+                                }
+                                trun_ticks = trun_ticks.saturating_add(parse_u32_be(&p[cur..cur + 4]) as u64);
+                                cur += 4;
+                                if (flags & 0x0200) != 0 {
+                                    cur += 4;
+                                }
+                                if (flags & 0x0400) != 0 {
+                                    cur += 4;
+                                }
+                                if (flags & 0x0800) != 0 {
+                                    cur += 4;
+                                }
+                            }
+                        } else {
+                            let per = tfhd_dur
+                                .or_else(|| default_durs.get(&tid).copied())
+                                .unwrap_or(0) as u64;
+                            trun_ticks = trun_ticks.saturating_add(per.saturating_mul(count as u64));
+                        }
+                    }
+                }
+                if tid > 0 && trun_ticks > 0 {
+                    *track_total_ticks.entry(tid).or_insert(0) += trun_ticks;
+                }
+            }
+        }
+        let max_frag_secs = track_total_ticks
+            .into_iter()
+            .filter_map(|(tid, ticks)| {
+                let ts = *track_timescales.get(&tid)?;
+                (ts > 0 && ticks > 0).then_some(ticks as f64 / ts as f64)
+            })
+            .fold(0.0_f64, f64::max);
+        if max_frag_secs > 0.0 {
+            fmp4_dur = Some(max_frag_secs);
+        }
+    }
+
+    let max_trak_dur = trak_durs.into_iter().fold(0.0_f64, f64::max);
+    info.duration_secs = fmp4_dur
+        .or(mehd_dur)
+        .or(mvhd_dur)
+        .or((max_trak_dur > 0.0).then_some(max_trak_dur));
+    Some(info)
+}
+
+fn probe_media_info(path: &Path, ffmpeg: Option<&Path>) -> MediaProbeInfo {
+    let mut rust_info = match sniff_container(path) {
+        ContainerKind::StandardMp4 | ContainerKind::FragmentedMp4 => {
+            probe_mp4_basic_rust(path).unwrap_or_default()
+        }
+        ContainerKind::MpegTs => {
+            let dur = scan_ts_file_span(path)
+                .ok()
+                .map(|s| ((s.max_ts - s.min_ts).max(0) as f64 + s.estimated_step as f64) / 90_000.0)
+                .filter(|d| d.is_finite() && *d > 0.0);
+            MediaProbeInfo {
+                duration_secs: dur,
+                ..MediaProbeInfo::default()
+            }
+        }
+        ContainerKind::Unknown => MediaProbeInfo::default(),
+    };
+
+    if let Some(ff) = ffmpeg {
+        if let Some(ff_info) = probe_with_ffmpeg(ff, path) {
+            if ff_info.duration_secs.is_some() {
+                rust_info.duration_secs = ff_info.duration_secs;
+            }
+            if ff_info.video_codec.is_some() {
+                rust_info.video_codec = ff_info.video_codec;
+            }
+            if ff_info.width.is_some() {
+                rust_info.width = ff_info.width;
+            }
+            if ff_info.height.is_some() {
+                rust_info.height = ff_info.height;
+            }
+            if ff_info.audio_codec.is_some() {
+                rust_info.audio_codec = ff_info.audio_codec;
+            }
+            if ff_info.audio_rate.is_some() {
+                rust_info.audio_rate = ff_info.audio_rate;
+            }
+        }
+    }
+    rust_info
+}
+
+fn mp4_files_share_identical_signatures(inputs: &[PathBuf]) -> bool {
+    let mut expected: Option<Vec<Mp4TrackSignature>> = None;
+    for p in inputs {
+        let Ok((_len, boxes)) = collect_top_level_boxes_strict(p) else {
+            return false;
+        };
+        let Some(moov_box) = boxes.iter().find(|b| &b.kind == b"moov") else {
+            return false;
+        };
+        if moov_box.size > 32 * 1024 * 1024 {
+            return false;
+        }
+        let Ok(mut f) = File::open(p) else {
+            return false;
+        };
+        let mut moov_bytes = vec![0u8; moov_box.size as usize];
+        if f.seek(SeekFrom::Start(moov_box.offset)).is_err() || f.read_exact(&mut moov_bytes).is_err() {
+            return false;
+        }
+        let (sigs, _durs) = extract_moov_track_sigs_and_defaults(&moov_bytes);
+        if sigs.is_empty() {
+            return false;
+        }
+        match expected {
+            None => expected = Some(sigs),
+            Some(ref base) => {
+                if base != &sigs {
+                    return false;
+                }
+            }
+        }
+    }
+    expected.is_some()
+}
+
 fn verify_mp4_structure(path: &Path, out_size: u64) -> Result<(), String> {
     let (_len, boxes) = collect_top_level_boxes_strict(path)?;
     let has_ftyp = boxes.iter().any(|b| &b.kind == b"ftyp");
@@ -297,6 +719,8 @@ fn verify_merged_output(
     inputs: &[PathBuf],
     output: &Path,
     expected_min_bytes: Option<u64>,
+    expected_duration_secs: Option<f64>,
+    ffmpeg: Option<&Path>,
 ) -> Result<(), String> {
     let out_size = fs::metadata(output)
         .map_err(|e| format!("missing merged output: {e}"))?
@@ -338,6 +762,22 @@ fn verify_merged_output(
             return Err("merged TS output failed sync check".to_string());
         }
     }
+
+    if let Some(exp_dur) = expected_duration_secs.filter(|d| d.is_finite() && *d >= 5.0) {
+        let probed = probe_media_info(output, ffmpeg);
+        if let Some(actual_dur) = probed.duration_secs.filter(|d| d.is_finite() && *d > 0.0) {
+            let min_allowed = (exp_dur * 0.70 - 3.0).max(1.0);
+            let max_allowed = exp_dur * 1.35 + 15.0;
+            if actual_dur < min_allowed || actual_dur > max_allowed {
+                return Err(format!(
+                    "merged duration mismatch ({actual_dur:.1}s vs expected {exp_dur:.1}s)"
+                ));
+            }
+        }
+        if ffmpeg.is_some() && probed.video_codec.is_none() && probed.audio_codec.is_none() {
+            return Err("merged output has no readable audio or video streams".to_string());
+        }
+    }
     Ok(())
 }
 
@@ -346,16 +786,16 @@ fn run_ffmpeg_single_remux_once(
     video_path: &Path,
     audio_path: Option<&Path>,
     output_mp4: &Path,
+    is_ts_input: bool,
     use_adts_bsf: bool,
+    hevc_tag: bool,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
-    cmd.arg("-y")
-        .arg("-v")
-        .arg("error")
-        .arg("-fflags")
-        .arg("+genpts")
-        .arg("-i")
-        .arg(video_path);
+    cmd.arg("-y").arg("-v").arg("error");
+    if is_ts_input {
+        cmd.arg("-fflags").arg("+genpts");
+    }
+    cmd.arg("-i").arg(video_path);
     if let Some(audio) = audio_path {
         cmd.arg("-i").arg(audio);
     }
@@ -367,6 +807,9 @@ fn run_ffmpeg_single_remux_once(
     }
     if use_adts_bsf {
         cmd.arg("-bsf:a").arg("aac_adtstoasc");
+    }
+    if hevc_tag {
+        cmd.arg("-tag:v").arg("hvc1");
     }
     cmd.arg("-movflags")
         .arg("+faststart")
@@ -396,24 +839,30 @@ pub(super) fn remux_single_with_ffmpeg_if_possible(
     output_mp4: &Path,
 ) -> Result<(), String> {
     let is_ts = sniff_container(video_path) == ContainerKind::MpegTs;
+    let probe = probe_media_info(video_path, Some(ffmpeg));
+    let is_hevc = probe.video_codec.as_deref() == Some("hevc");
     let mut inputs = vec![video_path.to_path_buf()];
     if let Some(audio) = audio_path {
         inputs.push(audio.to_path_buf());
     }
 
-    let first_res = run_ffmpeg_single_remux_once(ffmpeg, video_path, audio_path, output_mp4, is_ts);
+    let first_res = run_ffmpeg_single_remux_once(
+        ffmpeg, video_path, audio_path, output_mp4, is_ts, is_ts, is_hevc,
+    );
     let run_res = match first_res {
         Ok(()) => Ok(()),
         Err(first_err) if is_ts => {
             // Retry without aac_adtstoasc in case the stream has no audio or non-AAC audio.
-            run_ffmpeg_single_remux_once(ffmpeg, video_path, audio_path, output_mp4, false)
-                .map_err(|_| first_err)
+            run_ffmpeg_single_remux_once(
+                ffmpeg, video_path, audio_path, output_mp4, is_ts, false, is_hevc,
+            )
+            .map_err(|_| first_err)
         }
         Err(e) => Err(e),
     };
     run_res?;
 
-    if let Err(err) = verify_merged_output(&inputs, output_mp4, None) {
+    if let Err(err) = verify_merged_output(&inputs, output_mp4, None, probe.duration_secs, Some(ffmpeg)) {
         let _ = fs::remove_file(output_mp4);
         return Err(err);
     }
@@ -443,15 +892,17 @@ fn run_ffmpeg_concat_once(
     ffmpeg: &Path,
     list_path: &Path,
     output_mp4: &Path,
+    is_ts_input: bool,
     bsf_adts: bool,
+    hevc_tag: bool,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
-    cmd.arg("-y")
-        .arg("-v")
-        .arg("error")
-        .arg("-fflags")
-        .arg("+genpts")
-        .arg("-f")
+    cmd.arg("-y").arg("-v").arg("error");
+    // Only synthesize missing PTS for MPEG-TS inputs; +genpts on MP4/HEVC with B-frames breaks timestamps.
+    if is_ts_input {
+        cmd.arg("-fflags").arg("+genpts");
+    }
+    cmd.arg("-f")
         .arg("concat")
         .arg("-safe")
         .arg("0")
@@ -465,6 +916,9 @@ fn run_ffmpeg_concat_once(
         .arg("copy");
     if bsf_adts {
         cmd.arg("-bsf:a").arg("aac_adtstoasc");
+    }
+    if hevc_tag {
+        cmd.arg("-tag:v").arg("hvc1");
     }
     cmd.arg("-movflags")
         .arg("+faststart")
@@ -491,7 +945,9 @@ fn run_ffmpeg_concat(
     ffmpeg: &Path,
     inputs: &[PathBuf],
     output_mp4: &Path,
-    bsf_adts: bool,
+    is_ts_input: bool,
+    hevc_tag: bool,
+    expected_duration_secs: Option<f64>,
 ) -> Result<(), String> {
     let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
     let list_path = parent.join(format!(
@@ -504,22 +960,229 @@ fn run_ffmpeg_concat(
     ));
     write_ffmpeg_concat_list(&list_path, inputs)?;
 
-    let first_res = run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, bsf_adts);
+    let first_res = run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, is_ts_input, is_ts_input, hevc_tag);
     let run_res = match first_res {
         Ok(()) => Ok(()),
-        Err(first_err) if bsf_adts => {
-            run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, false).map_err(|_| first_err)
+        Err(first_err) if is_ts_input => {
+            run_ffmpeg_concat_once(ffmpeg, &list_path, output_mp4, is_ts_input, false, hevc_tag)
+                .map_err(|_| first_err)
         }
         Err(e) => Err(e),
     };
     let _ = fs::remove_file(&list_path);
     run_res?;
 
-    if let Err(err) = verify_merged_output(inputs, output_mp4, None) {
+    if let Err(err) = verify_merged_output(inputs, output_mp4, None, expected_duration_secs, Some(ffmpeg)) {
         let _ = fs::remove_file(output_mp4);
         return Err(err);
     }
     Ok(())
+}
+
+fn run_ffmpeg_episode_to_normalized_ts(
+    ffmpeg: &Path,
+    input: &Path,
+    output_ts: &Path,
+    video_codec: &str,
+) -> Result<(), String> {
+    let is_ts = sniff_container(input) == ContainerKind::MpegTs;
+    let bsf = if is_ts {
+        None
+    } else if video_codec == "hevc" {
+        Some("hevc_mp4toannexb")
+    } else if video_codec == "h264" {
+        Some("h264_mp4toannexb")
+    } else {
+        None
+    };
+
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(input)
+        .arg("-map")
+        .arg("0:v:0?")
+        .arg("-map")
+        .arg("0:a:0?")
+        .arg("-c")
+        .arg("copy");
+    if let Some(filter) = bsf {
+        cmd.arg("-bsf:v").arg(filter);
+    }
+    cmd.arg("-mpegts_copyts")
+        .arg("0")
+        .arg("-f")
+        .arg("mpegts")
+        .arg(output_ts)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(&mut cmd);
+
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() && output_ts.is_file() && fs::metadata(output_ts).is_ok_and(|m| m.len() > 0) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(output_ts);
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        "ffmpeg TS normalization failed".to_string()
+    } else {
+        err
+    })
+}
+
+fn run_ffmpeg_episode_to_normalized_mp4(
+    ffmpeg: &Path,
+    input: &Path,
+    output_mp4: &Path,
+    hevc_tag: bool,
+) -> Result<(), String> {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(input)
+        .arg("-map")
+        .arg("0:v:0?")
+        .arg("-map")
+        .arg("0:a:0?")
+        .arg("-c")
+        .arg("copy")
+        .arg("-video_track_timescale")
+        .arg("90000")
+        .arg("-avoid_negative_ts")
+        .arg("make_zero");
+    if hevc_tag {
+        cmd.arg("-tag:v").arg("hvc1");
+    }
+    cmd.arg("-movflags")
+        .arg("+faststart")
+        .arg(output_mp4)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(&mut cmd);
+
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() && output_mp4.is_file() && fs::metadata(output_mp4).is_ok_and(|m| m.len() > 0) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(output_mp4);
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        "ffmpeg MP4 timescale normalization failed".to_string()
+    } else {
+        err
+    })
+}
+
+fn merge_via_normalized_ts_and_remux(
+    ffmpeg: &Path,
+    episode_files: &[PathBuf],
+    output_mp4: &Path,
+    video_codec: &str,
+    expected_duration_secs: Option<f64>,
+) -> Result<(), String> {
+    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let mut temp_ts_files: Vec<PathBuf> = Vec::with_capacity(episode_files.len());
+    let mut norm_inputs: Vec<PathBuf> = Vec::with_capacity(episode_files.len());
+
+    let cleanup = |temps: &[PathBuf], merged_ts: Option<&Path>| {
+        for p in temps {
+            let _ = fs::remove_file(p);
+        }
+        if let Some(m) = merged_ts {
+            let _ = fs::remove_file(m);
+        }
+    };
+
+    for (idx, ep) in episode_files.iter().enumerate() {
+        let tmp = parent.join(format!(".hgdl-norm-{pid}-{stamp}-{idx}.ts"));
+        if let Err(err) = run_ffmpeg_episode_to_normalized_ts(ffmpeg, ep, &tmp, video_codec) {
+            cleanup(&temp_ts_files, None);
+            return Err(err);
+        }
+        temp_ts_files.push(tmp.clone());
+        norm_inputs.push(tmp);
+    }
+
+    let tmp_merged_ts = parent.join(format!(".hgdl-norm-merged-{pid}-{stamp}.ts"));
+    let expected_non_null = match merge_mpeg_ts_files(&norm_inputs, &tmp_merged_ts) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            cleanup(&temp_ts_files, Some(&tmp_merged_ts));
+            return Err(err);
+        }
+    };
+
+    let hevc_tag = video_codec == "hevc";
+    let first_remux = run_ffmpeg_single_remux_once(
+        ffmpeg, &tmp_merged_ts, None, output_mp4, true, true, hevc_tag,
+    );
+    let remux_res = match first_remux {
+        Ok(()) => Ok(()),
+        Err(first_err) => run_ffmpeg_single_remux_once(
+            ffmpeg, &tmp_merged_ts, None, output_mp4, true, false, hevc_tag,
+        )
+        .map_err(|_| first_err),
+    };
+    cleanup(&temp_ts_files, Some(&tmp_merged_ts));
+    remux_res?;
+
+    let min_mp4_bytes = expected_non_null.saturating_mul(70) / 100;
+    if let Err(err) = verify_merged_output(
+        episode_files,
+        output_mp4,
+        Some(min_mp4_bytes),
+        expected_duration_secs,
+        Some(ffmpeg),
+    ) {
+        let _ = fs::remove_file(output_mp4);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn merge_via_normalized_mp4_concat(
+    ffmpeg: &Path,
+    episode_files: &[PathBuf],
+    output_mp4: &Path,
+    hevc_tag: bool,
+    expected_duration_secs: Option<f64>,
+) -> Result<(), String> {
+    let parent = output_mp4.parent().ok_or_else(|| "missing output dir".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let mut norm_files: Vec<PathBuf> = Vec::with_capacity(episode_files.len());
+
+    for (idx, ep) in episode_files.iter().enumerate() {
+        let tmp = parent.join(format!(".hgdl-norm-{pid}-{stamp}-{idx}.mp4"));
+        if let Err(err) = run_ffmpeg_episode_to_normalized_mp4(ffmpeg, ep, &tmp, hevc_tag) {
+            for p in &norm_files {
+                let _ = fs::remove_file(p);
+            }
+            return Err(err);
+        }
+        norm_files.push(tmp);
+    }
+
+    let res = run_ffmpeg_concat(ffmpeg, &norm_files, output_mp4, false, hevc_tag, expected_duration_secs);
+    for p in &norm_files {
+        let _ = fs::remove_file(p);
+    }
+    res
 }
 
 pub(super) fn merge_episode_files(
@@ -549,27 +1212,89 @@ pub(super) fn merge_episode_files(
     let all_ts = kinds.iter().all(|k| *k == ContainerKind::MpegTs);
     let all_fmp4 = kinds.iter().all(|k| *k == ContainerKind::FragmentedMp4);
     let all_std_mp4 = kinds.iter().all(|k| *k == ContainerKind::StandardMp4);
+    let all_mp4 = kinds
+        .iter()
+        .all(|k| matches!(k, ContainerKind::StandardMp4 | ContainerKind::FragmentedMp4));
 
     let detected_ffmpeg = detect_ffmpeg_with_custom(ffmpeg_custom_path);
+    let ff_path = detected_ffmpeg.as_ref().map(|d| d.path.as_path());
+    let probes: Vec<MediaProbeInfo> = episode_files
+        .iter()
+        .map(|p| probe_media_info(p, ff_path))
+        .collect();
+
+    let expected_duration_secs = if probes.iter().all(|p| p.duration_secs.is_some_and(|d| d > 0.0)) {
+        Some(probes.iter().filter_map(|p| p.duration_secs).sum::<f64>())
+    } else {
+        None
+    };
+
+    let first_vcodec = probes.first().and_then(|p| p.video_codec.clone());
+    let same_vcodec = match first_vcodec.as_deref() {
+        Some(vc) => probes.iter().all(|p| p.video_codec.as_deref().is_none_or(|c| c == vc)),
+        None => true,
+    };
+    let is_hevc_series = same_vcodec && first_vcodec.as_deref() == Some("hevc");
+    let same_dimensions = match (
+        probes.first().and_then(|p| p.width),
+        probes.first().and_then(|p| p.height),
+    ) {
+        (Some(w0), Some(h0)) => probes
+            .iter()
+            .all(|p| p.width.is_none_or(|w| w == w0) && p.height.is_none_or(|h| h == h0)),
+        _ => true,
+    };
+    let same_audio = match (
+        probes.first().and_then(|p| p.audio_codec.as_deref()),
+        probes.first().and_then(|p| p.audio_rate),
+    ) {
+        (Some(ac0), Some(ar0)) => probes.iter().all(|p| {
+            p.audio_codec.as_deref().is_none_or(|c| c == ac0) && p.audio_rate.is_none_or(|r| r == ar0)
+        }),
+        (Some(ac0), None) => probes.iter().all(|p| p.audio_codec.as_deref().is_none_or(|c| c == ac0)),
+        _ => true,
+    };
+    let streams_compatible = same_vcodec && same_dimensions && same_audio;
+
     let mut last_err: Option<String> = None;
 
     if let Some(ref det) = detected_ffmpeg {
         let target_mp4 = output_base_without_ext.with_extension("mp4");
-        match run_ffmpeg_concat(&det.path, episode_files, &target_mp4, all_ts) {
-            Ok(()) => {
-                return Ok(MergeOutcome::SingleFile {
-                    path: target_mp4,
-                    used_ffmpeg: true,
-                });
-            }
-            Err(err) => {
-                last_err = Some(err);
+
+        // Direct FFmpeg concat is only safe when inputs are TS or share identical MP4 track signatures
+        // (codec, resolution, timescale, stsd extradata). Mismatched MP4 timescales/hvcC corrupt durations.
+        let can_direct_concat = if all_ts {
+            streams_compatible
+        } else if all_std_mp4 || all_fmp4 {
+            streams_compatible && mp4_files_share_identical_signatures(episode_files)
+        } else {
+            false
+        };
+
+        if can_direct_concat {
+            match run_ffmpeg_concat(
+                &det.path,
+                episode_files,
+                &target_mp4,
+                all_ts,
+                is_hevc_series,
+                expected_duration_secs,
+            ) {
+                Ok(()) => {
+                    return Ok(MergeOutcome::SingleFile {
+                        path: target_mp4,
+                        used_ffmpeg: true,
+                    });
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
             }
         }
 
-        // For TS inputs, if direct ffmpeg concat failed or produced a truncated file,
-        // first build a cleanly resynced & timestamp-rebased TS stream, then remux to MP4.
-        if all_ts {
+        // For TS inputs whose direct concat failed or violated duration/size checks,
+        // rebuild a cleanly resynced & timestamp-rebased TS stream, then remux to MP4.
+        if all_ts && streams_compatible {
             let tmp_ts = output_base_without_ext.with_extension("tmp-merge.ts");
             match merge_mpeg_ts_files(episode_files, &tmp_ts) {
                 Ok(expected_non_null) => {
@@ -577,7 +1302,13 @@ pub(super) fn merge_episode_files(
                     let remux_ok =
                         remux_single_with_ffmpeg_if_possible(&det.path, &tmp_ts, None, &target_mp4)
                             .and_then(|()| {
-                                verify_merged_output(episode_files, &target_mp4, Some(min_mp4_bytes))
+                                verify_merged_output(
+                                    episode_files,
+                                    &target_mp4,
+                                    Some(min_mp4_bytes),
+                                    expected_duration_secs,
+                                    Some(&det.path),
+                                )
                             });
                     let _ = fs::remove_file(&tmp_ts);
                     match remux_ok {
@@ -599,13 +1330,70 @@ pub(super) fn merge_episode_files(
                 }
             }
         }
+
+        // For HEVC / H.264 MP4/fMP4 (or mixed TS+MP4) with differing timescales, edit lists,
+        // or hvcC/avcC headers: normalize each episode losslessly to 90kHz Annex-B TS,
+        // merge with monotonic timestamp rebasing, then remux cleanly to MP4.
+        if !all_ts && streams_compatible {
+            if let Some(vc) = first_vcodec.as_deref().filter(|c| *c == "hevc" || *c == "h264") {
+                match merge_via_normalized_ts_and_remux(
+                    &det.path,
+                    episode_files,
+                    &target_mp4,
+                    vc,
+                    expected_duration_secs,
+                ) {
+                    Ok(()) => {
+                        return Ok(MergeOutcome::SingleFile {
+                            path: target_mp4,
+                            used_ffmpeg: true,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = fs::remove_file(&target_mp4);
+                        last_err = Some(err);
+                    }
+                }
+            }
+            if all_mp4 {
+                match merge_via_normalized_mp4_concat(
+                    &det.path,
+                    episode_files,
+                    &target_mp4,
+                    is_hevc_series,
+                    expected_duration_secs,
+                ) {
+                    Ok(()) => {
+                        return Ok(MergeOutcome::SingleFile {
+                            path: target_mp4,
+                            used_ffmpeg: true,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = fs::remove_file(&target_mp4);
+                        last_err = Some(err);
+                    }
+                }
+            }
+        } else if !streams_compatible {
+            last_err = Some("episode codecs, resolutions, or audio parameters differ".to_string());
+        }
     }
 
-    let rust_res = if all_ts {
+    let rust_res = if !streams_compatible {
+        Err(last_err.unwrap_or_else(|| "episode codecs, resolutions, or audio parameters differ".to_string()))
+    } else if all_ts {
         let target_ts = output_base_without_ext.with_extension("ts");
         merge_mpeg_ts_files(episode_files, &target_ts).and_then(|expected_non_null| {
             let min_ts_bytes = expected_non_null.saturating_mul(85) / 100;
-            verify_merged_output(episode_files, &target_ts, Some(min_ts_bytes)).map(|()| target_ts.clone())
+            verify_merged_output(
+                episode_files,
+                &target_ts,
+                Some(min_ts_bytes),
+                expected_duration_secs,
+                ff_path,
+            )
+            .map(|()| target_ts.clone())
         }).map_err(|err| {
             let _ = fs::remove_file(&target_ts);
             err
@@ -613,7 +1401,14 @@ pub(super) fn merge_episode_files(
     } else if all_fmp4 {
         let target_mp4 = output_base_without_ext.with_extension("mp4");
         merge_fmp4_files(episode_files, &target_mp4).and_then(|()| {
-            verify_merged_output(episode_files, &target_mp4, None).map(|()| target_mp4.clone())
+            verify_merged_output(
+                episode_files,
+                &target_mp4,
+                None,
+                expected_duration_secs,
+                ff_path,
+            )
+            .map(|()| target_mp4.clone())
         }).map_err(|err| {
             let _ = fs::remove_file(&target_mp4);
             err
@@ -621,7 +1416,14 @@ pub(super) fn merge_episode_files(
     } else if all_std_mp4 {
         let target_mp4 = output_base_without_ext.with_extension("mp4");
         merge_standard_mp4_to_fmp4(episode_files, &target_mp4).and_then(|()| {
-            verify_merged_output(episode_files, &target_mp4, None).map(|()| target_mp4.clone())
+            verify_merged_output(
+                episode_files,
+                &target_mp4,
+                None,
+                expected_duration_secs,
+                ff_path,
+            )
+            .map(|()| target_mp4.clone())
         }).map_err(|err| {
             let _ = fs::remove_file(&target_mp4);
             err
@@ -1363,26 +2165,64 @@ fn extract_moov_track_sigs_and_defaults(moov: &[u8]) -> (Vec<Mp4TrackSignature>,
     (sigs, default_durs)
 }
 
-fn rewrite_moov_mehd_zero(moov: &mut [u8]) {
+fn rewrite_moov_durations_zero(moov: &mut [u8]) {
     let moov_hdr = box_header_len(moov);
     if moov.len() < moov_hdr + 8 {
         return;
     }
     let boxes = iter_mem_boxes(&moov[moov_hdr..]);
     for (off, hdr, sz, kind) in boxes {
-        if &kind == b"mvex" {
-            let mvex_start = moov_hdr + off + hdr;
-            let mvex_end = moov_hdr + off + sz;
-            let sub = iter_mem_boxes(&moov[mvex_start..mvex_end]);
+        let box_start = moov_hdr + off;
+        let body_start = box_start + hdr;
+        let box_end = box_start + sz;
+        if &kind == b"mvhd" && body_start + 20 <= box_end {
+            let ver = moov[body_start];
+            if ver == 0 && body_start + 20 <= box_end {
+                moov[body_start + 16..body_start + 20].fill(0);
+            } else if ver == 1 && body_start + 32 <= box_end {
+                moov[body_start + 24..body_start + 32].fill(0);
+            }
+        } else if &kind == b"mvex" {
+            let sub = iter_mem_boxes(&moov[body_start..box_end]);
             for (so, sh, ss, sk) in sub {
                 if &sk == b"mehd" {
-                    let p = mvex_start + so + sh;
-                    if p + 8 <= moov.len() {
+                    let p = body_start + so + sh;
+                    if p + 8 <= box_end {
                         let ver = moov[p];
-                        if ver == 0 && p + 8 <= mvex_start + so + ss {
+                        if ver == 0 && p + 8 <= body_start + so + ss {
                             moov[p + 4..p + 8].fill(0);
-                        } else if ver == 1 && p + 12 <= mvex_start + so + ss {
+                        } else if ver == 1 && p + 12 <= body_start + so + ss {
                             moov[p + 4..p + 12].fill(0);
+                        }
+                    }
+                }
+            }
+        } else if &kind == b"trak" {
+            let trak_sub = iter_mem_boxes(&moov[body_start..box_end]);
+            for (to, th, tsz, tk) in trak_sub {
+                let tb_body = body_start + to + th;
+                let tb_end = body_start + to + tsz;
+                if &tk == b"tkhd" && tb_body + 24 <= tb_end {
+                    let ver = moov[tb_body];
+                    if ver == 0 && tb_body + 24 <= tb_end {
+                        moov[tb_body + 20..tb_body + 24].fill(0);
+                    } else if ver == 1 && tb_body + 36 <= tb_end {
+                        moov[tb_body + 28..tb_body + 36].fill(0);
+                    }
+                } else if &tk == b"mdia" {
+                    let mdia_sub = iter_mem_boxes(&moov[tb_body..tb_end]);
+                    for (mo, mh, ms, mk) in mdia_sub {
+                        if &mk == b"mdhd" {
+                            let mb_body = tb_body + mo + mh;
+                            let mb_end = tb_body + mo + ms;
+                            if mb_body + 20 <= mb_end {
+                                let ver = moov[mb_body];
+                                if ver == 0 && mb_body + 20 <= mb_end {
+                                    moov[mb_body + 16..mb_body + 20].fill(0);
+                                } else if ver == 1 && mb_body + 32 <= mb_end {
+                                    moov[mb_body + 24..mb_body + 32].fill(0);
+                                }
+                            }
                         }
                     }
                 }
@@ -1404,6 +2244,7 @@ fn update_fmp4_moof(
     moof_bytes: &[u8],
     seq_number: u32,
     default_durs: &HashMap<u32, u32>,
+    track_timescales: &HashMap<u32, u32>,
     track_base_offsets: &HashMap<u32, u64>,
     ep_track_first_tfdt: &mut HashMap<u32, u64>,
     ep_track_max_end: &mut HashMap<u32, u64>,
@@ -1504,19 +2345,23 @@ fn update_fmp4_moof(
         }
 
         let ep_shift = track_base_offsets.get(&track_id).copied().unwrap_or(0);
-        let raw_tfdt = tfdt_val.unwrap_or(0);
-        let ep_anchor = *ep_track_first_tfdt.entry(track_id).or_insert(raw_tfdt);
-        let rel_time = raw_tfdt.saturating_sub(ep_anchor);
-        let new_tfdt = ep_shift.saturating_add(rel_time);
+        let prev_end = ep_track_max_end.get(&track_id).copied().unwrap_or(ep_shift);
+        let timescale = track_timescales.get(&track_id).copied().unwrap_or(90_000).max(1) as u64;
+        let max_gap_ticks = timescale.saturating_mul(2);
+        let new_tfdt = if let Some(raw_tfdt) = tfdt_val {
+            let ep_anchor = *ep_track_first_tfdt.entry(track_id).or_insert(raw_tfdt);
+            let candidate = ep_shift.saturating_add(raw_tfdt.saturating_sub(ep_anchor));
+            // Guard against intra-episode HLS discontinuities / timestamp resets that would explode duration to hours.
+            if candidate < prev_end || candidate.saturating_sub(prev_end) > max_gap_ticks {
+                prev_end
+            } else {
+                candidate
+            }
+        } else {
+            prev_end
+        };
         let seg_end = new_tfdt.saturating_add(trun_dur_total);
-        ep_track_max_end
-            .entry(track_id)
-            .and_modify(|e| {
-                if seg_end > *e {
-                    *e = seg_end;
-                }
-            })
-            .or_insert(seg_end);
+        ep_track_max_end.insert(track_id, seg_end.max(prev_end));
 
         let mut traf_children = Vec::new();
         let mut local_delta: i32 = 8i32 - (hdr as i32);
@@ -1545,7 +2390,7 @@ fn update_fmp4_moof(
                 traf_children.push(tb.to_vec());
             }
         }
-        if !has_tfdt && ep_shift > 0 {
+        if !has_tfdt && new_tfdt > 0 {
             let mut payload = vec![1, 0, 0, 0];
             payload.extend_from_slice(&new_tfdt.to_be_bytes());
             let new_tfdt_box = make_box(b"tfdt", &payload);
@@ -1596,6 +2441,7 @@ fn update_fmp4_moof(
 fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String> {
     let mut base_sigs: Option<Vec<Mp4TrackSignature>> = None;
     let mut default_durs: HashMap<u32, u32> = HashMap::new();
+    let mut track_timescales: HashMap<u32, u32> = HashMap::new();
     let mut init_ftyp: Option<Vec<u8>> = None;
     let mut init_moov: Option<Vec<u8>> = None;
 
@@ -1626,7 +2472,12 @@ fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String>
                     init_ftyp = Some(fb);
                 }
             }
-            rewrite_moov_mehd_zero(&mut moov_bytes);
+            for s in &sigs {
+                if s.timescale > 0 {
+                    track_timescales.insert(s.track_id, s.timescale);
+                }
+            }
+            rewrite_moov_durations_zero(&mut moov_bytes);
             init_moov = Some(moov_bytes);
             base_sigs = Some(sigs);
             default_durs = durs;
@@ -1679,6 +2530,7 @@ fn merge_fmp4_files(inputs: &[PathBuf], output_mp4: &Path) -> Result<(), String>
                     &raw_moof,
                     seq_number,
                     &default_durs,
+                    &track_timescales,
                     &track_base_offsets,
                     &mut ep_track_first_tfdt,
                     &mut ep_track_max_end,

@@ -15,21 +15,25 @@ import {
 } from "./downloadStore";
 import { DownloadModal } from "./DownloadModal";
 import { MiniPlayerOverlay } from "./MiniPlayerOverlay";
+import { SourceHubModal } from "./SourceHubModal";
+import { useSourceHubState } from "./sourceHubStore";
 import {
   canAutoPromoteLiveToMini, clearMiniSessionFromExternal, closeMiniPlayerAsync,
-  consumePoppedOriginPage, getAutoMiniEnabled, getHomeFeedDeck, getLivePlayback, getMiniSession,
+  consumeHandbackRedirectBypass, consumePoppedOriginPage, getAutoMiniEnabled,
+  getDefaultStandalonePlayer, getHomeFeedDeck, getLivePlayback, getMiniSession,
   isNativeExtPlayerSupported, queuePendingRestore, requestMoreHomeFeed, setPoppedOriginPage,
-  startMiniFromLive, subscribeHomeFeedDeck, updateMiniSession, type ExtPlayerLiveState,
+  startMiniDirectFromFeedPage, startMiniFromLive, subscribeHomeFeedDeck, updateMiniSession,
+  type ExtPlayerLiveState,
 } from "./miniPlayerStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import "./desktopExt.css";
 
-function isPlaybackRoute(tab: string, stack: Page[]): boolean {
+function isPlaybackRoute(tab: string, railBucket: string | null, stack: Page[]): boolean {
   if (stack.length > 0) {
     const top = stack[stack.length - 1];
     return top?.kind === "feed" || top?.kind === "post";
   }
-  return tab === "home";
+  return railBucket === null && tab === "home";
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -70,19 +74,25 @@ type VideoChangedEventPayload = {
 };
 
 export function DesktopExtHost() {
-  const { tab, stack, setTab, push, pop } = useNavigation();
-  const { activeSource, lineEpoch } = useSourceState();
+  const { tab, railBucket, stack, setTab, push, pop } = useNavigation();
+  const { activeSource, capabilities, lineEpoch } = useSourceState();
   const { accountScope, addHistory, isLiked, isFav, setLiked, setCollected } = useAccount();
-  const { setMuted, setVolume } = usePlaybackAudio();
-  const { setSwipeEp, setPreferHevc, setPlaybackRate } = usePreferences();
+  const { muted, volume, setMuted, setVolume } = usePlaybackAudio();
+  const {
+    swipeEp, preferHevc, playbackRate,
+    setSwipeEp, setPreferHevc, setPlaybackRate,
+  } = usePreferences();
   const infoVisible = useVideoInfoVisible();
   const downloadModal = useDownloadModalState();
+  const sourceHub = useSourceHubState();
 
   const nativeWindowMode = isNativeExtPlayerSupported();
   const sourceId = activeSource?.id ?? "";
-  const inPlayback = isPlaybackRoute(tab, stack);
+  const sourceRev = `${sourceId}:${activeSource?.version ?? ""}`;
+  const activeBucket = railBucket ?? tab;
+  const inPlayback = isPlaybackRoute(tab, railBucket, stack);
   const stackKeys = stack.map((p) => p.key);
-  const prevRouteRef = useRef({ tab, stackLen: stack.length, stackKeys, inPlayback });
+  const prevRouteRef = useRef({ tab, railBucket, activeBucket, stackLen: stack.length, stackKeys, inPlayback });
   const prevScopeRef = useRef({ sourceId, accountScope, lineEpoch });
   const selfLineSwitchUntilRef = useRef(0);
   const handbackNavigatingRef = useRef(false);
@@ -90,10 +100,12 @@ export function DesktopExtHost() {
 
   const hostRef = useRef({
     stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
+    muted, volume, swipeEp, preferHevc, playbackRate, capabilities, sourceId, sourceRev, lineEpoch,
     setMuted, setVolume, setSwipeEp, setPreferHevc, setPlaybackRate,
   });
   hostRef.current = {
     stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
+    muted, volume, swipeEp, preferHevc, playbackRate, capabilities, sourceId, sourceRev, lineEpoch,
     setMuted, setVolume, setSwipeEp, setPreferHevc, setPlaybackRate,
   };
 
@@ -366,7 +378,7 @@ export function DesktopExtHost() {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      if (downloadModal.open || isEditableElement(e.target)) return;
+      if (downloadModal.open || sourceHub.open || isEditableElement(e.target)) return;
       if (document.querySelector(".ios-modal-backdrop, [role='dialog'][aria-modal='true']")) return;
       const lower = e.key.toLowerCase();
       if (lower === "i") {
@@ -378,7 +390,7 @@ export function DesktopExtHost() {
         const activeMini = getMiniSession();
         const curLive = getLivePlayback();
         const curStack = hostRef.current.stack;
-        const curInPlayback = isPlaybackRoute(prevRouteRef.current.tab, curStack);
+        const curInPlayback = isPlaybackRoute(prevRouteRef.current.tab, prevRouteRef.current.railBucket, curStack);
         if (!activeMini && !curLive && !curInPlayback) return;
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -452,7 +464,7 @@ export function DesktopExtHost() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [downloadModal.open]);
+  }, [downloadModal.open, sourceHub.open]);
 
   useEffect(() => {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
@@ -481,7 +493,7 @@ export function DesktopExtHost() {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const prev = prevRouteRef.current;
     const nextStackKeys = stack.map((p) => p.key);
-    prevRouteRef.current = { tab, stackLen: stack.length, stackKeys: nextStackKeys, inPlayback };
+    prevRouteRef.current = { tab, railBucket, activeBucket, stackLen: stack.length, stackKeys: nextStackKeys, inPlayback };
 
     if (redirectPoppingRef.current) {
       redirectPoppingRef.current = false;
@@ -492,7 +504,7 @@ export function DesktopExtHost() {
       // Pressing Back / popping a stacked playback page exits playback explicitly:
       // do not auto-open the standalone player window.
       const isBackExit = prev.stackKeys.length > 0
-        && tab === prev.tab
+        && activeBucket === prev.activeBucket
         && nextStackKeys.length < prev.stackKeys.length
         && nextStackKeys.every((key, idx) => key === prev.stackKeys[idx]);
       if (isBackExit) return;
@@ -504,6 +516,10 @@ export function DesktopExtHost() {
     }
 
     const activeMini = getMiniSession();
+    const isFreshPushInBucket = activeBucket === prev.activeBucket
+      && stack.length > prev.stackLen
+      && !handbackNavigatingRef.current;
+
     if (inPlayback && activeMini) {
       const saveLive = (s: ExtPlayerLiveState) => {
         if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
@@ -517,6 +533,7 @@ export function DesktopExtHost() {
       };
       if (
         activeMini.enteredMode === "auto"
+        && railBucket === null
         && tab === activeMini.originTab
         && stack.length === activeMini.originStackLen
       ) {
@@ -543,7 +560,7 @@ export function DesktopExtHost() {
         return;
       }
 
-      if (stack.length > prev.stackLen && !handbackNavigatingRef.current) {
+      if (isFreshPushInBucket) {
         const top = stack[stack.length - 1];
         if (top?.kind === "feed" && (top.feedKind ?? "video") === "video" && top.videoIds.length > 0) {
           if (nativeWindowMode) {
@@ -578,8 +595,51 @@ export function DesktopExtHost() {
           }
         }
       }
+      return;
     }
-  }, [tab, stack, inPlayback, nativeWindowMode, pop]);
+
+    // Default standalone player for non-Home videos (every video pushed onto the stack outside the Home carousel).
+    if (inPlayback && !activeMini && nativeWindowMode && isFreshPushInBucket && getDefaultStandalonePlayer()) {
+      const top = stack[stack.length - 1];
+      if (top?.kind === "feed" && (top.feedKind ?? "video") === "video" && top.videoIds.length > 0) {
+        const idx = Math.max(0, Math.min(top.videoIds.length - 1, top.index ?? 0));
+        const targetVideoId = top.videoIds[idx] ?? 0;
+        if (targetVideoId > 0 && !consumeHandbackRedirectBypass(targetVideoId)) {
+          const h = hostRef.current;
+          const caps = h.capabilities;
+          const started = startMiniDirectFromFeedPage({
+            videoId: targetVideoId,
+            ep: top.startEp ?? 1,
+            startTime: top.startTime ?? 0,
+            title: top.title || "",
+            feedVideoIds: top.videoIds,
+            originTab: tab,
+            originStackLen: stack.length,
+            originPage: top,
+            rate: h.playbackRate,
+            muted: h.muted,
+            volume: h.volume,
+            swipeEp: h.swipeEp,
+            preferHevc: h.preferHevc,
+            preferDirect: Boolean(caps.playback.mp4 && !caps.playback.hls),
+            preferFlv: Boolean(caps.playback.flv && !caps.playback.hls && !caps.playback.mp4),
+            canLines: Boolean(caps.lines),
+            sourceId: h.sourceId,
+            sourceRev: h.sourceRev,
+            canDanmaku: Boolean(caps.playback.danmaku),
+            canEpisodes: Boolean(caps.detail.episodes),
+            canComments: Boolean(caps.detail.comments),
+            canSearch: Boolean(caps.search),
+            lineEpoch: h.lineEpoch,
+          });
+          if (started) {
+            redirectPoppingRef.current = true;
+            pop();
+          }
+        }
+      }
+    }
+  }, [tab, railBucket, activeBucket, stack, inPlayback, nativeWindowMode, pop]);
 
   // Keep the main window floating volume card open across slight pointer slips and slider dragging.
   useEffect(() => {
@@ -685,6 +745,7 @@ export function DesktopExtHost() {
     <>
       {!nativeWindowMode && <MiniPlayerOverlay />}
       <DownloadModal />
+      <SourceHubModal />
     </>
   );
 }

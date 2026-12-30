@@ -44,6 +44,7 @@ mod net_diag;
 mod net_pool;
 mod downloads; // [fork-ext]
 mod ext_player; // [fork-ext]
+mod source_hub; // [fork-ext]
 mod network_policy;
 #[cfg(target_env = "ohos")]
 mod ohos_haptic;
@@ -887,6 +888,7 @@ pub fn run() {
                 source::bind(&dir);
                 i18n_packs::bind(&dir);
                 downloads::bind(&dir); // [fork-ext]
+                source_hub::bind(&dir); // [fork-ext]
                 let state: tauri::State<Api> = app.state();
                 state.session.bind_with_lazy_migration(dir, || {
                     (
@@ -1252,6 +1254,13 @@ pub fn run() {
             ext_player::ext_player_resize_for_video,
             ext_player::ext_player_open_download,
             ext_player::ext_player_report_history,
+            // [fork-ext] source hub commands
+            source_hub::source_hub_catalog,
+            source_hub::source_hub_status,
+            source_hub::source_hub_login,
+            source_hub::source_hub_logout,
+            source_hub::source_hub_install,
+            source_hub::source_hub_unlock,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

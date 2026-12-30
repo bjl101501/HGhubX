@@ -378,19 +378,19 @@ mod imp {
             if let Some((lw, lh)) = logical_size {
                 if lw.is_finite() && lh.is_finite() && lw >= 240.0 && lh >= 180.0 {
                     let ratio = st.last_ratio.unwrap_or_else(|| (lw / lh).clamp(0.42, 2.34));
-                    if ratio >= 1.05 {
+                    if ratio >= 1.05 && lw > lh {
                         let w = lw.round();
                         if st.geometry.landscape_w != Some(w) {
                             st.geometry.landscape_w = Some(w);
                             changed = true;
                         }
-                    } else if ratio <= 0.95 {
+                    } else if ratio <= 0.95 && lh > lw {
                         let h = lh.round();
                         if st.geometry.portrait_h != Some(h) {
                             st.geometry.portrait_h = Some(h);
                             changed = true;
                         }
-                    } else {
+                    } else if (0.95..1.05).contains(&ratio) {
                         let w = lw.round();
                         if st.geometry.square_w != Some(w) {
                             st.geometry.square_w = Some(w);
@@ -798,53 +798,98 @@ mod imp {
             let (anchor_cx, anchor_cy) = anchor_center_phys;
             let (client_phys_w, client_phys_h) = client_phys_size;
             let (area_phys_x, area_phys_y, area_phys_w, area_phys_h) = area_phys;
-            win.with_webview(move |platform| unsafe {
-                let controller = platform.controller();
-                let mut wv_hwnd = HWND::default();
-                if controller.ParentWindow(&mut wv_hwnd).is_err() || wv_hwnd.is_invalid() {
-                    return;
-                }
-                let Ok(parent_hwnd) = GetParent(wv_hwnd) else {
-                    return;
-                };
-                if parent_hwnd.is_invalid() {
-                    return;
-                }
-                let mut cur_win = RECT::default();
-                let mut cur_cli = RECT::default();
-                let (nc_w, nc_h) = if GetWindowRect(parent_hwnd, &mut cur_win).is_ok()
-                    && GetClientRect(parent_hwnd, &mut cur_cli).is_ok()
-                {
-                    (
-                        ((cur_win.right - cur_win.left) - (cur_cli.right - cur_cli.left)).max(0),
-                        ((cur_win.bottom - cur_win.top) - (cur_cli.bottom - cur_cli.top)).max(0),
-                    )
-                } else {
-                    (0, 0)
-                };
-                let outer_w = (client_phys_w + nc_w).min(area_phys_w.max(1)).max(1);
-                let outer_h = (client_phys_h + nc_h).min(area_phys_h.max(1)).max(1);
-                let raw_x = (anchor_cx - (outer_w as f64) * 0.5).round() as i32;
-                let raw_y = (anchor_cy - (outer_h as f64) * 0.5).round() as i32;
-                let max_x = area_phys_x.saturating_add(area_phys_w - outer_w).max(area_phys_x);
-                let max_y = area_phys_y.saturating_add(area_phys_h - outer_h).max(area_phys_y);
-                let px = raw_x.clamp(area_phys_x, max_x);
-                let py = raw_y.clamp(area_phys_y, max_y);
-                {
-                    let mut st = super::lock_runtime();
-                    super::arm_settle_grace(&mut st);
-                }
-                let _ = SetWindowPos(
-                    parent_hwnd,
-                    None,
-                    px,
-                    py,
-                    outer_w,
-                    outer_h,
-                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
-                );
-            })
-            .is_ok()
+            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+            let dispatched = win
+                .with_webview(move |platform| unsafe {
+                    let mut ok = false;
+                    let controller = platform.controller();
+                    let mut wv_hwnd = HWND::default();
+                    if controller.ParentWindow(&mut wv_hwnd).is_ok() && !wv_hwnd.is_invalid() {
+                        if let Ok(parent_hwnd) = GetParent(wv_hwnd) {
+                            if !parent_hwnd.is_invalid()
+                                && !IsIconic(parent_hwnd).as_bool()
+                                && !IsZoomed(parent_hwnd).as_bool()
+                            {
+                                let mut cur_win = RECT::default();
+                                let mut cur_cli = RECT::default();
+                                let (nc_w, nc_h) = if GetWindowRect(parent_hwnd, &mut cur_win).is_ok()
+                                    && GetClientRect(parent_hwnd, &mut cur_cli).is_ok()
+                                {
+                                    (
+                                        ((cur_win.right - cur_win.left) - (cur_cli.right - cur_cli.left))
+                                            .max(0),
+                                        ((cur_win.bottom - cur_win.top) - (cur_cli.bottom - cur_cli.top))
+                                            .max(0),
+                                    )
+                                } else {
+                                    (0, 0)
+                                };
+                                let outer_w = (client_phys_w + nc_w).min(area_phys_w.max(1)).max(1);
+                                let outer_h = (client_phys_h + nc_h).min(area_phys_h.max(1)).max(1);
+                                let raw_x = (anchor_cx - (outer_w as f64) * 0.5).round() as i32;
+                                let raw_y = (anchor_cy - (outer_h as f64) * 0.5).round() as i32;
+                                let max_x = area_phys_x.saturating_add(area_phys_w - outer_w).max(area_phys_x);
+                                let max_y = area_phys_y.saturating_add(area_phys_h - outer_h).max(area_phys_y);
+                                let px = raw_x.clamp(area_phys_x, max_x);
+                                let py = raw_y.clamp(area_phys_y, max_y);
+                                {
+                                    let mut st = super::lock_runtime();
+                                    super::arm_settle_grace(&mut st);
+                                }
+                                if SetWindowPos(
+                                    parent_hwnd,
+                                    None,
+                                    px,
+                                    py,
+                                    outer_w,
+                                    outer_h,
+                                    SWP_NOACTIVATE
+                                        | SWP_NOZORDER
+                                        | SWP_NOOWNERZORDER
+                                        | SWP_FRAMECHANGED,
+                                )
+                                .is_ok()
+                                {
+                                    let mut new_cli = RECT::default();
+                                    if GetClientRect(parent_hwnd, &mut new_cli).is_ok() {
+                                        let cw = (new_cli.right - new_cli.left).max(1);
+                                        let ch = (new_cli.bottom - new_cli.top).max(1);
+                                        let _ = SetWindowPos(
+                                            wv_hwnd,
+                                            None,
+                                            0,
+                                            0,
+                                            cw,
+                                            ch,
+                                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                                        );
+                                        let _ = controller.SetBounds(RECT {
+                                            left: 0,
+                                            top: 0,
+                                            right: cw,
+                                            bottom: ch,
+                                        });
+                                        let _ = controller.NotifyParentWindowPositionChanged();
+                                        let _ = RedrawWindow(
+                                            Some(wv_hwnd),
+                                            None,
+                                            None,
+                                            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                                        );
+                                    }
+                                    ok = true;
+                                }
+                            }
+                        }
+                    }
+                    let _ = tx.send(ok);
+                })
+                .is_ok();
+            if !dispatched {
+                return false;
+            }
+            rx.recv_timeout(std::time::Duration::from_millis(450))
+                .unwrap_or(false)
         }
 
         pub fn install(app: AppHandle, win: &WebviewWindow, my_gen: u64, initial_scale: f64) {
@@ -1400,6 +1445,22 @@ mod imp {
         });
     }
 
+    fn window_aspect_mismatch(win: &WebviewWindow, target_ratio: f64) -> bool {
+        let Ok(inner) = win.inner_size() else {
+            return true;
+        };
+        if inner.width == 0 || inner.height == 0 {
+            return true;
+        }
+        let actual_ratio = (inner.width as f64) / (inner.height as f64);
+        let target_landscape = target_ratio >= 1.0;
+        let actual_landscape = actual_ratio >= 1.0;
+        if target_landscape != actual_landscape {
+            return true;
+        }
+        (actual_ratio - target_ratio).abs() / target_ratio.max(0.2) > 0.04
+    }
+
     fn open_blocking(app: AppHandle, mut payload: ExtPlayerSessionPayload) -> Result<(), String> {
         ensure_geometry_loaded(&app);
         let existing_win = app.get_webview_window(EXT_PLAYER_LABEL);
@@ -1440,15 +1501,17 @@ mod imp {
         if let Some(existing) = existing_win {
             let _ = existing.set_title(&payload.window_title);
             let _ = existing.set_always_on_top(payload.always_on_top);
-            let is_max = existing.is_maximized().unwrap_or(false);
-            let is_fs = existing.is_fullscreen().unwrap_or(false);
-            if !is_max && !is_fs && prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025) {
-                reposition_and_resize_window(&existing, win_w, win_h, area);
-            }
             if existing.is_minimized().unwrap_or(false) {
                 let _ = existing.unminimize();
             }
             let _ = existing.show();
+            let is_max = existing.is_maximized().unwrap_or(false);
+            let is_fs = existing.is_fullscreen().unwrap_or(false);
+            let ratio_changed = prev_ratio.is_none_or(|r| (r - new_ratio).abs() > 0.025)
+                || window_aspect_mismatch(&existing, new_ratio);
+            if !is_max && !is_fs && ratio_changed {
+                reposition_and_resize_window(&existing, win_w, win_h, area);
+            }
             if payload.entered_mode == "manual" {
                 let _ = existing.set_focus();
             }
@@ -1725,14 +1788,25 @@ mod imp {
         };
         let new_ratio = compute_ratio(width, height, width >= height);
         ACTIVE_RATIO_BITS.store(new_ratio.to_bits(), Ordering::Release);
-        if win.is_maximized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
+        if win.is_maximized().unwrap_or(false)
+            || win.is_fullscreen().unwrap_or(false)
+            || win.is_minimized().unwrap_or(false)
+        {
+            let mut st = lock_runtime();
+            if let Some(ref mut s) = st.session {
+                s.width = width;
+                s.height = height;
+                s.landscape_video = width >= height;
+            }
             return;
         }
+        let actual_mismatch = window_aspect_mismatch(&win, new_ratio);
         let (should_resize, stage_w, stage_h, saved_geo) = {
             let mut st = lock_runtime();
-            let changed = st
-                .last_ratio
-                .is_none_or(|prev| (prev - new_ratio).abs() > 0.025);
+            let changed = actual_mismatch
+                || st
+                    .last_ratio
+                    .is_none_or(|prev| (prev - new_ratio).abs() > 0.025);
             st.last_ratio = Some(new_ratio);
             if let Some(ref mut s) = st.session {
                 s.width = width;

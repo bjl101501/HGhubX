@@ -255,6 +255,7 @@ export default function ExtPlayerWindow() {
   const lastHistoryMsRef = useRef(0);
   const handbackSentRef = useRef(false);
   const seekedInitialKeyRef = useRef("");
+  const lastResizedKeyRef = useRef("");
 
   const showToast = useCallback((msg: string, icon: Toast["icon"] = "info", tag: string = ACTION_TOAST_SLOT) => {
     publishAppToast(msg, icon, tag);
@@ -542,6 +543,20 @@ export default function ExtPlayerWindow() {
     clock.publish(Math.max(0, next.startTime || 0));
     requestMoreHomeDeckIfNeeded(next.originKind, nextDeck, next.videoId);
     wakeFromUserActivity();
+    if (next.videoId > 0 && !next.playUrl && next.kind === "video") {
+      queueMicrotask(() => {
+        const cur = sessionRef.current;
+        if (!cur || cur.videoId !== next.videoId || cur.playUrl) return;
+        loadVideoByIdRef.current(next.videoId, next.ep || 1, {
+          startTime: next.startTime || 0,
+          title: next.title,
+          feedVideoIds: nextDeck,
+          originKind: next.originKind,
+          reveal: false,
+          showToast: false,
+        });
+      });
+    }
   }, [clock, requestMoreHomeDeckIfNeeded, wakeFromUserActivity]);
 
   const loadVideoByIdRef = useRef<
@@ -1917,8 +1932,10 @@ export default function ExtPlayerWindow() {
             }}
             onTime={handleTime}
             onDuration={handleDuration}
-            onSize={(w, h) => {
+            onSize={(w, h, mKey) => {
+              if (mKey && mKey !== streamKey) return false;
               if (w > 0 && h > 0) {
+                lastResizedKeyRef.current = `${streamKey}:${w}x${h}`;
                 void invoke("ext_player_resize_for_video", { width: w, height: h }).catch(() => {});
               }
             }}
@@ -1934,6 +1951,17 @@ export default function ExtPlayerWindow() {
               setPlayingKey(streamKey);
               setWaiting(false);
               setErr("");
+              const mediaEl = videoRef.current?.el();
+              if (mediaEl && mediaEl.videoWidth > 0 && mediaEl.videoHeight > 0) {
+                const sig = `${streamKey}:${mediaEl.videoWidth}x${mediaEl.videoHeight}`;
+                if (lastResizedKeyRef.current !== sig) {
+                  lastResizedKeyRef.current = sig;
+                  void invoke("ext_player_resize_for_video", {
+                    width: mediaEl.videoWidth,
+                    height: mediaEl.videoHeight,
+                  }).catch(() => {});
+                }
+              }
               syncStateToHost(true, { paused: false });
               prefetchNextMedia();
             }}

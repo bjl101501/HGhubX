@@ -8,6 +8,7 @@ import { tr } from "../shared/i18n";
 const AUTO_MINI_STORAGE_KEY = "hghubx_ext_auto_mini";
 const MINI_SCALE_STORAGE_KEY = "hghubx_ext_mini_scale";
 const POPOUT_PINNED_STORAGE_KEY = "hghubx_ext_popout_pinned";
+const DEFAULT_STANDALONE_STORAGE_KEY = "hghubx_ext_default_standalone_player";
 
 export function isNativeExtPlayerSupported(): boolean {
   return (
@@ -171,6 +172,14 @@ let popoutPinned = (() => {
   }
 })();
 
+let defaultStandalonePlayer = (() => {
+  try {
+    return window.localStorage.getItem(DEFAULT_STANDALONE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
+
 let miniScale = (() => {
   try {
     const raw = Number(window.localStorage.getItem(MINI_SCALE_STORAGE_KEY));
@@ -213,6 +222,12 @@ if (typeof window !== "undefined") {
       const next = ev.newValue !== "0";
       if (popoutPinned !== next) {
         popoutPinned = next;
+        notifyPrefs();
+      }
+    } else if (ev.key === DEFAULT_STANDALONE_STORAGE_KEY) {
+      const next = ev.newValue === "1";
+      if (defaultStandalonePlayer !== next) {
+        defaultStandalonePlayer = next;
         notifyPrefs();
       }
     }
@@ -532,18 +547,32 @@ export type PendingHomeRestore = {
 
 let pendingHomeRestore: PendingHomeRestore | null = null;
 let pendingRestoreSeq = 0;
+let handbackRedirectBypass: { videoId: number; at: number } | null = null;
 
 export function queuePendingRestore(target: Omit<PendingHomeRestore, "at">): void {
+  const now = Date.now();
   pendingHomeRestore = {
     videoId: target.videoId,
     ep: target.ep,
     timeSec: Math.max(0, target.timeSec),
     autoplay: target.autoplay,
     ...(typeof target.rate === "number" && Number.isFinite(target.rate) && target.rate > 0 ? { rate: target.rate } : undefined),
-    at: Date.now(),
+    at: now,
   };
+  handbackRedirectBypass = { videoId: target.videoId, at: now };
   pendingRestoreSeq += 1;
   notifyRestore();
+}
+
+export function consumeHandbackRedirectBypass(videoId: number): boolean {
+  if (!handbackRedirectBypass) return false;
+  if (Date.now() - handbackRedirectBypass.at > 2500) {
+    handbackRedirectBypass = null;
+    return false;
+  }
+  if (handbackRedirectBypass.videoId !== videoId) return false;
+  handbackRedirectBypass = null;
+  return true;
 }
 
 export function peekPendingHomeRestore(videoId: number): PendingHomeRestore | null {
@@ -773,6 +802,115 @@ function subscribeLivePlayback(fn: () => void): () => void {
 
 export function useLivePlayback(): LiveFeedPlayback | null {
   return useSyncExternalStore(subscribeLivePlayback, () => livePlayback, () => null);
+}
+
+export function startMiniDirectFromFeedPage(opts: {
+  videoId: number;
+  ep: number;
+  startTime: number;
+  title: string;
+  feedVideoIds: number[];
+  originTab: string;
+  originStackLen: number;
+  originPage: Page;
+  rate: number;
+  muted: boolean;
+  volume: number;
+  swipeEp: boolean;
+  preferHevc: boolean;
+  preferDirect?: boolean;
+  preferFlv?: boolean;
+  canLines: boolean;
+  sourceId: string;
+  sourceRev: string;
+  canDanmaku: boolean;
+  canEpisodes: boolean;
+  canComments: boolean;
+  canSearch: boolean;
+  lineEpoch: number;
+}): boolean {
+  if (!isNativeExtPlayerSupported() || opts.videoId <= 0) return false;
+  recentlyUnmounted = null;
+  poppedOriginPage = opts.originPage;
+  miniLiveTime = Math.max(0, opts.startTime || 0);
+
+  const deck = opts.feedVideoIds.length > 0 ? opts.feedVideoIds : [opts.videoId];
+  const nextSession: MiniPlayerSession = {
+    videoId: opts.videoId,
+    kind: "video",
+    title: opts.title,
+    ep: Math.max(1, opts.ep || 1),
+    episodes: [],
+    rawPlayUrl: "",
+    playUrl: "",
+    preferHevc: opts.preferHevc,
+    preferDirect: opts.preferDirect,
+    preferFlv: opts.preferFlv,
+    swipeEp: opts.swipeEp,
+    canLines: opts.canLines,
+    sourceId: opts.sourceId,
+    sourceRev: opts.sourceRev,
+    canDanmaku: opts.canDanmaku,
+    liked: false,
+    collected: false,
+    likeCount: 0,
+    collectCount: 0,
+    canEpisodes: opts.canEpisodes,
+    canComments: opts.canComments,
+    canSearch: opts.canSearch,
+    width: 16,
+    height: 9,
+    landscapeVideo: true,
+    startTime: Math.max(0, opts.startTime || 0),
+    paused: false,
+    duration: 0,
+    rate: opts.rate,
+    muted: opts.muted,
+    volume: opts.volume,
+    enteredMode: "manual",
+    originTab: opts.originTab,
+    originStackLen: opts.originStackLen,
+    originKind: "detail",
+    lineEpoch: opts.lineEpoch,
+    feedVideoIds: deck,
+  };
+
+  miniSession = nextSession;
+  notifySession();
+
+  const payload: ExtPlayerSessionPayload = {
+    ...nextSession,
+    windowTitle: formatExtWindowTitle(nextSession.title || String(nextSession.videoId), nextSession.ep, 1),
+    alwaysOnTop: popoutPinned,
+  };
+  const mySeq = ++extWindowOpSeq;
+  extWindowQueue = extWindowQueue
+    .catch(() => {})
+    .then(() => {
+      if (extWindowOpSeq !== mySeq) return;
+      return invoke("ext_player_open", { payload });
+    })
+    .catch(() => {});
+  return true;
+}
+
+export function getDefaultStandalonePlayer(): boolean {
+  return defaultStandalonePlayer;
+}
+
+export function setDefaultStandalonePlayer(next: boolean): void {
+  if (defaultStandalonePlayer === next) return;
+  defaultStandalonePlayer = next;
+  try {
+    window.localStorage.setItem(DEFAULT_STANDALONE_STORAGE_KEY, next ? "1" : "0");
+  } catch {
+    // Ignore storage errors.
+  }
+  notifyPrefs();
+}
+
+export function useDefaultStandalonePlayer(): boolean {
+  return useSyncExternalStore(subscribePrefs, getDefaultStandalonePlayer, getDefaultStandalonePlayer);
 }
 
 export function usePendingRestoreSeq(): number {

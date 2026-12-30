@@ -234,14 +234,19 @@ export async function cancelDownloadTask(id: string): Promise<void> {
   }
 }
 
-export async function removeDownloadTask(id: string): Promise<void> {
-  if (!hasTauriRuntime()) return;
+export async function removeDownloadTask(id: string, deleteLocalFiles = false): Promise<boolean> {
+  if (!hasTauriRuntime()) return false;
   try {
-    await invoke("download_remove", { id });
+    await invoke("download_remove", { id, deleteLocalFiles });
     tasks = tasks.filter((t) => t.id !== id);
     notify();
+    if (deleteLocalFiles) {
+      showToast(tr("ext.downloadRemovedWithTrash"));
+    }
+    return true;
   } catch (err) {
     showToast(formatUserError(err));
+    return false;
   }
 }
 

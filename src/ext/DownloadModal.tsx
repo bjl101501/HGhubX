@@ -99,7 +99,14 @@ export function DownloadModal() {
   const [savingCache, setSavingCache] = useState(false);
   const [redetecting, setRedetecting] = useState(false);
   const [dirSaved, setDirSaved] = useState(false);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [deleteLocalFiles, setDeleteLocalFiles] = useState(false);
+  const [removingTask, setRemovingTask] = useState(false);
   const lastClickedEpRef = useRef<number | null>(null);
+  const confirmRemoveTask = useMemo(
+    () => (confirmRemoveId ? tasks.find((t) => t.id === confirmRemoveId) ?? null : null),
+    [confirmRemoveId, tasks],
+  );
 
   useEffect(() => {
     if (!ctx) return;
@@ -258,15 +265,33 @@ export function DownloadModal() {
       ? tr("ext.downloadFfmpegStatusAuto")
       : tr("ext.downloadFfmpegStatusMissing");
 
+  const handleConfirmRemove = async () => {
+    if (!confirmRemoveTask || removingTask) return;
+    setRemovingTask(true);
+    try {
+      const ok = await removeDownloadTask(
+        confirmRemoveTask.id,
+        Boolean(confirmRemoveTask.outputPath) && deleteLocalFiles,
+      );
+      if (ok) {
+        setConfirmRemoveId(null);
+        setDeleteLocalFiles(false);
+      }
+    } finally {
+      setRemovingTask(false);
+    }
+  };
+
   return (
-    <Modal
-      open={modal.open}
-      onClose={closeDownloadModal}
-      width={640}
-      label={tr("ext.downloadTitle")}
-    >
-      <div className="ext-dl-modal">
-        <DialogHeader title={tr("ext.downloadTitle")} onClose={closeDownloadModal} />
+    <>
+      <Modal
+        open={modal.open}
+        onClose={closeDownloadModal}
+        width={640}
+        label={tr("ext.downloadTitle")}
+      >
+        <div className="ext-dl-modal">
+          <DialogHeader title={tr("ext.downloadTitle")} onClose={closeDownloadModal} />
 
         <div className="ext-dl-tabs-wrap">
           <SegmentedControl activeIndex={activeTabIndex}>
@@ -512,7 +537,10 @@ export function DownloadModal() {
                                   type="button"
                                   variant="ghost"
                                   className="h-7 px-2.5 text-[11px]"
-                                  onClick={() => void removeDownloadTask(task.id)}
+                                  onClick={() => {
+                                    setDeleteLocalFiles(false);
+                                    setConfirmRemoveId(task.id);
+                                  }}
                                 >
                                   {tr("ext.downloadRemove")}
                                 </Button>
@@ -723,7 +751,77 @@ export function DownloadModal() {
             </>
           )}
         </div>
-      </div>
-    </Modal>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(confirmRemoveTask)}
+        onClose={() => {
+          if (!removingTask) setConfirmRemoveId(null);
+        }}
+        width={440}
+        label={tr("ext.downloadRemoveConfirmTitle")}
+      >
+        {confirmRemoveTask && (
+          <div className="ext-dl-confirm">
+            <DialogHeader
+              title={tr("ext.downloadRemoveConfirmTitle")}
+              onClose={() => {
+                if (!removingTask) setConfirmRemoveId(null);
+              }}
+            />
+            <div className="ext-dl-confirm-body">
+              <div className="text-[13px] font-semibold break-words">
+                {confirmRemoveTask.title}
+                {confirmRemoveTask.episodeRangeLabel ? ` · ${confirmRemoveTask.episodeRangeLabel}` : ""}
+              </div>
+              <div className="text-[12.5px] text-mut leading-relaxed">
+                {tr("ext.downloadRemoveConfirmDesc")}
+              </div>
+              {confirmRemoveTask.outputPath && (
+                <label className="ext-dl-confirm-check">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-primary shrink-0"
+                    checked={deleteLocalFiles}
+                    disabled={removingTask}
+                    onChange={(e) => setDeleteLocalFiles(e.target.checked)}
+                  />
+                  <span className="flex flex-col min-w-0">
+                    <span className="text-[13px] font-medium">
+                      {tr("ext.downloadRemoveDeleteLocal")}
+                    </span>
+                    <span className="text-[11.5px] text-mut mt-0.5 leading-snug">
+                      {tr("ext.downloadRemoveRecycleBinNote")}
+                    </span>
+                    <span className="ext-dl-mono-path mt-1" title={confirmRemoveTask.outputPath}>
+                      {confirmRemoveTask.outputPath}
+                    </span>
+                  </span>
+                </label>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={removingTask}
+                  onClick={() => setConfirmRemoveId(null)}
+                >
+                  {tr("common.cancel")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={removingTask}
+                  onClick={() => void handleConfirmRemove()}
+                >
+                  {removingTask ? tr("ext.downloadRemoving") : tr("ext.downloadRemoveConfirmBtn")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </>
   );
 }

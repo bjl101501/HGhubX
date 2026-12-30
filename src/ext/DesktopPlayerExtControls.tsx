@@ -8,16 +8,20 @@ import {
 import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../shared/model/desktopMiniPip";
 import { exitPortraitDock, getPortraitDockSnapshot } from "../shared/model/portraitDock";
 import { Button } from "../shared/ui/ios/controls";
+import { Toggle } from "../shared/ui/ui";
 import { ICheck, IInfo, ILink } from "../shared/ui/icons";
 import type { PlaybackClock, VideoHandle } from "../features/playback";
 import type { ResolvedQualityOption, ResolvedQualityPlan } from "../features/playback/qualityPolicy";
 import { openDownloadPicker, openDownloadQueue, useActiveDownloadCount, useDownloadModalState } from "./downloadStore";
-import { IDownload, IForward5, IMiniPlayer, IRewind5 } from "./icons";
+import { IDownload, IForward5, IMiniPlayer, IRewind5, ISourceHub } from "./icons";
 import {
   clearPendingHomeRestore, closeMiniPlayerAsync, consumePoppedOriginPage, getHomeFeedDeck, getMiniSession,
-  peekPendingHomeRestore, registerLiveFeed, startMiniFromLive, unregisterLiveFeed, useLivePlayback, useMiniSession,
-  usePendingRestoreSeq, type ExtPlayerLiveState,
+  peekPendingHomeRestore, registerLiveFeed, setDefaultStandalonePlayer, startMiniFromLive, unregisterLiveFeed,
+  useDefaultStandalonePlayer, useLivePlayback, useMiniSession, usePendingRestoreSeq, type ExtPlayerLiveState,
 } from "./miniPlayerStore";
+import {
+  matchHubItemsWithInstalled, openSourceHub, preloadSourceHubCatalogOnce, useSourceHubState,
+} from "./sourceHubStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
 import "./desktopExt.css";
@@ -250,7 +254,7 @@ export function useDesktopFeedExt({
   stageOverlay: ReactNode;
 } {
   const instanceId = useId();
-  const { tab, stack, pop, push } = useNavigation();
+  const { tab, railBucket, stack, pop, push } = useNavigation();
   const { addHistory } = useAccount();
   const { setMuted: syncMuted, setVolume: syncVolume } = usePlaybackAudio();
   const { activeSource, capabilities, lineEpoch } = useSourceState();
@@ -271,7 +275,7 @@ export function useDesktopFeedExt({
   const rawPlayUrl = activeQuality?.url || qualityPlan?.url || post?.video_url || "";
   const playUrl = rawPlayUrl || resolveCopyableVideoUrl(elSrc);
 
-  const isHomeFeed = tab === "home" && stack.length === 0;
+  const isHomeFeed = railBucket === null && tab === "home" && stack.length === 0;
   const miniActiveHere = Boolean(miniSession && miniSession.videoId === curId);
   const homeMiniOverlayActive = enabled && active && isHomeFeed && Boolean(miniSession);
   const localPlaybackLockedByMini = enabled && active && Boolean(miniSession);
@@ -700,6 +704,61 @@ export function DesktopInlineCopyUrlButton({ url }: { url: string }) {
       }}
     >
       {copied ? <ICheck size={16} /> : <ILink size={16} />}
+    </Button>
+  );
+}
+
+export function DesktopExtPlaybackSettings() {
+  const enabled = useDefaultStandalonePlayer();
+  if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return null;
+
+  return (
+    <div className="ios-settings-row">
+      <span className="ios-setting-icon"><IMiniPlayer size={16} /></span>
+      <div className="flex-1 min-w-0">
+        <div className="text-[14px] text-on">{tr("ext.defaultStandalonePlayer")}</div>
+        <div className="text-[12px] text-mut">{tr("ext.defaultStandalonePlayerDesc")}</div>
+      </div>
+      <Toggle
+        desktop
+        on={enabled}
+        onChange={setDefaultStandalonePlayer}
+        label={tr("ext.defaultStandalonePlayer")}
+      />
+    </div>
+  );
+}
+
+export function DesktopSourceHubRailItem() {
+  const hub = useSourceHubState();
+  const { sourceState } = useSourceState();
+
+  useEffect(() => {
+    if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
+    preloadSourceHubCatalogOnce();
+  }, []);
+
+  if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return null;
+
+  const installed = sourceState && sourceState !== "unsupported" ? sourceState.sources : [];
+  const updatableCount = hub.items.length > 0 && installed.length > 0
+    ? matchHubItemsWithInstalled(hub.items, installed).updatable.length
+    : 0;
+
+  return (
+    <Button
+      aria-label={tr("ext.sourceHubNav")}
+      title={tr("ext.sourceHubNav")}
+      className={`win-nav-item ${hub.open ? "is-selected" : ""}`}
+      onClick={() => openSourceHub()}
+    >
+      <span className="win-nav-symbol relative">
+        <ISourceHub size={20} strokeWidth={1.7} />
+        {updatableCount > 0 && (
+          <span className="win-nav-badge">{updatableCount > 99 ? "99+" : updatableCount}</span>
+        )}
+      </span>
+      <span className="win-nav-copy">{tr("ext.sourceHubNav")}</span>
     </Button>
   );
 }
