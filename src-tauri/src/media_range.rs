@@ -2284,7 +2284,6 @@ struct MatchedSpanParts {
     parts: Vec<(Arc<Vec<u8>>, usize, usize)>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn match_single_window_chunk(
     chunk: &CachedRangeChunk,
     query: WindowQuery,
@@ -2582,7 +2581,6 @@ fn lookup_stream_window_cache(
     Some(assemble_window_hit(matched))
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn lookup_stream_cached_range(
     scope: RangeCacheScope,
     url: &str,
@@ -2782,7 +2780,6 @@ fn is_playlist_mime(ctype: Option<&str>) -> bool {
     ctype.is_some_and(|v| crate::media_prefetch::contains_ascii_icase(v, b"mpegurl"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn is_direct_video_mime(ctype: Option<&str>) -> bool {
     ctype.is_some_and(|v| {
         let trimmed = v.trim().as_bytes();
@@ -4215,16 +4212,11 @@ pub(crate) async fn serve_segment(
 
 /* ───────────── Loopback direct-media streaming passthrough (Linux / iOS / HarmonyOS) ───────────── */
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 const STREAM_BODY_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 const MAX_UNBOUNDED_STREAM_BYTES: u64 = 512 * 1024 * 1024;
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 struct StreamDecryptState {
     seg_pipe: Option<Arc<crate::media_decrypt::ByteTransformPipeline>>,
     cenc: Option<Arc<crate::media_cenc::Mp4CencIndex>>,
@@ -4232,7 +4224,6 @@ struct StreamDecryptState {
     first_chunk_seg_transformed: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 struct StreamCacheRecorder {
     scope: RangeCacheScope,
     url: Arc<str>,
@@ -4243,7 +4234,6 @@ struct StreamCacheRecorder {
     pending: Vec<u8>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 impl StreamCacheRecorder {
     fn new(
         scope: RangeCacheScope,
@@ -4328,14 +4318,12 @@ impl StreamCacheRecorder {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 impl Drop for StreamCacheRecorder {
     fn drop(&mut self) {
         self.flush_pending();
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 pub(crate) struct StreamedSegment {
     pub(crate) status: StatusCode,
     pub(crate) mime: String,
@@ -4350,20 +4338,17 @@ pub(crate) struct StreamedSegment {
     started: Option<Instant>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 pub(crate) enum StreamDecision {
     FallbackToBuffered,
     Buffered(Response<MediaBody>),
     Stream(StreamedSegment),
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 enum StreamOpenOutcome {
     Stream(Box<StreamedSegment>),
     FallbackToBuffered,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 #[derive(Clone, Copy)]
 enum StreamRangeKind {
     Open { start: u64 },
@@ -4371,14 +4356,12 @@ enum StreamRangeKind {
     Suffix { suffix: u64 },
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 struct StreamRange {
     header: String,
     starts_at_zero: bool,
     kind: StreamRangeKind,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 impl StreamRange {
     /// Compute a bounded `MAX_RANGE_CHUNK_BYTES` (2 MiB) fallback Range header
     /// when a chunk-capped CDN rejects an unbounded or oversized GET with 403.
@@ -4401,7 +4384,6 @@ impl StreamRange {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn parse_stream_range(raw: &str) -> Option<StreamRange> {
     let spec = raw.trim().strip_prefix("bytes=")?;
     if spec.contains(',') {
@@ -4438,7 +4420,6 @@ fn parse_stream_range(raw: &str) -> Option<StreamRange> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn header_content_length(resp: &reqwest::Response) -> Option<u64> {
     resp.headers()
         .get(reqwest::header::CONTENT_LENGTH)
@@ -4446,7 +4427,6 @@ fn header_content_length(resp: &reqwest::Response) -> Option<u64> {
         .and_then(|v| parse_u64_digits(v.trim()))
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn upstream_accepts_ranges(resp: &reqwest::Response) -> bool {
     !resp
         .headers()
@@ -4455,7 +4435,6 @@ fn upstream_accepts_ranges(resp: &reqwest::Response) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 async fn read_first_chunk(
     resp: &mut reqwest::Response,
     deadline: Instant,
@@ -4483,7 +4462,6 @@ async fn read_first_chunk(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 enum StreamDecryptPrep {
     Ready {
         first_chunk: Vec<u8>,
@@ -4493,7 +4471,6 @@ enum StreamDecryptPrep {
     FallbackToBuffered,
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 #[allow(clippy::too_many_arguments)]
 async fn prepare_stream_decrypt(
     url: &str,
@@ -4704,7 +4681,6 @@ async fn prepare_stream_decrypt(
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 #[allow(clippy::too_many_arguments)]
 async fn send_stream_attempt_with_referer_fallback(
     method: reqwest::Method,
@@ -4788,7 +4764,6 @@ async fn send_stream_attempt_with_referer_fallback(
     Ok(resp)
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 #[allow(clippy::too_many_arguments)]
 async fn open_stream_once(
     url: &str,
@@ -5159,17 +5134,9 @@ async fn open_stream_once(
     }
 }
 
-/// Open an uncached direct-media `/seg` upstream stream for loopback HTTP servers
-/// (`linux_http`, `ios_media_http`) without buffering entire MP4 files in memory.
-/// Cached assets, HLS playlists, tracked HLS segments, and preheat requests fall back
-/// to the standard buffered/cached `media::handle_body` pipeline untouched.
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
-pub(crate) async fn open_stream_segment(
-    query: &str,
-    range: Option<&str>,
-    head: bool,
-) -> StreamDecision {
-    let (mut raw_u, mut preheat) = (None, false);
+/// Shared by the buffered protocol handler and the native range bridge.
+pub(crate) fn parse_route_query(query: &str) -> (String, bool, bool, bool) {
+    let (mut raw_u, mut preheat, mut skip_init, mut stop_prefetch) = (None, false, false, false);
     for kv in query.split('&') {
         if raw_u.is_none() {
             if let Some(u) = kv.strip_prefix("u=") {
@@ -5177,13 +5144,27 @@ pub(crate) async fn open_stream_segment(
                 continue;
             }
         }
-        if kv == "preheat=1" {
-            preheat = true;
+        match kv {
+            "preheat=1" => preheat = true,
+            "skip_init=1" => skip_init = true,
+            "stop_prefetch=1" => stop_prefetch = true,
+            _ => {}
         }
     }
-    let target = raw_u
-        .map(|raw| percent_encoding::percent_decode_str(raw).decode_utf8_lossy().into_owned())
-        .unwrap_or_default();
+    let target = raw_u.map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()).unwrap_or_default();
+    (target, preheat, skip_init, stop_prefetch)
+}
+
+/// Open an uncached direct-media `/seg` upstream stream for loopback HTTP servers
+/// (`linux_http`, `ios_media_http`) without buffering entire MP4 files in memory.
+/// Cached assets, HLS playlists, tracked HLS segments, and preheat requests fall back
+/// to the standard buffered/cached `media::handle_body` pipeline untouched.
+pub(crate) async fn open_stream_segment(
+    query: &str,
+    range: Option<&str>,
+    head: bool,
+) -> StreamDecision {
+    let (target, preheat, _, _) = parse_route_query(query);
     if target.is_empty() || preheat || crate::media_referer::is_inline_media_url(&target) {
         return StreamDecision::FallbackToBuffered;
     }
@@ -5428,7 +5409,6 @@ pub(crate) async fn open_stream_segment(
     StreamDecision::Buffered(response)
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn is_client_disconnect(err: &std::io::Error) -> bool {
     matches!(
         err.kind(),
@@ -5439,7 +5419,6 @@ fn is_client_disconnect(err: &std::io::Error) -> bool {
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 fn record_stream_end(segment: &StreamedSegment, bytes: u64) {
     if let Some((started, res_id)) = segment
         .started
@@ -5466,7 +5445,6 @@ fn record_stream_end(segment: &StreamedSegment, bytes: u64) {
 /// Write HTTP headers and an initial body slice in a single scatter-gather
 /// `writev` syscall without copying either buffer, avoiding split TCP segments
 /// on `TCP_NODELAY` loopback sockets.
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 pub(crate) async fn write_all_vectored(
     stream: &mut tokio::net::TcpStream,
     mut head: &[u8],
@@ -5503,7 +5481,6 @@ pub(crate) async fn write_all_vectored(
 /// Write an HTTP/1.1 response header block and stream body chunks directly to a loopback
 /// `TcpStream`. Returns `Ok(true)` only when the stream completed with exact framing and
 /// the connection may safely stay open for HTTP/1.1 keep-alive.
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 pub(crate) async fn pump_stream_segment(
     stream: &mut tokio::net::TcpStream,
     head_bytes: &[u8],
@@ -5684,7 +5661,6 @@ pub(crate) async fn pump_stream_segment(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 async fn write_stream_output(
     stream: &mut tokio::net::TcpStream,
     head_bytes: &[u8],
@@ -5713,7 +5689,6 @@ async fn write_stream_output(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "ios", test))]
 async fn pump_decrypted_stream_segment(
     stream: &mut tokio::net::TcpStream,
     head_bytes: &[u8],

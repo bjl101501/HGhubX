@@ -46,8 +46,6 @@ export type SettingsSearchEnv = {
   hasPictureEnhance: boolean;
   hasAmbientGlow: boolean;
   hasBalanceVolume: boolean;
-  hasUiStyle: boolean;
-  hasDynamicColor: boolean;
   hasAutoPip: boolean;
 };
 
@@ -186,38 +184,6 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
   if (group === "general") {
     if (env.isMobile) {
       parts.push(tr(N_("settings.hapticFeedback")));
-    }
-    if (env.hasUiStyle) {
-      parts.push(
-        tr(N_("settings.uiStyle")),
-        tr(N_("settings.uiStyleMd3")),
-        tr(N_("settings.uiStyleClassic")),
-        "Material 3",
-        "Material Design 3",
-        "MD3",
-        "iOS",
-      );
-    }
-    if (env.hasDynamicColor) {
-      parts.push(
-        tr(N_("settings.dynamicColor")),
-        tr(N_("settings.dynamicColorDesc")),
-        tr(N_("settings.dynamicColorStyle")),
-        tr(N_("settings.dynamicColorSpec")),
-        "Material You",
-        "MD3",
-        "TonalSpot",
-        "Neutral",
-        "Vibrant",
-        "Expressive",
-        "Rainbow",
-        "FruitSalad",
-        "Monochrome",
-        "Fidelity",
-        "Content",
-        "SPEC_2021",
-        "SPEC_2025",
-      );
     }
     parts.push(...getKnownLocaleLabels());
   }

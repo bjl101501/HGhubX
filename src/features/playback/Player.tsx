@@ -1,3 +1,4 @@
+import { TrackMenu } from "./TrackMenu";
 import { Button, Input } from "../../shared/ui/ios/controls";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -374,7 +375,7 @@ export default function Player({
             <div role="alert" className="absolute left-2 top-2 right-2 z-30 max-w-[min(360px,calc(100%-16px))] rounded-xl bg-black/88 px-3 py-2 text-[12px] leading-snug text-red-300 border border-white/15">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-all flex-1 min-w-0">{errMsg}</span>
-                <Button onClick={retry} disabled={!active} className="shrink-0 min-h-8 px-3 rounded-full bg-white text-[#191919] text-[12px] font-semibold pressable">{tr("common.retry")}</Button>
+                <Button onClick={retry} disabled={!active} className="shrink-0 min-h-8 px-3 bg-white text-[#191919] text-[12px] font-semibold pressable">{tr("common.retry")}</Button>
               </div>
               <ErrorRecoveryActions variant="overlay" compact disabled={!active} error={errMsg} onRetry={retry} className="mt-2 justify-start" />
             </div>
@@ -420,6 +421,7 @@ export default function Player({
                 <Button onClick={() => setControlsLocked(true)} aria-label={tr("player.lockPlaybackControls")} title={tr("player.lockPlaybackControls")} aria-pressed={false} className="pressable">
                   <ILockF size={16} />
                 </Button>
+                <TrackMenu key={src} video={surfaceRef} />
                 <Button onClick={cycleRate} aria-label={tr("player.playbackSpeedX", rate)} className="text-[12px] font-bold text-white/85 pressable tabular-nums">{rate}x</Button>
                 <VideoFitButton inline fit={videoFit} onChange={setVideoFit} />
                 {pipSupported && (

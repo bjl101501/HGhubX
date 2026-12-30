@@ -81,36 +81,6 @@ html[data-legacy-flex-gap] .hg-agreement-checkbox { margin-right:6px; }
   .hg-agreement-scroll { max-height:none; overflow:visible; }
   .hg-agreement-header { padding-top:16px; }
 }
-/* Material 3 dynamic color alignment */
-html.theme-dynamic .hg-agreement-card {
-  background: var(--p-s3, #24272c);
-  border-radius: 28px;
-  border: 1px solid var(--p-outline-variant, var(--ios-edge, rgba(128,128,128,.3)));
-  box-shadow: var(--md3-elev-3, 0 6px 20px rgba(0,0,0,.22));
-}
-html.theme-dynamic .hg-agreement-region {
-  background: var(--p-s1, #1c1e22);
-  border-color: var(--p-outline-variant, var(--ios-edge, rgba(128,128,128,.3)));
-}
-html.theme-dynamic .hg-agreement-footer {
-  border-top-color: var(--p-outline-variant, var(--ios-edge, rgba(128,128,128,.3)));
-}
-html.theme-dynamic .hg-agreement-checkbox-mark {
-  border-width: 2px;
-  border-color: var(--p-outline, var(--p-mut, #a9adb6));
-  background: transparent;
-}
-html.theme-dynamic .hg-agreement-exit {
-  background: transparent;
-  border-color: var(--p-outline, var(--ios-edge, rgba(128,128,128,.3)));
-  color: var(--p-primary, var(--p-on, #f2f3f5));
-}
-@media (hover:hover) and (pointer:fine) {
-  html.theme-dynamic .hg-agreement-exit:not(:disabled):hover {
-    background: var(--md3-state-hover, var(--p-hover, rgba(128,128,128,.08)));
-    border-color: var(--p-outline, var(--p-s4, rgba(128,128,128,.5)));
-  }
-}
 @media(prefers-reduced-motion:reduce) { .hg-agreement-card, .hg-agreement-actions button, .hg-agreement-checkbox-mark { transition:none; } }
 html[data-app-edition="tv"] .hg-agreement-scroll {
   padding-bottom:1.5rem;

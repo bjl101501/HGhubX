@@ -27,7 +27,7 @@ use url::Url;
 
 const MAX_ACTIVE_STREAMS: usize = 8;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 // Override the pooled reqwest::Client's 20s default total timeout (net_pool.rs)
 // so live streams stay open continuously while per-chunk stalls still trip CHUNK_IDLE_TIMEOUT.
 const LIVE_BODY_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
@@ -143,7 +143,7 @@ async fn send_live_get(
     .map_err(|_| "NET_TIMEOUT".to_string())?
 }
 
-async fn open_live_with_fallbacks(url: &str) -> Result<reqwest::Response, (String, Option<u16>)> {
+pub(crate) async fn open_live_with_fallbacks(url: &str) -> Result<reqwest::Response, (String, Option<u16>)> {
     let base_origin = net_base();
     let initial_target = Url::parse(url).ok();
     let host = initial_target

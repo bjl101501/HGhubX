@@ -185,7 +185,7 @@ html.desktop-mini-pip .win-resize-layer {
   bottom: 0;
   left: 0;
   width: 100%;
-  background: var(--dyn-video-accent, #fff);
+  background: #fff;
   transform-origin: left center;
 }
 .desktop-mini-pip-row {

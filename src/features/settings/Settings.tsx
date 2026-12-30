@@ -1,6 +1,6 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
@@ -25,18 +25,13 @@ import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagRep
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
 import { BOLD_TEXT_PREFERENCES, useBoldText } from "../../shared/lib/boldText";
-import {
-  DYNAMIC_COLOR_SPECS,
-  DYNAMIC_COLOR_STYLES,
-  type DynamicColorSpec,
-  type DynamicColorStyle,
-} from "../../shared/lib/dynamicColor";
 import { isAmbientGlowSupported } from "../playback/AmbientGlow";
 import { isBalanceVolumeSupported } from "../playback/balanceVolume";
 import { requestAndroidNotificationPermission } from "../playback/mediaSession";
 import { isNativePipSupported } from "../playback/nativePip";
 import { PLAYBACK_RATES } from "../playback/playbackRates";
 import { PictureEnhanceSetting } from "../playback/PictureEnhanceSetting";
+import { AutoplaySetting } from "../playback/AutoplaySetting";
 import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import SleepTimerSetting from "./SleepTimerSetting";
 import DanmakuSettings from "../danmaku/DanmakuSettings";
@@ -44,10 +39,11 @@ import { formatSleepRemaining, useSleepTimer } from "../../shared/model/sleepTim
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBold, IBoltF, IBroom, IChevR, IClock, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
-import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
+import { IBack, IBold, IBoltF, IBroom, IChevR, IClock, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { formatLocaleCompactName, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
+import { useDelayedUnmount } from "../../shared/ui/hooks/useDelayedUnmount";
 import { matchSettingGroups, SETTING_CLUSTERS, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
 const LinePicker = lazy(() => import("./LinePicker"));
@@ -55,6 +51,7 @@ const ProxySettings = lazy(() => import("./ProxySettings"));
 const SourceManager = lazy(() => import("./SourceManager"));
 const SiteCookieManagerModal = lazy(() => import("./SiteCookieManagerModal"));
 const LanInterconnect = lazy(() => import("./LanInterconnect"));
+import { EngineChoice } from "../playback/native/EngineChoice";
 const UsageAgreementText = lazy(() => import("../../shared/ui/UsageAgreement").then((m) => ({ default: m.UsageAgreementText })));
 
 function IShield({ size = 16 }: { size?: number }) {
@@ -68,12 +65,6 @@ function IShield({ size = 16 }: { size?: number }) {
 }
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
-const DYNAMIC_COLOR_STYLE_GROUPS = [{
-  options: DYNAMIC_COLOR_STYLES.map((style) => ({ value: style, label: style })),
-}] as const;
-const DYNAMIC_COLOR_SPEC_GROUPS = [{
-  options: DYNAMIC_COLOR_SPECS.map((spec) => ({ value: spec, label: spec })),
-}] as const;
 const FIXED_PLAYBACK_RATE_GROUPS = [{
   options: PLAYBACK_RATES.map((rate) => ({ value: String(rate), label: `${rate}×` })),
 }] as const;
@@ -97,22 +88,6 @@ function summaryReader<T>(load: () => Promise<T>, apply: (value: T) => void, fai
   };
   read.reset = () => { latest = undefined; };
   return read;
-}
-
-function useDelayedUnmount(open: boolean): boolean {
-  const [rendered, setRendered] = useState(open);
-  useEffect(() => {
-    if (open) {
-      setRendered(true);
-      return;
-    }
-    if (!rendered) return;
-    const reduced = typeof window !== "undefined"
-      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 220);
-    return () => window.clearTimeout(timer);
-  }, [open, rendered]);
-  return open || rendered;
 }
 
 /** On narrow mobile phones, 4–5 option labels like "Categories" or "Unlimited" clip inside equal-width segmented tracks; use wrapping 44px filter pills instead. */
@@ -162,6 +137,18 @@ function SettingsOptionPicker({
   );
 }
 
+/** Isolated 1 Hz sleep timer summary so Settings does not re-render every second during countdown. */
+const PlaybackSummaryLine = memo(function PlaybackSummaryLine({ baseSummary }: { baseSummary: string }) {
+  const sleepTimer = useSleepTimer();
+  const sleepPrefix = sleepTimer.mode === "countdown"
+    ? `${tr("sleepTimer.title")} ${formatSleepRemaining(sleepTimer.remainingMs)}`
+    : sleepTimer.mode === "episode"
+      ? `${tr("sleepTimer.title")} · ${tr("sleepTimer.afterEpisodeShort")}`
+      : "";
+  const text = [sleepPrefix, baseSummary].filter(Boolean).join(" · ");
+  return text ? <>{text}</> : null;
+});
+
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "content" }) {
   const covered = useContext(PageCoveredContext);
@@ -169,14 +156,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const deferSummaries = isMobile && (entering || covered);
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
-  const sleepTimer = useSleepTimer();
   const boldText = useBoldText();
   const {
     theme, themePreference, setTheme,
-    androidUiStyle, androidUiStyleSupported, setAndroidUiStyle,
-    dynamicColor, dynamicColorSupported, setDynamicColor,
-    dynamicColorStyle, setDynamicColorStyle,
-    dynamicColorSpec, setDynamicColorSpec,
     muteOnStartup, setMuteOnStartup, playbackRate, setPlaybackRate, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
     hlsAdFilter, setHlsAdFilter,
@@ -230,6 +212,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [lanGroupVisited, setLanGroupVisited] = useState(false);
   const [networkGroupVisited, setNetworkGroupVisited] = useState(false);
   const sourceMounted = useDelayedUnmount(sourceOpen);
+  const cookieManagerMounted = useDelayedUnmount(cookieManagerOpen);
+  const lanMounted = useDelayedUnmount(lanOpen);
   useEffect(() => {
     if (lineOpen) setLineVisited(true);
   }, [lineOpen]);
@@ -259,7 +243,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const railJumpUntil = useRef(0);
   const masterDetailRef = useRef(masterDetail);
   masterDetailRef.current = masterDetail;
 
@@ -337,7 +320,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
       return;
     }
-    railJumpUntil.current = Date.now() + 450;
     const frame = requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialGroup}`);
       target?.scrollIntoView({ block: "start", behavior: "instant" });
@@ -442,22 +424,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
   const boldTextSummary = boldText.resolved ? tr("settings.boldText") : undefined;
-  const uiStyleSummary = androidUiStyleSupported
-    ? (androidUiStyle === "classic" ? tr("settings.uiStyleClassic") : tr("settings.uiStyleMd3"))
-    : undefined;
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
-  const languageSummaryText = formatLocaleOptionSummary(getLocaleMeta(locale));
-  const generalSummary = [themeSummary, boldTextSummary, languageSummaryText, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
+  const languageSummaryText = formatLocaleCompactName(getLocaleMeta(locale));
+  const generalSummary = [themeSummary, boldTextSummary, languageSummaryText, startupTabLabel].filter(Boolean).join(" · ");
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
   const hasBalanceVolume = isBalanceVolumeSupported();
   const hasAutoPip = isNativePipSupported();
   const playbackSummary = [
-    sleepTimer.mode === "countdown"
-      ? `${tr("sleepTimer.title")} ${formatSleepRemaining(sleepTimer.remainingMs)}`
-      : sleepTimer.mode === "episode"
-        ? `${tr("sleepTimer.title")} · ${tr("sleepTimer.afterEpisodeShort")}`
-        : false,
     playbackRate !== 1 && tr("feed.speedXWithValue", playbackRate),
     preferHevc && tr("feed.preferHd"),
     backgroundPlay && tr("settings.backgroundPlay"),
@@ -474,10 +448,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("settings.favoritesWatchHistoryItems", favs.length, history.length);
-  const sourceSummary = [
-    sourceHint || tr("common.notSet"),
-    capabilities.lines && lineBase ? hostOf(lineBase) : "",
-  ].filter(Boolean).join(" · ");
+  const sourceSummary = sourceHint || tr("common.notSet");
   const lanSummary = pairedCount > 0 ? tr("settings.paired", pairedCount) : undefined;
   const networkSummary = strictSecurityReady
     ? (strictSecurity ? tr("settings.strictSecurityMode") : tr("settings.compatibilityMode"))
@@ -498,7 +469,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const visibleGroups = useMemo(
     () => matchSettingGroups(
       normalizedSearch,
-      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
+      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasAutoPip },
       {
         general: generalSummary,
         playback: playbackSummary,
@@ -511,7 +482,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       },
     ),
     [
-      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, androidUiStyleSupported, dynamicColorSupported, hasAutoPip,
+      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasAutoPip,
       generalSummary, playbackSummary, contentSummary, sourceSummary, lanSummary, networkSummary, storageSummary, diagSummary, aboutSummary,
     ],
   );
@@ -632,7 +603,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       return;
     }
     setOpenGroups((previous) => (previous.has(group) ? previous : new Set(previous).add(group)));
-    railJumpUntil.current = Date.now() + 650;
     requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
       const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -658,43 +628,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         scrolledRef.current = nextScrolled;
         setScrolled(nextScrolled);
       }
-      if (masterDetailRef.current || !showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
-      const scrollerTop = scroller.getBoundingClientRect().top;
-      const viewportH = scroller.clientHeight;
-      const maxScroll = Math.max(0, scroller.scrollHeight - viewportH);
-      if (scroller.scrollTop <= 4) {
-        const first = visibleGroups[0];
-        setActiveGroup((previous) => (previous === first ? previous : first));
-        return;
-      }
-      const bandBottom = Math.min(440, Math.max(180, viewportH * 0.55));
-      const entries: { group: SettingGroup; top: number; bottom: number }[] = [];
-      for (const group of visibleGroups) {
-        const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        entries.push({ group, top: rect.top - scrollerTop, bottom: rect.bottom - scrollerTop });
-      }
-      if (!entries.length) return;
-      let current: SettingGroup = entries[0].group;
-      let bestOverlap = -1;
-      for (const entry of entries) {
-        const overlap = Math.max(0, Math.min(entry.bottom, bandBottom) - Math.max(entry.top, 0));
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap;
-          current = entry.group;
-        }
-      }
-      if (bestOverlap <= 0) {
-        for (const entry of entries) {
-          if (entry.top <= bandBottom) current = entry.group;
-        }
-      }
-      if (maxScroll > 16 && scroller.scrollTop >= maxScroll - 6) {
-        const visibleOpen = entries.filter((entry) => openGroups.has(entry.group) && entry.bottom > 0 && entry.top < viewportH);
-        current = visibleOpen.length > 0 ? visibleOpen[visibleOpen.length - 1].group : entries[entries.length - 1].group;
-      }
-      setActiveGroup((previous) => (previous === current ? previous : current));
     });
   };
 
@@ -800,73 +733,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 ))}
               </SegmentedControl>
             </div>
-            {androidUiStyleSupported && (
-              <div className="ios-appearance-row items-center">
-                <span className="ios-setting-icon"><ILayers size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.uiStyle")}</div>
-                </div>
-                <SegmentedControl
-                  className="ios-appearance-picker"
-                  aria-label={tr("settings.uiStyle")}
-                  activeIndex={(["classic", "md3"] as const).indexOf(androidUiStyle)}
-                >
-                  {([
-                    ["classic", tr("settings.uiStyleClassic")],
-                    ["md3", tr("settings.uiStyleMd3")],
-                  ] as const).map(([value, label]) => (
-                    <Button
-                      key={value}
-                      type="button"
-                      aria-pressed={androidUiStyle === value}
-                      onClick={() => setAndroidUiStyle(value)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </SegmentedControl>
-              </div>
-            )}
-            {dynamicColorSupported && <div className="ios-settings-row">
-              <span className="ios-setting-icon"><IPalette size={16} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("settings.dynamicColor")}</div>
-                <div className="text-[12px] text-mut">{tr("settings.dynamicColorDesc")}</div>
-              </div>
-              <Toggle desktop on={dynamicColor} onChange={setDynamicColor} label={tr("settings.dynamicColor")} />
-            </div>}
-            {dynamicColorSupported && dynamicColor && <>
-              <div className="ios-settings-row">
-                <span className="ios-setting-icon"><ISwatchBook size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.dynamicColorStyle")}</div>
-                </div>
-                <SourceSelect
-                  inline
-                  mode="menu"
-                  align="end"
-                  label={tr("settings.dynamicColorStyle")}
-                  value={dynamicColorStyle}
-                  groups={DYNAMIC_COLOR_STYLE_GROUPS}
-                  onChange={(next) => setDynamicColorStyle(next as DynamicColorStyle)}
-                />
-              </div>
-              <div className="ios-settings-row">
-                <span className="ios-setting-icon"><IDesignSpec size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.dynamicColorSpec")}</div>
-                </div>
-                <SourceSelect
-                  inline
-                  mode="menu"
-                  align="end"
-                  label={tr("settings.dynamicColorSpec")}
-                  value={dynamicColorSpec}
-                  groups={DYNAMIC_COLOR_SPEC_GROUPS}
-                  onChange={(next) => setDynamicColorSpec(next as DynamicColorSpec)}
-                />
-              </div>
-            </>}
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -909,7 +775,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             <LanguageSettings open={isGroupVisible("general")} />
           </>, clustered);
       case "playback":
-        return section("playback", playbackSummary, () => <>
+        return section("playback", <PlaybackSummaryLine baseSummary={playbackSummary} />, () => <>
             <div className="ios-settings-subhead">
               <span className="ios-setting-icon" aria-hidden="true"><IClock size={16} /></span>
               <span>{tr("settings.subhead.playbackCore")}</span>
@@ -945,6 +811,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("feed.preferHd")} />
             </div>
+            <AutoplaySetting />
+            <EngineChoice />
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeadphones size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -1452,7 +1320,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         active={!covered && !about && !agreementOpen && !clearOpen && !clearLogOpen && !cookieManagerOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
       />
 
-      {cookieManagerOpen && (
+      {cookieManagerMounted && (
         <Suspense fallback={null}>
           <SiteCookieManagerModal
             open={cookieManagerOpen}
@@ -1481,7 +1349,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           />
         </Suspense>
       )}
-      {!wideDesktop && lanOpen && (
+      {!wideDesktop && lanMounted && (
         <Suspense fallback={null}>
           <LanInterconnect
             open={lanOpen}

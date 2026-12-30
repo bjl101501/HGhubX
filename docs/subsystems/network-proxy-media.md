@@ -204,3 +204,9 @@ node scripts/test-ios-native-media.mjs
 单元测试覆盖重试终止、代理缓存键、DNS 回退、`host.fetch`/`host.crypto`、401/403 错误传播、
 按需封面解密、Range、嵌套清单和脱敏。联网测试标记为 `#[ignore]`，需要显式环境变量；
 浏览器脚本使用本地 fixture，不证明真实 CDN 或系统代理环境。
+
+## 直放租约
+
+`native_player_capabilities` 返回当前平台原生后端是否就绪（`mpv`、`media3` 或 `none`）、支持的协议列表（`direct`、`hls`、`flv`）、HEVC 能力及硬软解模式。`native_player_command` 串行管理唯一原生播放租约，接受 `/seg`、`/hls` 与 `/flv` 路由：解码端只能通过带随机 256 位能力路径的本地 `127.0.0.1` 回环地址（`/{cap}/(seg|hls|flv)?native=<session>`）访问当前租约，其中 `/hls` 清单内的全部子清单、分片与密钥 URI 均由 `ios_media_http.rs` 改写为会话级不透明令牌（`&r=<token>`，上限 16,384 项，拒绝任何指向回环外地址的条目），源站请求仍全部经由 Rust 媒体代理、DNS 固定、代理池与解包/解密管线；关闭、替换或打开失败即立即撤销全部租约令牌。`/flv` 仅对活跃原生租约开放，不向前端暴露新的通用回环地址。桌面 `native_player_frame` 按会话返回有尺寸上限（最高 2560×1440）的渲染帧。
+
+原生轨道与解码控制复用 `native_player_command` 的租约，动作包含 `tracks`、`audio`、`subtitle`、`hwdec`、`stats`，不接受外部字幕地址。

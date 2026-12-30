@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, fmtTime } from "../shared/api/api";
 import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
+import TrackModal from "./player/TrackModal";
 import VideoSurface, { preloadHls, type VideoHandle } from "../features/playback/VideoSurface";
 import { VIDEO_FITS, useVideoFit, videoFitLabel } from "../features/playback/videoFit";
 import { createPlaybackClock, type PlaybackClock } from "../features/playback/playbackClock";
@@ -36,12 +37,15 @@ import { focusElement, registerModalElement, useRemoteScope } from "./remote";
 import { TvModal, useTvLanCookieSync } from "./ui";
 import { TV_PLAYBACK_RATES, usePlaybackPreferences } from "./preferences";
 import {
+  clampSleepMinutes,
   clearSleepTimer,
   consumeSleepTimerEpisodeEnd,
   extendSleepTimer,
   formatSleepRemaining,
   setSleepTimerEndOfEpisode,
   setSleepTimerMinutes,
+  SLEEP_TIMER_MAX_MINUTES,
+  SLEEP_TIMER_MIN_MINUTES,
   SLEEP_TIMER_PRESETS,
   useSleepTimer,
 } from "../shared/model/sleepTimer";
@@ -287,9 +291,10 @@ export default function PlayerPage({
   const [seek, setSeek] = useState<number | null>(null);
   const [progressFocused, setProgressFocused] = useState(false);
   const [seekHintDismissed, setSeekHintDismissed] = useState(false);
-  const [modal, setModal] = useState<"parts" | "seasons" | "options" | "ended" | "handoff" | "danmaku" | null>(null);
+  const [modal, setModal] = useState<"tracks" | "parts" | "seasons" | "options" | "ended" | "handoff" | "danmaku" | null>(null);
   const resumeAfterSeasons = useRef(false);
   const [rate, setRate] = useState(initialRate);
+  const [customSleepMins, setCustomSleepMins] = useState(20);
   const [quality, setQuality] = useState<Quality>(initialQuality);
   const [selectedQualityId, setSelectedQualityId] = useState<string | null>(null);
   const [hlsLevels, setHlsLevels] = useState<HlsQualityLevel[]>([]);
@@ -1248,6 +1253,8 @@ export default function PlayerPage({
           </div>
         </TvModal>
       )}
+      {modal === "tracks" && !blocked && <TrackModal video={video} onClose={() => setModal("options")}
+        onSeek={time => { video.current?.seek(time); setModal(null); interact(); }} />}
       {modal === "options" && !blocked && (
         <TvModal id="player-options" title={tr("tv.playbackOptions")} onClose={() => setModal(null)}>
           {preferenceError && (
@@ -1260,6 +1267,7 @@ export default function PlayerPage({
               </div>
             </div>
           )}
+          <div className="tv-player-options-row"><button data-tv-focus="player:tracks" onClick={() => setModal("tracks")}>{tr("player.tracks")}</button></div>
           <h3 id="player-rate-heading">{tr("common.speed")}</h3>
           <div data-tv-region="player-rates" role="group" aria-labelledby="player-rate-heading" className="tv-player-options-row">
             {TV_PLAYBACK_RATES.map(value => (
@@ -1328,6 +1336,36 @@ export default function PlayerPage({
                 {tr("sleepTimer.extend15")}
               </button>
             )}
+          </div>
+          <div data-tv-region="player-sleep-custom" className="tv-sleep-custom-row">
+            {([-10, -5, 5, 10] as const).map((delta) => {
+              const disabled = delta < 0
+                ? customSleepMins <= SLEEP_TIMER_MIN_MINUTES
+                : customSleepMins >= SLEEP_TIMER_MAX_MINUTES;
+              return (
+                <button
+                  key={delta}
+                  type="button"
+                  data-tv-focus={`player:sleep:step:${delta}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setCustomSleepMins((prev) => clampSleepMinutes(prev + delta));
+                    interact();
+                  }}
+                >
+                  {delta < 0 ? tr("tv.sleepStepMinus", -delta) : tr("tv.sleepStepPlus", delta)}
+                </button>
+              );
+            })}
+            <span className="tv-sleep-custom-value">{tr("tv.sleepCustomLabel", customSleepMins)}</span>
+            <button
+              type="button"
+              className="tv-primary"
+              data-tv-focus="player:sleep:apply-custom"
+              onClick={() => { setSleepTimerMinutes(customSleepMins); interact(); }}
+            >
+              {tr("tv.sleepApplyCustom")}
+            </button>
           </div>
           <div data-tv-region="player-options-actions" className="tv-player-options-row">
             <button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>

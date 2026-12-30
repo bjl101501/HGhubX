@@ -8,7 +8,8 @@ use super::manifest::{
     SHARE_CODE_PREFIX,
 };
 use super::runtime::{
-    host_http_request, invoke_source, invoke_source_for_check, invoke_source_init_ephemeral,
+    attempt_timeout_secs, check_candidate_origins, host_http_request,
+    invoke_source_for_check_origin, invoke_source_init, is_non_retryable_origin_error,
 };
 use super::share_link::emit_transfer_progress;
 use super::store::{CatalogSourceRecord, InstalledSourceSummary, SourceStateSnapshot};
@@ -299,7 +300,7 @@ pub(crate) async fn import_source_raw(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     // Smoke-test loading & optional init() inside QuickJS before installing!
-    invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
+    invoke_source_init(store.clone(), Arc::clone(&pkg), true).await?;
     let install_store = store.clone();
     let summary = tokio::task::spawn_blocking(move || -> Result<InstalledSourceSummary, String> {
         let mut summary = install_store.install(pkg, sig_info, activate)?;
@@ -479,7 +480,7 @@ async fn import_arc_packages(
         validate_package(&pkg)?;
         let store = store_arc();
         let sig_info = verify_package(&pkg, store.allow_untrusted())?;
-        invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
+        invoke_source_init(store.clone(), Arc::clone(&pkg), true).await?;
         let install_store = store.clone();
         let summary = tokio::task::spawn_blocking(move || -> Result<InstalledSourceSummary, String> {
             let mut summary = install_store.install(pkg, sig_info, activate_first)?;
@@ -530,7 +531,7 @@ async fn import_arc_packages(
                 Err(error) => return (idx, Err(BundleImportFailure { id, name: display, error })),
             };
             if let Err(error) =
-                invoke_source_init_ephemeral(store_ref, Arc::clone(&pkg), Some(6)).await
+                invoke_source_init(store_ref, Arc::clone(&pkg), false).await
             {
                 return (idx, Err(BundleImportFailure { id, name: display, error }));
             }
@@ -722,7 +723,7 @@ async fn resolve_import_raw(
     validate_package(&pkg)?;
     let store = store_arc();
     let sig_info = verify_package(&pkg, store.allow_untrusted())?;
-    invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
+    invoke_source_init(store.clone(), Arc::clone(&pkg), true).await?;
     let install_store = store.clone();
     let summary = tokio::task::spawn_blocking(move || -> Result<InstalledSourceSummary, String> {
         let mut summary = install_store.install(pkg, sig_info, activate)?;
@@ -1344,7 +1345,7 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                         summary,
                     });
                 }
-                if let Err(e) = invoke_source(store.clone(), Arc::clone(&candidate), "init", json!({}), Some(6)).await {
+                if let Err(e) = invoke_source_init(store.clone(), Arc::clone(&candidate), true).await {
                     last_err = crate::i18n_err::fmt1("error.sourceUpdateInitFailed", e);
                     continue;
                 }
@@ -1379,17 +1380,11 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
     Err(last_err)
 }
 
-#[tauri::command]
-pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTestOutcome, String> {
-    let store = store_arc();
-    let pkg = {
-        let read_store = store.clone();
-        let read_id = id.clone();
-        tokio::task::spawn_blocking(move || read_store.get_package(&read_id))
-            .await
-            .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
-            .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?
-    };
+pub(super) async fn run_source_test(
+    store: Arc<super::store::SourceStore>,
+    pkg: Arc<SourcePackage>,
+    query: Option<String>,
+) -> SourceTestOutcome {
     let started = Instant::now();
     let q = query.unwrap_or_default().trim().to_string();
     let caps = &pkg.manifest.capabilities;
@@ -1413,37 +1408,94 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
     } else {
         ("search", json!({ "q": "", "page": 1, "size": 5, "kind": search_kind }))
     };
-    let result = invoke_source_for_check(store, pkg, method, input).await.and_then(|val| {
-        let items = val.get("items").and_then(Value::as_array)
-            .ok_or_else(|| crate::i18n_err::key("error.sourceMissingItemsList"))?;
-        if method != "search" && items.is_empty() {
-            return Err(crate::i18n_err::key("error.sourceEmptyItemsList"));
+    const SOURCE_TEST_TOTAL_TIMEOUT_SECS: u64 = 12;
+    const SOURCE_TEST_PER_MIN_SECS: u64 = 3;
+    const SOURCE_TEST_PER_MAX_SECS: u64 = 6;
+    let candidates = check_candidate_origins(&pkg);
+    let deadline = started + std::time::Duration::from_secs(SOURCE_TEST_TOTAL_TIMEOUT_SECS);
+    let mut result: Result<(usize, Option<String>), String> = Err("SRC_TIMEOUT".to_string());
+    for (idx, origin) in candidates.iter().enumerate() {
+        let Some(timeout) = attempt_timeout_secs(
+            deadline,
+            candidates.len() - idx,
+            SOURCE_TEST_TOTAL_TIMEOUT_SECS,
+            SOURCE_TEST_PER_MIN_SECS,
+            SOURCE_TEST_PER_MAX_SECS,
+        ) else {
+            break;
+        };
+        let attempt = invoke_source_for_check_origin(
+            store.clone(),
+            Arc::clone(&pkg),
+            method,
+            input.clone(),
+            origin.clone(),
+            timeout,
+        )
+        .await
+        .and_then(|val| {
+            let items = val
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| crate::i18n_err::key("error.sourceMissingItemsList"))?;
+            if method != "search" && items.is_empty() {
+                return Err(crate::i18n_err::key("error.sourceEmptyItemsList"));
+            }
+            let sample_title = items
+                .first()
+                .and_then(|v| v.get("title").or_else(|| v.get("name")))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            Ok((items.len(), sample_title))
+        });
+        match attempt {
+            Ok(ok_val) => {
+                result = Ok(ok_val);
+                break;
+            }
+            Err(err) => {
+                let stop = is_non_retryable_origin_error(&err);
+                result = Err(err);
+                if stop {
+                    break;
+                }
+            }
         }
-        let sample_title = items.first()
-            .and_then(|v| v.get("title").or_else(|| v.get("name")))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        Ok((items.len(), sample_title))
-    });
-    // Tear down any hidden browser_fetch WebView spun up while testing a non-active source so
-    // testing inactive browser-mode sources never leaks idle renderer processes. Keep the active
-    // source's session intact so solved challenge cookies (e.g. Turnstile) are not lost.
-    if active_source_id_opt().as_deref() != Some(id.as_str()) {
-        super::browser_fetch::clear_if_touched(None, &id);
     }
     let ok = result.is_ok();
     let (item_count, sample_title, error) = match result {
         Ok((count, title)) => (count, title, None),
         Err(e) => (0, None, Some(e)),
     };
-    Ok(SourceTestOutcome {
+    SourceTestOutcome {
         ok,
         ms: started.elapsed().as_millis() as u64,
         method: method.into(),
         item_count,
         sample_title,
         error,
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTestOutcome, String> {
+    let store = store_arc();
+    let pkg = {
+        let read_store = store.clone();
+        let read_id = id.clone();
+        tokio::task::spawn_blocking(move || read_store.get_package(&read_id))
+            .await
+            .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
+            .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?
+    };
+    let outcome = run_source_test(store, pkg, query).await;
+    // Tear down any hidden browser_fetch WebView spun up while testing a non-active source so
+    // testing inactive browser-mode sources never leaks idle renderer processes. Keep the active
+    // source's session intact so solved challenge cookies (e.g. Turnstile) are not lost.
+    if active_source_id_opt().as_deref() != Some(id.as_str()) {
+        super::browser_fetch::clear_if_touched(None, &id);
+    }
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize)]

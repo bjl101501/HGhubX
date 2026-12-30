@@ -243,6 +243,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    com.hghubx.media.NativePlayerBridge.bind(this, webView)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       try {
         webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)

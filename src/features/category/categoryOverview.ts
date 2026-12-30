@@ -133,12 +133,14 @@ export function buildCrossChannelHero({
   isChannelQueued,
   paused,
   isBlocked,
+  prevPickedKeysByChannel,
 }: {
   channels: readonly CategoryOverviewChannel[];
   getPreview: (channelId: string) => CategoryOverviewPreview | undefined;
   isChannelQueued?: (channelId: string) => boolean;
   paused: boolean;
   isBlocked: (video: VideoCard) => boolean;
+  prevPickedKeysByChannel?: ReadonlyMap<string, ReadonlySet<string>>;
 }): CrossChannelHeroResult {
   const videoChannels = channels.filter((ch) => ch.kind === "video" || ch.kind === "feed");
   if (!videoChannels.length) {
@@ -234,6 +236,17 @@ export function buildCrossChannelHero({
   const distinctChannels = new Set(slides.map((s) => s.channelId));
   const multiChannel = distinctChannels.size >= 2;
 
+  const reuseIfEqual = (channelId: string, nextSet: ReadonlySet<string>): ReadonlySet<string> => {
+    const prev = prevPickedKeysByChannel?.get(channelId);
+    if (prev && prev.size === nextSet.size) {
+      let same = true;
+      for (const key of nextSet) {
+        if (!prev.has(key)) { same = false; break; }
+      }
+      if (same) return prev;
+    }
+    return nextSet;
+  };
   const pickedKeysByChannel = new Map<string, ReadonlySet<string>>();
   for (const pool of pools) {
     const overlapKeys = new Set<string>();
@@ -242,12 +255,12 @@ export function buildCrossChannelHero({
       if (seenHeroKeys.has(key)) overlapKeys.add(key);
     }
     if (overlapKeys.size > 0 && pool.allowedVideos.length - overlapKeys.size >= MIN_SHELF_REMAINING) {
-      pickedKeysByChannel.set(pool.channelId, overlapKeys);
+      pickedKeysByChannel.set(pool.channelId, reuseIfEqual(pool.channelId, overlapKeys));
       continue;
     }
     const directPicked = pickedByChannel.get(pool.channelId);
     if (directPicked?.size && pool.allowedVideos.length - directPicked.size >= MIN_SHELF_REMAINING) {
-      pickedKeysByChannel.set(pool.channelId, directPicked);
+      pickedKeysByChannel.set(pool.channelId, reuseIfEqual(pool.channelId, directPicked));
     }
   }
 

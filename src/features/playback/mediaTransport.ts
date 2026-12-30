@@ -4,8 +4,8 @@ import { tr } from "../../shared/i18n";
 
 type PlaybackSource = { engine: "hls.js" | "flv" | "native"; url: string; route: string };
 
-const DIRECT_MEDIA_EXT_RE = /\.(?:mp4|m4v|webm|mov|ogv)$/i;
-const DIRECT_MEDIA_MIME_RE = /(?:^|[^a-z])video[_/](?:mp4|webm|quicktime|ogg|x-matroska)(?:$|[^a-z])/i;
+const DIRECT_MEDIA_EXT_RE = /\.(?:mp4|m4v|webm|mov|ogv|mkv|ts|m2ts|avi)$/i;
+const DIRECT_MEDIA_MIME_RE = /(?:^|[^a-z])video[_/](?:mp4|webm|quicktime|ogg|x-matroska|mp2t|x-msvideo)(?:$|[^a-z])/i;
 const FLV_MEDIA_EXT_RE = /\.flv$/i;
 const FLV_MEDIA_MIME_RE = /(?:^|[^a-z])(?:video[_/])?x-flv(?:$|[^a-z])/i;
 const HLS_PLAYLIST_EXT_RE = /\.(?:m3u8|m3u)$/i;

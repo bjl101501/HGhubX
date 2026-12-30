@@ -179,15 +179,6 @@
   background: #ffffff;
 }
 
-html.theme-dynamic .hg-stp-card:not(.is-overlay) {
-  background: var(--p-s2);
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-stp-card:not(.is-overlay) .hg-stp-track {
-  background: var(--p-s3, var(--p-s2));
-}
-
 @media (forced-colors: active) {
   .hg-stp-spinner {
     forced-color-adjust: none;

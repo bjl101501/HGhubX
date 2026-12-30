@@ -6,13 +6,9 @@ import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
 import { Modal, useDialogTitle } from "./ios/overlays";
 export { Sheet, Modal } from "./ios/overlays";
 import { useToasts } from "../model/store";
-import { ensureIosDuoStyles } from "../diagnostics/runtimeDiagnostics";
-
-ensureIosDuoStyles();
 import { Loader } from "./ios/effects";
-import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
+import { IBoltF, ICheck, IClose, IGlobe, IHeartF, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
-import { useAndroidMd3Enabled } from "../lib/dynamicColor";
 import {
   getActiveCoverAspect,
   getActiveCoverAspectEpoch,
@@ -46,15 +42,11 @@ export function Avatar({ hue = 250, icon, name, size = 40, ring = false, classNa
 export function Toggle({ on, onChange, label, disabled = false }: {
   on: boolean; onChange: (b: boolean) => void; label?: string; disabled?: boolean; desktop?: boolean;
 }) {
-  const md3 = useAndroidMd3Enabled();
   return (
     <Button disabled={disabled} onClick={() => onChange(!on)} role="switch" aria-checked={on} aria-label={label}
       className="ios-switch" data-state={on ? "on" : "off"}>
       <span className="ios-switch-track" aria-hidden="true">
-        <span className="ios-switch-thumb">
-          <ICheck size={md3 ? 16 : 14} className="ios-switch-mark is-on" />
-          {!md3 && <IMinus size={14} className="ios-switch-mark is-off" />}
-        </span>
+        <span className="ios-switch-thumb" />
       </span>
     </Button>
   );
@@ -141,7 +133,7 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
               </div>
               <div className="text-[12px] text-dim leading-tight mt-0.5 truncate">{t.line.host}</div>
             </div>
-            <div className="ml-1.5 flex items-baseline gap-0.5 shrink-0 pl-2.5 border-l border-white/10">
+            <div className="ml-1.5 flex items-baseline gap-0.5 shrink-0 pl-2.5 border-l border-[var(--ios-edge)]">
               <span
                 className={`text-[16px] font-bold tabular-nums ${
                   t.line.ms <= 0
@@ -236,23 +228,36 @@ export function Img({ src, fallbacks, sourceId, alt = "", className = "", eager 
   return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} adaptive={adaptive} coverRole={coverRole} shimmer={shimmer} onError={onError} onDimensions={onDimensions} />;
 }
 
+const LOADED_IMAGE_CACHE_LIMIT = 400;
+const loadedImageUrls = new Set<string>();
+
+function rememberLoadedImageUrl(url: string): void {
+  if (!url) return;
+  if (loadedImageUrls.has(url)) loadedImageUrls.delete(url);
+  loadedImageUrls.add(url);
+  if (loadedImageUrls.size > LOADED_IMAGE_CACHE_LIMIT) {
+    const oldest = loadedImageUrls.keys().next().value;
+    if (oldest !== undefined) loadedImageUrls.delete(oldest);
+  }
+}
+
 function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, coverRole, shimmer, onError, onDimensions }: {
   urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; coverRole: CoverRole; shimmer: boolean; onError?: () => void; onDimensions?: (width: number, height: number) => void;
 }) {
   const frameAspect = useCoverAspect(adaptive);
-  const [ok, setOk] = useState(false);
-  const [err, setErr] = useState(false);
   const [index, setIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const sourceEpochRef = useRef(getActiveCoverAspectEpoch());
-  const imgRef = useRef<HTMLImageElement>(null);
-  const shimmerRef = useRef<HTMLDivElement>(null);
   const url = urls[index] ?? "";
   const isLast = index >= urls.length - 1;
   const maxRetries = !raw && isLast ? (urls.length > 1 ? 1 : 2) : 0;
   /* 封面走本地解密代理，网络抖动会偶发失败：主地址失败时依次切换备选地址，无更多备选后按上限重试再落到占位。
      代理入口只读 `u`，多余查询参数会被忽略，用它做重试的缓存戳。 */
   const retryUrl = !url || raw || attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}r=${attempt}`;
+  const [ok, setOk] = useState(() => Boolean(retryUrl && loadedImageUrls.has(retryUrl)));
+  const [err, setErr] = useState(false);
+  const sourceEpochRef = useRef(getActiveCoverAspectEpoch());
+  const imgRef = useRef<HTMLImageElement>(null);
+  const shimmerRef = useRef<HTMLDivElement>(null);
   const ratioRef = useRef<{ url: string; ratio: number | undefined }>({
     url,
     ratio: adaptive && url ? getCachedCoverRatio(url) : undefined,
@@ -265,6 +270,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
   const [, setContainState] = useState(useContain);
   const wantShimmer = shimmer && Boolean(url) && !ok && !err;
   const syncLoaded = (img: HTMLImageElement) => {
+    if (retryUrl) rememberLoadedImageUrl(retryUrl);
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       onDimensions?.(img.naturalWidth, img.naturalHeight);
       if (adaptive && url) {
@@ -282,7 +288,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
     setOk(true);
     setErr(false);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0) syncLoaded(img);
   }, [retryUrl, adaptive]);

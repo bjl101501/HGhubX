@@ -20,23 +20,6 @@
   font-size:13.5px;
   font-weight:var(--hg-fw-550, 560);
 }
-html.theme-dynamic .source-select-inline .source-select-trigger.ios-input {
-  background:var(--p-s2);
-  border-color:var(--p-outline-variant, var(--ios-edge));
-  color:var(--p-primary);
-}
-html.theme-dynamic .source-select-inline .source-select-trigger.ios-input svg {
-  color:var(--p-primary);
-}
-html.theme-dynamic .source-select-menu {
-  border-radius:16px;
-  background:var(--p-s2);
-  border-color:var(--p-outline-variant, var(--ios-edge));
-  box-shadow:var(--md3-elev-3, 0 8px 24px rgb(0 0 0 / .22));
-}
-html.theme-dynamic .source-select-option.ios-button {
-  border-radius:12px;
-}
 .source-select-panel { display:flex; flex-direction:column; min-height:0; }
 .source-select-header {
   display:flex;

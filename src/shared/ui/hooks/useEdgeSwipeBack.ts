@@ -41,6 +41,18 @@ function isBlockedTarget(target: EventTarget | null, root: HTMLElement): boolean
   return false;
 }
 
+/** Walk backwards across sibling layers while skipping hidden background navigation buckets. */
+export function findPreviousStackLayer(el: HTMLElement | null): HTMLElement | null {
+  let prev = el?.previousElementSibling ?? null;
+  while (prev) {
+    if (prev instanceof HTMLElement && !prev.hasAttribute("data-nav-inactive")) {
+      return prev;
+    }
+    prev = prev.previousElementSibling;
+  }
+  return null;
+}
+
 /** 移动端子页左缘右滑跟手返回（覆盖鸿蒙分屏/自由窗、iOS/iPadOS 与 Android）。 */
 export function useEdgeSwipeBack(
   ref: RefObject<HTMLDivElement | null>,
@@ -85,7 +97,30 @@ export function useEdgeSwipeBack(
       el.removeEventListener("touchcancel", onEnd);
     };
 
+    const abortGesture = () => {
+      detachTracking();
+      const wasLocked = locked;
+      active = false;
+      locked = false;
+      if (!wasLocked) {
+        clearStyle();
+        return;
+      }
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (reduced) {
+        clearStyle();
+        return;
+      }
+      el.style.transition = "transform 180ms cubic-bezier(.2, .8, .2, 1)";
+      el.style.transform = "translate3d(0, 0, 0)";
+      resetTimer = window.setTimeout(clearStyle, 200);
+    };
+
     const onStart = (e: TouchEvent) => {
+      if (active && e.touches.length !== 1) {
+        abortGesture();
+        return;
+      }
       if (e.touches.length !== 1 || blocksEdgeSwipeBack()) return;
       const touch = e.touches[0];
       const rect = el.getBoundingClientRect();
@@ -108,7 +143,11 @@ export function useEdgeSwipeBack(
     };
 
     const onMove = (e: TouchEvent) => {
-      if (!active || e.touches.length !== 1) return;
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        abortGesture();
+        return;
+      }
       const touch = e.touches[0];
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
@@ -121,8 +160,8 @@ export function useEdgeSwipeBack(
         }
         locked = true;
         el.setAttribute("data-edge-swiping", "");
-        const prev = el.previousElementSibling;
-        if (prev instanceof HTMLElement && prev.classList.contains("ios-layer-hidden")) {
+        const prev = findPreviousStackLayer(el);
+        if (prev && prev.classList.contains("ios-layer-hidden")) {
           revealed = prev;
           revealed.setAttribute("data-edge-reveal", "");
         }
@@ -143,8 +182,15 @@ export function useEdgeSwipeBack(
     };
 
     const onEnd = (e: TouchEvent) => {
+      if (!active) {
+        detachTracking();
+        return;
+      }
+      if (e.type === "touchend" && e.touches.length > 0) {
+        abortGesture();
+        return;
+      }
       detachTracking();
-      if (!active) return;
       const wasLocked = locked;
       active = false;
       locked = false;

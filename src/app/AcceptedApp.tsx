@@ -16,6 +16,7 @@ import SleepTimerHost from "../shared/ui/SleepTimerHost";
 import { ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
+import { probeNativeCapabilities } from "../features/playback/native/engine";
 
 const DesktopWindowBar = lazy(() => import("./shell/DesktopWindowBar").then((module) => ({ default: module.DesktopWindowBar })));
 const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
@@ -240,6 +241,8 @@ function SourceGate() {
   useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
 
   useEffect(() => installAndroidBrowserFetchBridge(), []);
+
+  useEffect(() => { void probeNativeCapabilities(); }, []);
 
   const readyForApp =
     sourceState === "unsupported" ||

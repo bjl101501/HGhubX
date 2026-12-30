@@ -1433,6 +1433,23 @@ pub(crate) fn is_wildcard_origin(raw: &str) -> bool {
     parse_wildcard_origin(raw).is_some()
 }
 
+/// Return deduplicated fixed (non-wildcard) origins preserving declaration order.
+pub(crate) fn fixed_origins(origins: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for origin in origins {
+        if is_wildcard_origin(origin) {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(origin))
+        {
+            out.push(origin.clone());
+        }
+    }
+    out
+}
+
 fn fast_exact_origin_match(target: &url::Url, entry: &str) -> Option<bool> {
     let (scheme, rest) = entry.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {

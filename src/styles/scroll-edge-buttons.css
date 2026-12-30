@@ -87,7 +87,7 @@ html[data-ios-duo-bar-edge="right"] .plat-ios .ios-tab-active .scroll-edge-contr
     opacity 0.16s ease;
 }
 
-html.theme-light:not(.theme-dynamic) .scroll-edge-btn.ios-button {
+html.theme-light .scroll-edge-btn.ios-button {
   border-color: var(--ios-edge);
   box-shadow: 0 4px 14px rgb(30 28 22 / 0.12);
 }

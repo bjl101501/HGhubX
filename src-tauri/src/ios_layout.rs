@@ -255,12 +255,14 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         let scroll: Retained<UIScrollView> = msg_send![view, scrollView];
         let parent = view.superview();
         let window = view.window();
+        crate::native_player::ios::bind_webview(platform.inner());
 
         // After initial HTML has painted (`nudge_frame == true` on PageLoadEvent::Finished),
         // restore WKWebView + scrollView opacity (wry forces `opaque = NO` to prevent a
         // pre-paint white flash) so CoreAnimation skips per-frame full-screen alpha blending
-        // and unlocks direct hardware video overlay scanout.
-        if nudge_frame {
+        // and unlocks direct hardware video overlay scanout. Skip while the native player
+        // underlay is actively displaying beneath the WebView.
+        if nudge_frame && !crate::native_player::ios::is_underlay_active() {
             let bg: Option<Retained<objc2::runtime::AnyObject>> = msg_send![view, backgroundColor];
             if let Some(bg) = bg {
                 let _: () = msg_send![&*scroll, setBackgroundColor: &*bg];
@@ -372,6 +374,7 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                     scroll.adjustedContentInsetDidChange();
                     view.setNeedsLayout();
                     view.layoutIfNeeded();
+                    crate::native_player::ios::relayout();
                 }
 
                 hghubx_observe_duo_fold(platform.inner(), did_nudge as std::ffi::c_int);

@@ -97,6 +97,7 @@ type Args = {
   selectedQualityId?: string | null;
   skipIntroSecs?: number;
   skipOutroSecs?: number;
+  autoNextEpisode: boolean;
   panel: FeedPanel;
   seatedDetail: boolean;
   relatedKey: string;
@@ -152,7 +153,7 @@ type Args = {
 export function useFeedMediaLoader({
   active, interactiveOnOpen, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
   accountScope, lineEpoch, activeSourceRev = "", browserMode, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
-  canPlayHls, canPlayMp4, canPlayFlv = false, canRelated, preferDirect, preferFlv = false, preferHevc, selectedQualityId, skipIntroSecs = 0, skipOutroSecs = 0, panel, seatedDetail, relatedKey, permissionKey,
+  canPlayHls, canPlayMp4, canPlayFlv = false, canRelated, preferDirect, preferFlv = false, preferHevc, selectedQualityId, skipIntroSecs = 0, skipOutroSecs = 0, autoNextEpisode, panel, seatedDetail, relatedKey, permissionKey,
   playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
   actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
   playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,
@@ -486,10 +487,10 @@ export function useFeedMediaLoader({
   const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
   const currentEpisode = curEpIndex >= 0 ? episodes[curEpIndex] : undefined;
   const nextEpisodeNum = curEpIndex >= 0 ? episodes[curEpIndex + 1]?.ep_num : undefined;
-  const nextEpKey = nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
+  const nextEpKey = autoNextEpisode && nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
   const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
   const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
-  const skipOutroEnabled = nextEpisodeNum !== undefined && skipOutroSecs > 0;
+  const skipOutroEnabled = autoNextEpisode && nextEpisodeNum !== undefined && skipOutroSecs > 0;
   const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
   const hasFreshNextEpUrl = Boolean(nextEpKey && isPlayUrlFresh(nextEpKey));
   const hasFreshNextFeedUrl = Boolean(nextFeedKey && isPlayUrlFresh(nextFeedKey));
@@ -515,13 +516,13 @@ export function useFeedMediaLoader({
     : "";
   const qualityScopeTag = selectedQualityId || (preferHevc ? "h" : "m");
   useNextEpisodeUrlPrefetch({
-    active, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
+    active: active && autoNextEpisode, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
     accountScope, permissionKey, clock: playbackClock, duration, skipIntroSecs, skipOutroSecs, skipOutroEnabled,
     isNextUrlFresh: () => Boolean(nextEpKey && isPlayUrlFresh(nextEpKey, NEXT_EP_REUSE_TTL_MS)),
     playGuard, requestPlay, putPlayUrl: putPrefetchPlayUrl, putHevcUrl,
   });
   useNextEpisodePreheat({
-    enabled: preheatReady && nextEpisodeNum !== undefined && hasFreshNextEpUrl, clock: playbackClock, duration, preferDirect, preferFlv,
+    enabled: preheatReady && autoNextEpisode && nextEpisodeNum !== undefined && hasFreshNextEpUrl, clock: playbackClock, duration, preferDirect, preferFlv,
     nextUrl: nextEpPreheatUrl,
     scopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${qualityScopeTag}`,
     skipIntroSecs, skipOutroSecs, skipOutroEnabled, preferredQualityId: selectedQualityId,

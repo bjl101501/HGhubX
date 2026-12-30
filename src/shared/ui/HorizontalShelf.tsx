@@ -137,8 +137,9 @@ export function HorizontalShelf({
     }
   }, []);
 
-  // Attach observers once per mounted shelf so tab switching does not churn ResizeObserver/MutationObserver.
+  // Disconnect ResizeObserver/MutationObserver while inactive/covered so offscreen shelves do not wake on layout changes.
   useEffect(() => {
+    if (!active) return;
     const el = railRef.current;
     if (!el) return;
     const onLayoutChange = () => {
@@ -149,11 +150,12 @@ export function HorizontalShelf({
     ro?.observe(el);
     const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(onLayoutChange) : null;
     mo?.observe(el, { childList: true });
+    if (dirtyRef.current) scheduleSync();
     return () => {
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [scheduleSync]);
+  }, [active, scheduleSync]);
 
   useEffect(() => {
     dirtyRef.current = true;
@@ -188,6 +190,8 @@ export function HorizontalShelf({
   return (
     <div
       className={`ios-shelf-wrap ${bleed ? "" : "is-contained"} ${className}`.trim()}
+      data-fade-left={fade.left ? "true" : undefined}
+      data-fade-right={fade.right ? "true" : undefined}
       data-tab-swipe-ignore=""
     >
       <div

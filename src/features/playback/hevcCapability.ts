@@ -8,6 +8,8 @@
  * outright instead of waiting for an error that never arrives.
  */
 
+import { nativeProvidesHevc } from "./native/engine";
+
 /** `hvc1`/`hev1` profile strings covering Main and Main10 up to 4K. */
 const HEVC_PROBES = [
   'video/mp4; codecs="hvc1.1.6.L93.B0"',
@@ -27,6 +29,7 @@ let cached: boolean | undefined;
  * playable, whereas assuming HEVC support risks a silent black screen.
  */
 export function canDecodeHevc(): boolean {
+  if (nativeProvidesHevc()) return true;
   if (cached !== undefined) return cached;
   cached = probeHevc();
   return cached;

@@ -136,7 +136,7 @@ export function ErrorRecoveryActions({
       data-variant={variant}
       data-compact={compact ? "true" : undefined}
       data-count={actions.length}
-      className={`hg-recovery-actions flex flex-wrap items-center justify-center gap-2 ${className}`.trim()}
+      className={`hg-recovery-actions ${className}`.trim()}
     >
       {actions}
     </div>

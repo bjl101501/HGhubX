@@ -159,7 +159,7 @@
   color: var(--p-on-pc);
 }
 
-html.theme-light:not(.theme-dynamic) .hg-lang-item.is-active .hg-lang-index {
+html.theme-light .hg-lang-item.is-active .hg-lang-index {
   background: color-mix(in srgb, var(--p-accent) 12%, transparent);
   color: #6b211b;
 }
@@ -198,7 +198,7 @@ html.theme-light:not(.theme-dynamic) .hg-lang-item.is-active .hg-lang-index {
   color: color-mix(in srgb, var(--p-on-pc) 94%, transparent);
 }
 
-html.theme-light:not(.theme-dynamic) .hg-lang-item.is-active .hg-lang-sub {
+html.theme-light .hg-lang-item.is-active .hg-lang-sub {
   color: #7a2922;
   opacity: 1;
 }
@@ -229,7 +229,7 @@ html.theme-light:not(.theme-dynamic) .hg-lang-item.is-active .hg-lang-sub {
   color: #ffb4aa;
 }
 
-html.theme-light:not(.theme-dynamic) .hg-lang-badge.is-rec {
+html.theme-light .hg-lang-badge.is-rec {
   color: #7a2922;
 }
 
@@ -449,103 +449,6 @@ html.theme-light:not(.theme-dynamic) .hg-lang-badge.is-rec {
       padding: 8px 12px;
       border-top: 1px solid var(--ios-edge);
     }
-  }
-}
-
-/* Material 3 dynamic color alignment */
-html.theme-dynamic .hg-lang-item {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-  transition:
-    border-color .18s var(--md3-ease-emphasized, ease),
-    background-color .18s var(--md3-ease-emphasized, ease);
-}
-
-html.theme-dynamic .hg-lang-item.is-active {
-  border-color: var(--p-outline-variant, transparent);
-  background: var(--p-pc);
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-lang-main.ios-button:hover:not(:disabled) {
-  background: var(--md3-state-hover, var(--p-hover));
-}
-
-html.theme-dynamic .hg-lang-item.is-active .hg-lang-index {
-  border-color: var(--p-outline-variant, transparent);
-  background: var(--md3-state-hover, var(--p-hover));
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-lang-item.is-active .hg-lang-sub {
-  color: var(--p-on-pc);
-  opacity: 1;
-}
-
-html.theme-dynamic .hg-lang-badge {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-lang-item.is-active .hg-lang-badge {
-  background: var(--md3-state-hover, var(--p-hover));
-  border-color: var(--p-outline-variant, transparent);
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-lang-badge.is-rec {
-  background: var(--p-pc);
-  border-color: var(--p-outline-variant, var(--ios-edge));
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-lang-item.is-active .hg-lang-badge.is-rec {
-  background: var(--p-primary);
-  border-color: transparent;
-  color: var(--p-on-primary);
-}
-
-html.theme-dynamic .hg-lang-refresh.ios-button,
-html.theme-dynamic .hg-lang-pill,
-html.theme-dynamic .hg-lang-act.ios-button {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-lang-recovery {
-  border-color: transparent;
-  background: var(--p-tc, var(--p-pc));
-  color: var(--p-on-tc, var(--p-on-pc));
-}
-
-html.theme-dynamic .hg-lang-error-box {
-  border-color: transparent;
-  background: var(--p-danger-c, var(--p-s2));
-  color: var(--p-on-danger-c, var(--p-danger));
-}
-
-html.theme-dynamic .hg-lang-remove.ios-button {
-  border-color: transparent;
-  background: var(--p-danger-c, var(--p-s1));
-  color: var(--p-on-danger-c, var(--p-danger));
-}
-
-html.theme-dynamic .hg-lang-pill.is-retry {
-  border-color: var(--p-danger);
-  color: var(--p-danger);
-}
-
-html.theme-dynamic .hg-lang-bar-fill {
-  background: var(--p-primary);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  html.theme-dynamic .hg-lang-item:not(.is-active):hover {
-    border-color: var(--p-outline, var(--ios-edge));
-    background: var(--p-s3);
-  }
-  html.theme-dynamic .hg-lang-remove.ios-button:not(:disabled):hover {
-    background: var(--p-danger-c, var(--p-s2));
-    background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover)));
-    border-color: transparent;
-    color: var(--p-on-danger-c, var(--p-danger));
   }
 }
 

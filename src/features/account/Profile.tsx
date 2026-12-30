@@ -33,23 +33,25 @@ import { readFavoriteOrderMap } from "../../shared/storage/storage";
 import type { SourceSessionSummary } from "../../shared/api/api";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
 import { useAccount, useAccountScope, useHistory, useNavigationActions, useSourceState, useToast, type WatchProgress } from "../../shared/model/store";
-import { Avatar, ConfirmDialog, Empty, Img, Modal, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
+import { Avatar, ConfirmDialog, Empty, Modal, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
 import { classifyCoverAspect, type CoverAspect } from "../../shared/ui/coverFit";
-import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
-import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
+import { ICheck, IChevR, IClock, IHeart, ILogout, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
+import { ContinueWatchingRail, type ContinueWatchingItem } from "./ContinueWatchingRail";
+import { PULL_REFRESHING_HEIGHT, usePullToRefresh } from "./usePullToRefresh";
 import { formatI18nList, tr } from "../../shared/i18n";
 import { notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { getFullscreenElement } from "../../shared/lib/fullscreen";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
+import { useDelayedUnmount } from "../../shared/ui/hooks/useDelayedUnmount";
 import { registerOverlayBack } from "../../shared/lib/back";
 
 const TvQrSyncModal = lazy(() => import("../settings/TvQrSyncModal"));
@@ -64,11 +66,6 @@ const TAIL_HYDRATE_UI_FLUSH_MS = 1000;
 const TAIL_HYDRATE_IDLE_DELAY_MS = 180;
 const FILTER_MENU_GAP = 8;
 const FILTER_MENU_MARGIN = 12;
-const PULL_REFRESHING_HEIGHT = 40;
-const PULL_TRIGGER_HEIGHT = 50;
-const PULL_MAX_HEIGHT = 88;
-const PULL_DAMPING_DISTANCE = 100;
-const PULL_SETTLE_MS = 220;
 
 const getMediaItemKey = (item: { id: number }) => item.id;
 const getBoundEntryKey = (item: BoundFavoriteEntry) => item.key;
@@ -108,6 +105,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const sourceReady = sourceStateStatus !== "loading";
   const [tab, setTab] = useState<"fav" | "history">("fav");
   const [scanOpen, setScanOpen] = useState(false);
+  const scanMounted = useDelayedUnmount(scanOpen);
   const [favKind, setFavKind] = useState<"video" | "post">("video");
   const [favSourceFilter, setFavSourceFilter] = useState<string>("all");
   const [favFilter, setFavFilter] = useState<FavoriteWatchFilter>("all");
@@ -120,6 +118,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const otherPostCacheRef = useRef(otherPostCache);
   otherPostCacheRef.current = otherPostCache;
   const otherHydrateAttemptedRef = useRef(new Set<string>());
+  const [otherHydrating, setOtherHydrating] = useState(false);
+  const [otherFailedKeys, setOtherFailedKeys] = useState<string[]>([]);
   const [otherReloadTick, setOtherReloadTick] = useState(0);
   const switchingFavoriteRef = useRef(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -311,9 +311,6 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const tabRef = useRef(tab);
   tabRef.current = tab;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pullContentRef = useRef<HTMLDivElement>(null);
-  const pullIndicatorRef = useRef<HTMLDivElement>(null);
-  const pullSettleTimerRef = useRef(0);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const [failedIds, setFailedIds] = useState<number[]>([]);
   const [reload, setReload] = useState(0);
@@ -321,8 +318,6 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const [tailHydrating, setTailHydrating] = useState(false);
   const urgentHydrateRef = useRef(false);
   const wakeTailRef = useRef<(() => void) | null>(null);
-  const [pullStage, setPullStage] = useState<"idle" | "pulling" | "ready">("idle");
-  const pullDistanceRef = useRef(0);
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const pullRefreshingRef = useRef(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -424,6 +419,16 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   userRef.current = user;
   const showingPostsRef = useRef(false);
   const continueWatchingIdRef = useRef<number | null>(null);
+  const multiSourceRefreshRef = useRef<{
+    isMultiSource: boolean;
+    favSourceFilter: string;
+    activeSourceId?: string;
+    buckets: MergedSourceBucket[];
+  }>({
+    isMultiSource: false,
+    favSourceFilter: "all",
+    buckets: [],
+  });
 
   const refreshFavoritesForUpdates = async () => {
     if (pullRefreshingRef.current) return;
@@ -433,6 +438,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     pullRefreshingRef.current = true;
     setPullRefreshing(true);
     setFailedIds([]);
+    setOtherFailedKeys([]);
     otherHydrateAttemptedRef.current.clear();
     setOtherReloadTick((n) => n + 1);
     continueHydrateFailedRef.current.clear();
@@ -441,12 +447,26 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     setContinueCoverAspects({});
     setContinueCoverRefreshTick((n) => n + 1);
     try {
+      const ms = multiSourceRefreshRef.current;
+      const includeActiveSource = !ms.isMultiSource || ms.favSourceFilter === "all" || ms.favSourceFilter === ms.activeSourceId;
+      const otherBucketsInScope = ms.isMultiSource
+        ? ms.buckets.filter((b) => !b.active && (ms.favSourceFilter === "all" || b.sourceId === ms.favSourceFilter))
+        : [];
       const beforeCounts = new Map<number, number>();
-      for (const id of favsRef.current) {
-        const prevDetail = viewVideoCacheRef.current[id];
-        if (prevDetail) beforeCounts.set(id, detailEpisodeCount(prevDetail));
+      if (includeActiveSource) {
+        for (const id of favsRef.current) {
+          const prevDetail = viewVideoCacheRef.current[id];
+          if (prevDetail) beforeCounts.set(id, detailEpisodeCount(prevDetail));
+        }
       }
-      if (userRef.current) {
+      const otherBeforeCounts = new Map<string, number>();
+      for (const bucket of otherBucketsInScope) {
+        for (const id of bucket.favs) {
+          const prevDetail = bucket.videoCache[id];
+          if (prevDetail) otherBeforeCounts.set(makeFavoriteKey(bucket.sourceId, id), detailEpisodeCount(prevDetail));
+        }
+      }
+      if (userRef.current && (tabRef.current === "history" || includeActiveSource)) {
         await syncAccount({ manual: true }).catch(() => {});
         if (!current()) return;
       }
@@ -513,7 +533,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         setFailedIds(failedList);
         toast(tr("account.watchHistoryRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
       } else if (showingPostsRef.current) {
-        const targets = [...postFavsRef.current];
+        const targets = includeActiveSource ? [...postFavsRef.current] : [];
         const loaded: Record<number, Post> = {};
         const failedList: number[] = [];
         for (let offset = 0; offset < targets.length; offset += 6) {
@@ -526,20 +546,48 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             else if (!viewPostCacheRef.current[id]) failedList.push(id);
           });
         }
-        setPostCache((previous) => ({ ...previous, ...loaded }));
-        queueSnapshotPatch({ posts: loaded });
-        await refreshContinueOutsideTargets();
-        flushCoalescedSnapshot(true);
-        if (!current()) return;
+        if (Object.keys(loaded).length > 0) {
+          setPostCache((previous) => ({ ...previous, ...loaded }));
+          queueSnapshotPatch({ posts: loaded });
+        }
+        const otherPostTargets: { bucket: MergedSourceBucket; id: number; key: string }[] = [];
+        for (const bucket of otherBucketsInScope) {
+          for (const id of bucket.postFavs) {
+            otherPostTargets.push({ bucket, id, key: makeFavoriteKey(bucket.sourceId, id) });
+          }
+        }
+        for (let offset = 0; offset < otherPostTargets.length; offset += 3) {
+          const batch = otherPostTargets.slice(offset, offset + 3);
+          const results = await Promise.allSettled(
+            batch.map((item) => api.sourcePostDetail(item.bucket.sourceId, item.id)),
+          );
+          if (!current()) return;
+          const nextPosts: Record<string, Post> = {};
+          results.forEach((result, index) => {
+            if (result.status !== "fulfilled" || !result.value?.title?.trim()) return;
+            const item = batch[index];
+            nextPosts[item.key] = result.value;
+            upsertFavoriteSnapshotEntry({ sourceId: item.bucket.sourceId, userId: item.bucket.userId }, { post: result.value });
+          });
+          if (Object.keys(nextPosts).length > 0) {
+            startTransition(() => setOtherPostCache((prev) => ({ ...prev, ...nextPosts })));
+          }
+        }
+        if (includeActiveSource) {
+          await refreshContinueOutsideTargets();
+          flushCoalescedSnapshot(true);
+          if (!current()) return;
+        }
         setFailedIds(failedList);
         toast(tr("account.favoritesRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
       } else {
-        const targets = [...favsRef.current];
+        const targets = includeActiveSource ? [...favsRef.current] : [];
         const targetSet = new Set(targets);
         const visibleSlice = new Set(targets.slice(0, limitsRef.current.favVideo));
         let updatedShows = 0;
         let addedEpisodes = 0;
         const failedList: number[] = [];
+        const otherFailed: string[] = [];
         let bufferedVideos: Record<number, Detail> = {};
         let bufferedCount = 0;
         let lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -586,18 +634,52 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           }
         }
         flushUiVideos(true);
-        if (continueId !== null && !targetSet.has(continueId)) {
+        const otherVideoTargets: { bucket: MergedSourceBucket; id: number; key: string }[] = [];
+        for (const bucket of otherBucketsInScope) {
+          for (const id of bucket.favs) {
+            otherVideoTargets.push({ bucket, id, key: makeFavoriteKey(bucket.sourceId, id) });
+          }
+        }
+        for (let offset = 0; offset < otherVideoTargets.length; offset += 3) {
+          const batch = otherVideoTargets.slice(offset, offset + 3);
+          const results = await Promise.allSettled(
+            batch.map((item) => api.sourceVideoDetail(item.bucket.sourceId, item.id)),
+          );
+          if (!current()) return;
+          const nextVideos: Record<string, Detail> = {};
+          results.forEach((result, index) => {
+            const item = batch[index];
+            if (result.status === "fulfilled" && result.value?.title?.trim()) {
+              nextVideos[item.key] = result.value;
+              upsertFavoriteSnapshotEntry({ sourceId: item.bucket.sourceId, userId: item.bucket.userId }, { video: result.value });
+              const before = otherBeforeCounts.get(item.key) ?? 0;
+              const after = detailEpisodeCount(result.value);
+              if (before > 0 && after > before) {
+                updatedShows += 1;
+                addedEpisodes += after - before;
+              }
+            } else if (!item.bucket.videoCache[item.id]) {
+              otherFailed.push(item.key);
+            }
+          });
+          if (Object.keys(nextVideos).length > 0) {
+            startTransition(() => setOtherVideoCache((prev) => ({ ...prev, ...nextVideos })));
+          }
+        }
+        if (includeActiveSource && continueId !== null && !targetSet.has(continueId)) {
           await refreshContinueOutsideTargets();
           flushCoalescedSnapshot(true);
           if (!current()) return;
-        } else {
+        } else if (includeActiveSource) {
           flushCoalescedSnapshot(true);
         }
         setFailedIds(failedList);
+        setOtherFailedKeys(otherFailed);
+        const totalTargets = targets.length + otherVideoTargets.length;
         if (updatedShows > 0) {
           triggerHaptic("tap");
           toast(tr("account.favoriteSUpdatedNewEpisodeS", updatedShows, addedEpisodes), "ok", FAVORITE_REFRESH_TOAST_TAG);
-        } else if (targets.length > 0) {
+        } else if (totalTargets > 0) {
           toast(tr("account.favoritesRefreshedNoNewEpisodesYet"), "info", FAVORITE_REFRESH_TOAST_TAG);
         } else {
           toast(tr("account.favoritesRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
@@ -800,6 +882,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     () => new Map(mergedSourceBuckets.map((bucket) => [bucket.sourceId, bucket])),
     [mergedSourceBuckets],
   );
+  multiSourceRefreshRef.current = {
+    isMultiSource,
+    favSourceFilter,
+    activeSourceId: activeSource?.id,
+    buckets: mergedSourceBuckets,
+  };
   const anyPostsSupported = useMemo(
     () => capabilities.posts || (isMultiSource && mergedSourceBuckets.some((b) => b.postFavs.length > 0)),
     [capabilities.posts, isMultiSource, mergedSourceBuckets],
@@ -843,8 +931,18 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     () => (isMultiSource ? mergedSourceBuckets.reduce((sum, b) => sum + b.postFavs.length, 0) : postFavs.length),
     [isMultiSource, mergedSourceBuckets, postFavs.length],
   );
+  const distinctFavSourceCount = useMemo(() => {
+    if (!isMultiSource) return 1;
+    let sourcesWithItems = 0;
+    for (const bucket of mergedSourceBuckets) {
+      const count = showingPosts ? bucket.postFavs.length : bucket.favs.length;
+      if (count > 0) sourcesWithItems += 1;
+    }
+    return sourcesWithItems;
+  }, [isMultiSource, mergedSourceBuckets, showingPosts]);
+  const hasMultiSourceFavorites = isMultiSource && (distinctFavSourceCount > 1 || favSourceFilter !== "all");
   const favSourceOptions = useMemo(() => {
-    if (!isMultiSource) return [];
+    if (!hasMultiSourceFavorites) return [];
     const options = [{
       value: "all",
       label: tr("account.allSourcesWithCount", showingPosts ? allPostFavoritesTotal : allVideoFavoritesTotal),
@@ -859,330 +957,15 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       }
     }
     return options;
-  }, [isMultiSource, mergedSourceBuckets, showingPosts, allPostFavoritesTotal, allVideoFavoritesTotal, favSourceFilter]);
+  }, [hasMultiSourceFavorites, mergedSourceBuckets, showingPosts, allPostFavoritesTotal, allVideoFavoritesTotal, favSourceFilter]);
 
-  const applyPullVisual = useCallback((height: number, animate: boolean) => {
-    window.clearTimeout(pullSettleTimerRef.current);
-    pullSettleTimerRef.current = 0;
-    const clamped = Math.max(0, Math.round(height));
-    const prev = pullDistanceRef.current;
-    pullDistanceRef.current = clamped;
-    const indicator = pullIndicatorRef.current;
-    const content = pullContentRef.current;
-    const reducedMotion = typeof window !== "undefined"
-      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const shouldAnimate = animate && !reducedMotion && (prev > 0 || clamped > 0);
-    if (indicator) {
-      indicator.style.transition = shouldAnimate
-        ? `transform ${PULL_SETTLE_MS}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease`
-        : "none";
-      if (clamped > 0) {
-        const indicatorY = Math.round(clamped / 2 + PULL_REFRESHING_HEIGHT / 2);
-        indicator.style.transform = `translate3d(0, ${indicatorY}px, 0)`;
-        indicator.style.opacity = String(Math.min(1, clamped / 28));
-      } else if (shouldAnimate) {
-        indicator.style.transform = "translate3d(0, 0, 0)";
-        indicator.style.opacity = "0";
-      } else {
-        indicator.style.transform = "";
-        indicator.style.opacity = "";
-        indicator.style.transition = "";
-      }
-    }
-    if (content) {
-      content.style.transition = shouldAnimate
-        ? `transform ${PULL_SETTLE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
-        : "none";
-      if (clamped > 0) {
-        content.style.transform = `translate3d(0, ${clamped}px, 0)`;
-      } else if (shouldAnimate) {
-        content.style.transform = "translate3d(0, 0, 0)";
-        pullSettleTimerRef.current = window.setTimeout(() => {
-          pullSettleTimerRef.current = 0;
-          if (pullDistanceRef.current !== 0) return;
-          const target = pullContentRef.current;
-          if (target) {
-            target.style.transform = "";
-            target.style.transition = "";
-          }
-          if (pullIndicatorRef.current) {
-            pullIndicatorRef.current.style.transform = "";
-            pullIndicatorRef.current.style.opacity = "";
-            pullIndicatorRef.current.style.transition = "";
-          }
-        }, PULL_SETTLE_MS + 20);
-      } else {
-        content.style.transform = "";
-        content.style.transition = "";
-      }
-    }
-  }, []);
-
-  useEffect(() => () => window.clearTimeout(pullSettleTimerRef.current), []);
-
-  useEffect(() => {
-    if (!isMobile) return;
-    if (pullRefreshing && active && !selectionMode) {
-      applyPullVisual(PULL_REFRESHING_HEIGHT, true);
-    } else if (!pullRefreshing && pullDistanceRef.current > 0) {
-      applyPullVisual(0, true);
-    }
-  }, [pullRefreshing, active, selectionMode, applyPullVisual]);
-
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (!isMobile || !scroller || !active || selectionMode) {
-      applyPullVisual(0, false);
-      setPullStage("idle");
-      return;
-    }
-    let tracking = false;
-    let activePointerId: number | null = null;
-    let startX = 0;
-    let startY = 0;
-    let currentPull = 0;
-    let armedHaptic = false;
-    let suppressClick = false;
-    let suppressTimer = 0;
-    let stage: "idle" | "pulling" | "ready" = "idle";
-    let pointerWindowBound = false;
-    let touchMoveBound = false;
-    let pullRafId = 0;
-    let pendingPull = 0;
-
-    const cancelPullFrame = () => {
-      if (pullRafId) {
-        window.cancelAnimationFrame(pullRafId);
-        pullRafId = 0;
-      }
-    };
-
-    const schedulePullVisual = (height: number) => {
-      pendingPull = height;
-      if (pullRafId) return;
-      pullRafId = window.requestAnimationFrame(() => {
-        pullRafId = 0;
-        applyPullVisual(pendingPull, false);
-      });
-    };
-
-    const inRefreshRegion = (target: EventTarget | null) =>
-      target instanceof Element
-      && scroller.contains(target)
-      && !target.closest("input, textarea, select, [role=menu], [role=dialog]");
-
-    const setStage = (next: "idle" | "pulling" | "ready") => {
-      if (stage === next) return;
-      stage = next;
-      setPullStage(next);
-    };
-
-    const unbindWindowPointer = () => {
-      if (!pointerWindowBound) return;
-      pointerWindowBound = false;
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerCancel);
-    };
-
-    const unbindTouchMove = () => {
-      if (!touchMoveBound) return;
-      touchMoveBound = false;
-      scroller.removeEventListener("touchmove", onTouchMove);
-      scroller.removeEventListener("touchend", onTouchEnd);
-      scroller.removeEventListener("touchcancel", onTouchCancel);
-    };
-
-    const resetGesture = (animate = false) => {
-      tracking = false;
-      activePointerId = null;
-      currentPull = 0;
-      armedHaptic = false;
-      cancelPullFrame();
-      unbindWindowPointer();
-      unbindTouchMove();
-      applyPullVisual(0, animate);
-      setStage("idle");
-    };
-
-    const updatePull = (dx: number, dy: number, threshold: number, event: Event) => {
-      if (currentPull === 0) {
-        if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) {
-          tracking = false;
-          activePointerId = null;
-          unbindWindowPointer();
-          unbindTouchMove();
-          return;
-        }
-      } else if (dy <= 0) {
-        currentPull = 0;
-        armedHaptic = false;
-        cancelPullFrame();
-        applyPullVisual(0, false);
-        setStage("idle");
-        return;
-      }
-      if (scroller.scrollTop > 1) {
-        resetGesture(false);
-        return;
-      }
-      if (dy > threshold && (currentPull > 0 || Math.abs(dy) >= Math.abs(dx) * 1.15)) {
-        if (event.cancelable) event.preventDefault();
-        currentPull = Math.min(
-          PULL_MAX_HEIGHT,
-          PULL_MAX_HEIGHT * (1 - Math.exp(-(dy - threshold) / PULL_DAMPING_DISTANCE)),
-        );
-        schedulePullVisual(currentPull);
-        setStage(currentPull >= PULL_TRIGGER_HEIGHT ? "ready" : "pulling");
-        if (currentPull >= PULL_TRIGGER_HEIGHT && !armedHaptic) {
-          armedHaptic = true;
-          triggerHaptic("tap");
-        } else if (currentPull < PULL_TRIGGER_HEIGHT) {
-          armedHaptic = false;
-        }
-      }
-    };
-
-    const finishGesture = (cancelled: boolean) => {
-      if (!tracking) return;
-      const engaged = currentPull > 0;
-      const shouldRefresh = !cancelled && currentPull >= PULL_TRIGGER_HEIGHT && !pullRefreshingRef.current;
-      tracking = false;
-      activePointerId = null;
-      currentPull = 0;
-      armedHaptic = false;
-      cancelPullFrame();
-      unbindWindowPointer();
-      unbindTouchMove();
-      setStage("idle");
-      if (engaged) {
-        suppressClick = true;
-        window.clearTimeout(suppressTimer);
-        suppressTimer = window.setTimeout(() => { suppressClick = false; }, 160);
-      }
-      if (shouldRefresh) {
-        applyPullVisual(PULL_REFRESHING_HEIGHT, true);
-        void refreshFavoritesRef.current();
-      } else {
-        applyPullVisual(0, engaged);
-      }
-    };
-
-    const clearClickSuppression = () => {
-      window.clearTimeout(suppressTimer);
-      suppressTimer = 0;
-      suppressClick = false;
-    };
-
-    const onTouchStart = (event: TouchEvent) => {
-      clearClickSuppression();
-      if (pullRefreshingRef.current || event.touches.length !== 1 || scroller.scrollTop > 1 || !inRefreshRegion(event.target)) {
-        if (currentPull > 0) resetGesture(true);
-        else {
-          tracking = false;
-          unbindTouchMove();
-        }
-        return;
-      }
-      const touch = event.touches[0];
-      tracking = true;
-      activePointerId = null;
-      startX = touch.clientX;
-      startY = touch.clientY;
-      currentPull = 0;
-      armedHaptic = false;
-      if (!touchMoveBound) {
-        touchMoveBound = true;
-        scroller.addEventListener("touchmove", onTouchMove, { passive: false });
-        scroller.addEventListener("touchend", onTouchEnd, { passive: true });
-        scroller.addEventListener("touchcancel", onTouchCancel, { passive: true });
-      }
-    };
-
-    const onTouchMove = (event: TouchEvent) => {
-      if (!tracking || activePointerId !== null) return;
-      if (event.touches.length !== 1) {
-        finishGesture(true);
-        return;
-      }
-      const touch = event.touches[0];
-      updatePull(touch.clientX - startX, touch.clientY - startY, 8, event);
-    };
-
-    const onTouchEnd = () => {
-      if (activePointerId !== null) return;
-      finishGesture(false);
-    };
-
-    const onTouchCancel = () => {
-      if (activePointerId !== null) return;
-      finishGesture(true);
-    };
-
-    const onPointerDown = (event: PointerEvent) => {
-      clearClickSuppression();
-      if (event.pointerType === "touch" || !event.isPrimary || event.button !== 0) return;
-      if (pullRefreshingRef.current || scroller.scrollTop > 1 || !inRefreshRegion(event.target)) return;
-      tracking = true;
-      activePointerId = event.pointerId;
-      startX = event.clientX;
-      startY = event.clientY;
-      currentPull = 0;
-      armedHaptic = false;
-      if (!pointerWindowBound) {
-        pointerWindowBound = true;
-        window.addEventListener("pointermove", onPointerMove, { passive: false });
-        window.addEventListener("pointerup", onPointerUp);
-        window.addEventListener("pointercancel", onPointerCancel);
-      }
-    };
-
-    const onPointerMove = (event: PointerEvent) => {
-      if (!tracking || activePointerId !== event.pointerId) return;
-      updatePull(event.clientX - startX, event.clientY - startY, 12, event);
-    };
-
-    const onPointerUp = (event: PointerEvent) => {
-      if (activePointerId !== event.pointerId) return;
-      finishGesture(false);
-    };
-
-    const onPointerCancel = (event: PointerEvent) => {
-      if (activePointerId !== event.pointerId) return;
-      finishGesture(true);
-    };
-
-    const onClickCapture = (event: MouseEvent) => {
-      if (!suppressClick) return;
-      suppressClick = false;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-
-    const onInterrupt = () => {
-      if (tracking || currentPull > 0 || stage !== "idle") resetGesture(false);
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState !== "visible") onInterrupt();
-    };
-
-    scroller.addEventListener("touchstart", onTouchStart, { passive: true });
-    scroller.addEventListener("pointerdown", onPointerDown);
-    scroller.addEventListener("click", onClickCapture, true);
-    window.addEventListener("blur", onInterrupt);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      cancelPullFrame();
-      window.clearTimeout(suppressTimer);
-      unbindWindowPointer();
-      unbindTouchMove();
-      scroller.removeEventListener("touchstart", onTouchStart);
-      scroller.removeEventListener("pointerdown", onPointerDown);
-      scroller.removeEventListener("click", onClickCapture, true);
-      window.removeEventListener("blur", onInterrupt);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [active, selectionMode, applyPullVisual]);
+  const { pullContentRef, pullIndicatorRef, pullStage } = usePullToRefresh({
+    scrollRef,
+    active,
+    disabled: selectionMode,
+    refreshing: pullRefreshing,
+    onRefresh: () => refreshFavoritesRef.current(),
+  });
   const limitKey = tab === "history" ? "history" : showingPosts ? "favPost" : "favVideo";
   const favoriteWatchStateOf = (id: number, detail: Detail) =>
     favoriteWatchState(detail, historyById.get(id));
@@ -1360,16 +1143,30 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   urgentHydrateRef.current = filterUrgent;
   const hydrateIds = filterNeedsAllDetails ? favs : baseVisibleIds;
   const hydrateKey = hydrateIds.join(",");
-  const filteringHydrating = filterNeedsAllDetails
+  const otherFailedKeySet = useMemo(() => new Set(otherFailedKeys), [otherFailedKeys]);
+  const otherFilterActive = isMultiSource && tab === "fav" && !showingPosts && filterUrgent;
+  const otherFilterMissingPending = useMemo(
+    () => otherFilterActive && scopedVideoEntries.some((entry) => !entry.active && !detailOfEntry(entry) && !otherFailedKeySet.has(entry.key)),
+    [otherFilterActive, scopedVideoEntries, detailOfEntry, otherFailedKeySet],
+  );
+  const otherFilterFailedCount = useMemo(
+    () => (otherFilterActive
+      ? scopedVideoEntries.reduce((count, entry) => count + (!entry.active && !detailOfEntry(entry) && otherFailedKeySet.has(entry.key) ? 1 : 0), 0)
+      : 0),
+    [otherFilterActive, scopedVideoEntries, detailOfEntry, otherFailedKeySet],
+  );
+  const otherFilterHydrating = otherFilterActive && (otherHydrating || otherFilterMissingPending);
+  const filteringHydrating = (filterNeedsAllDetails
     && (loading || (tailHydrating && filterUrgent))
-    && favs.some(id => !viewVideoCache[id] && !failedSet.has(id));
+    && favs.some(id => !viewVideoCache[id] && !failedSet.has(id))) || otherFilterHydrating;
   const filterFailedIds = useMemo(
     () => (filterNeedsAllDetails ? failedIds.filter(id => favSet.has(id)) : []),
     [filterNeedsAllDetails, failedIds, favSet],
   );
   const activeFavTotalInScope = isMultiSource ? (showingPosts ? scopedPostEntries.length : scopedVideoEntries.length) : favs.length;
   const filterEmpty = tab === "fav" && !showingPosts && (favFilter !== "all" || favSeriesFilter !== "all")
-    && activeFavTotalInScope > 0 && !loading && !tailHydrating && !filterFailedIds.length
+    && activeFavTotalInScope > 0 && !loading && !tailHydrating && !otherFilterHydrating
+    && !filterFailedIds.length && otherFilterFailedCount === 0
     && (isMultiSource ? filteredFavVideoEntries.length === 0 : filteredFavIds.length === 0);
   const otherFavoritesPresentForCurrentView = isMultiSource && favSourceFilter === "all"
     && (showingPosts ? allOtherPostCount > 0 : allOtherVideoCount > 0);
@@ -1737,19 +1534,28 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, sourceReady, hydrateKey, tab, showingPosts, refreshFavorites, filterNeedsAllDetails, reload]);
 
-  // Non-active installed sources: lazily hydrate ONLY visible favorite cards missing from snapshot/memory cache.
+  // Non-active installed sources: lazily hydrate visible favorite cards, or all scoped
+  // video entries when a watch/release filter or filter menu needs non-active details.
+  const otherHydrateSourceEntries = useMemo(() => {
+    if (!active || !sourceReady || !isMultiSource || tab !== "fav") return [];
+    return (!showingPosts && filterUrgent) ? scopedVideoEntries : visibleFavEntries;
+  }, [active, sourceReady, isMultiSource, tab, showingPosts, filterUrgent, scopedVideoEntries, visibleFavEntries]);
+
   const otherVisibleMissingKey = useMemo(() => {
-    if (!active || !sourceReady || !isMultiSource || tab !== "fav") return "";
-    return visibleFavEntries
+    if (!otherHydrateSourceEntries.length) return "";
+    return otherHydrateSourceEntries
       .filter((entry) => !entry.active && !(entry.kind === "post" ? postOfEntry(entry) : detailOfEntry(entry)))
       .map((entry) => `${entry.kind}:${entry.key}`)
       .join(",");
-  }, [active, sourceReady, isMultiSource, tab, visibleFavEntries, postOfEntry, detailOfEntry]);
+  }, [otherHydrateSourceEntries, postOfEntry, detailOfEntry]);
 
   useEffect(() => {
-    if (!active || !sourceReady || !isMultiSource || tab !== "fav" || !otherVisibleMissingKey) return;
+    if (!active || !sourceReady || !isMultiSource || tab !== "fav" || !otherVisibleMissingKey) {
+      setOtherHydrating(false);
+      return;
+    }
     let alive = true;
-    const targets = visibleFavEntries.filter((entry) => {
+    const targets = otherHydrateSourceEntries.filter((entry) => {
       if (entry.active) return false;
       const bucket = mergedBucketsById.get(entry.sourceId);
       if (!bucket) return false;
@@ -1757,46 +1563,74 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       if (cached) return false;
       return !otherHydrateAttemptedRef.current.has(`${entry.kind}:${entry.key}`);
     });
-    if (!targets.length) return;
+    if (!targets.length) {
+      setOtherHydrating(false);
+      return;
+    }
     for (const entry of targets) {
       otherHydrateAttemptedRef.current.add(`${entry.kind}:${entry.key}`);
     }
+    setOtherHydrating(true);
     void (async () => {
-      for (let offset = 0; offset < targets.length; offset += 3) {
-        const batch = targets.slice(offset, offset + 3);
-        const results = await Promise.allSettled(
-          batch.map((entry) => (
-            entry.kind === "post"
-              ? api.sourcePostDetail(entry.sourceId, entry.id)
-              : api.sourceVideoDetail(entry.sourceId, entry.id)
-          )),
-        );
-        if (!alive || !mounted.current) return;
-        const nextVideos: Record<string, Detail> = {};
-        const nextPosts: Record<string, Post> = {};
-        results.forEach((result, index) => {
-          if (result.status !== "fulfilled" || !result.value) return;
-          const entry = batch[index];
-          const bucket = mergedBucketsById.get(entry.sourceId);
-          if (!bucket) return;
-          if (entry.kind === "post") {
-            const post = result.value as Post;
-            if (!post.title?.trim()) return;
-            nextPosts[entry.key] = post;
-            upsertFavoriteSnapshotEntry({ sourceId: entry.sourceId, userId: bucket.userId }, { post });
-          } else {
-            const detail = result.value as Detail;
-            if (!detail.title?.trim()) return;
-            nextVideos[entry.key] = detail;
-            upsertFavoriteSnapshotEntry({ sourceId: entry.sourceId, userId: bucket.userId }, { video: detail });
+      try {
+        for (let offset = 0; offset < targets.length; offset += 3) {
+          const batch = targets.slice(offset, offset + 3);
+          const results = await Promise.allSettled(
+            batch.map((entry) => (
+              entry.kind === "post"
+                ? api.sourcePostDetail(entry.sourceId, entry.id)
+                : api.sourceVideoDetail(entry.sourceId, entry.id)
+            )),
+          );
+          if (!alive || !mounted.current) return;
+          const nextVideos: Record<string, Detail> = {};
+          const nextPosts: Record<string, Post> = {};
+          const failedBatch: string[] = [];
+          results.forEach((result, index) => {
+            const entry = batch[index];
+            const bucket = mergedBucketsById.get(entry.sourceId);
+            if (!bucket) return;
+            if (result.status !== "fulfilled" || !result.value) {
+              failedBatch.push(entry.key);
+              return;
+            }
+            if (entry.kind === "post") {
+              const post = result.value as Post;
+              if (!post.title?.trim()) {
+                failedBatch.push(entry.key);
+                return;
+              }
+              nextPosts[entry.key] = post;
+              upsertFavoriteSnapshotEntry({ sourceId: entry.sourceId, userId: bucket.userId }, { post });
+            } else {
+              const detail = result.value as Detail;
+              if (!detail.title?.trim()) {
+                failedBatch.push(entry.key);
+                return;
+              }
+              nextVideos[entry.key] = detail;
+              upsertFavoriteSnapshotEntry({ sourceId: entry.sourceId, userId: bucket.userId }, { video: detail });
+            }
+          });
+          if (Object.keys(nextVideos).length > 0) {
+            startTransition(() => setOtherVideoCache((prev) => ({ ...prev, ...nextVideos })));
           }
-        });
-        if (Object.keys(nextVideos).length > 0) {
-          startTransition(() => setOtherVideoCache((prev) => ({ ...prev, ...nextVideos })));
+          if (Object.keys(nextPosts).length > 0) {
+            startTransition(() => setOtherPostCache((prev) => ({ ...prev, ...nextPosts })));
+          }
+          if (failedBatch.length > 0) {
+            setOtherFailedKeys((prev) => {
+              const set = new Set(prev);
+              let changed = false;
+              for (const k of failedBatch) {
+                if (!set.has(k)) { set.add(k); changed = true; }
+              }
+              return changed ? [...set] : prev;
+            });
+          }
         }
-        if (Object.keys(nextPosts).length > 0) {
-          startTransition(() => setOtherPostCache((prev) => ({ ...prev, ...nextPosts })));
-        }
+      } finally {
+        if (alive && mounted.current) setOtherHydrating(false);
       }
     })();
     return () => { alive = false; };
@@ -1878,14 +1712,6 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     activateSourceAndPush,
     toast,
   };
-  const handleOpenPostCard = useCallback((id: number) => {
-    const state = cardActionsRef.current;
-    if (state.selectionMode) { toggleSelection(id); return; }
-    const post = state.viewPostCache[id];
-    const reason = post ? state.blockReason(post.tags) : null;
-    if (reason) setBlockedPrompt({ id, kind: "post", reason, removableFav: true });
-    else state.push({ kind: "post", id });
-  }, [toggleSelection]);
   const handleOpenVideoCard = useCallback((id: number) => {
     const state = cardActionsRef.current;
     if (state.selectionMode) { toggleSelection(id); return; }
@@ -1893,15 +1719,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     if (!card) return;
     const reason = state.blockReason(card.tags);
     if (reason) {
-      setBlockedPrompt({ id, kind: "video", reason, removableFav: state.tab === "fav" });
+      setBlockedPrompt({ id, kind: "video", reason, removableFav: false });
       return;
     }
     const progress = state.historyById.get(id);
-    const latestCount = detailEpisodeCount(card);
-    const unwatchedNew = state.tab === "fav" ? unwatchedNewEpisodes(card, progress, state.favEpCounts[id]) : 0;
-    if (state.tab === "fav" && unwatchedNew > 0 && latestCount > 0 && (progress?.ep ?? 0) < (state.favEpCounts[id] ?? latestCount)) {
-      state.ackFavoriteEpisodes(id, latestCount);
-    }
     const playableIds = state.ids.filter(itemId => {
       const cached = state.viewVideoCache[itemId];
       return !cached || !state.blockReason(cached.tags);
@@ -1912,7 +1733,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       kind: "feed",
       videoIds: playableIds,
       index: targetIndex,
-      title: state.tab === "fav" ? tr("account.favorites") : tr("account.watchHistory"),
+      title: tr("account.watchHistory"),
       startEp: resume.startEp,
       startTime: resume.startTime,
     });
@@ -2034,7 +1855,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   const renderFavoriteEntry = useCallback((entry: BoundFavoriteEntry) => {
     const bucket = mergedBucketsById.get(entry.sourceId);
-    const sourceTag = isMultiSource && favSourceFilter === "all" ? entry.sourceName : undefined;
+    const sourceTag = hasMultiSourceFavorites && favSourceFilter === "all" ? entry.sourceName : undefined;
     if (entry.kind === "post") {
       const cachedPost = entry.active ? viewPostCache[entry.id] : bucket?.postCache[entry.id];
       const p = cachedPost ?? makeFallbackPost(entry);
@@ -2072,20 +1893,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const progress = historyById.get(c.id);
     const reason = blockReason(c.tags);
     const latestCount = detailEpisodeCount(c);
-    const unwatchedLeft = tab === "fav" ? unwatchedEpisodeCount(c, progress) : 0;
     const tagLine = c.tags?.slice(0, 2).join(" · ");
     const episodeTotal = latestCount || c.episode_count;
-    const cardBadge = tab === "fav" && favFilter === "watching"
-      ? tr("account.unwatchedEps", unwatchedLeft)
-      : cardEpisodeLabel({ ...c, episode_count: episodeTotal });
+    const cardBadge = cardEpisodeLabel({ ...c, episode_count: episodeTotal });
     return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
-      badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
+      badge={cardBadge} badgeTone="default"
       subtitle={tagLine}
       progress={formatWatchProgress(progress, latestCount, c.is_finished)}
       watchRatio={watchProgressRatio(progress, latestCount, c.is_finished)}
       selectionMode={selectionMode} selected={selectedSet.has(c.id)} onLongPressId={beginSelection}
       onOpenId={handleOpenVideoCard} />;
-  }, [historyById, blockReason, tab, favFilter, selectionMode, selectedSet, beginSelection, handleOpenVideoCard]);
+  }, [historyById, blockReason, selectionMode, selectedSet, beginSelection, handleOpenVideoCard]);
 
   const handleProfileScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
     const next = e.currentTarget.scrollTop > 4;
@@ -2336,7 +2154,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             <span className="ios-filter-menu-title">{tr("account.watchStatus")}</span>
             <button type="button" data-favorite-watch-filter-option="all" role="menuitemradio" aria-checked={favFilter === "all"}
               className="ios-filter-menu-any"
-              onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
+              onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedFavKeys([]); setSelectedIds([]); }}>
               {tr("account.any")} {favoriteFilterData.watchCounts.all}
             </button>
           </div>
@@ -2345,7 +2163,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             ["watched", tr("account.caughtUp"), favoriteFilterData.watchCounts.watched],
           ] as const).map(([key, label, count]) => (
             <Button key={`watch-${key}`} data-favorite-watch-filter-option={key} role="menuitemradio" aria-checked={favFilter === key}
-              onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedIds([]); }}>
+              onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedFavKeys([]); setSelectedIds([]); }}>
               <span>{label}</span>
               <span className="ios-filter-menu-side">
                 {favFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
@@ -2357,7 +2175,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             <span className="ios-filter-menu-title">{tr("account.releaseStatus")}</span>
             <button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
               className="ios-filter-menu-any"
-              onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
+              onClick={() => { setFavSeriesFilter("all"); setSelectedFavKeys([]); setSelectedIds([]); }}>
               {tr("account.any")} {favoriteFilterData.seriesCounts.all}
             </button>
           </div>
@@ -2366,7 +2184,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             ["finished", tr("account.completed"), favoriteFilterData.seriesCounts.finished],
           ] as const).map(([key, label, count]) => (
             <Button key={`series-${key}`} data-favorite-series-filter-option={key} role="menuitemradio" aria-checked={favSeriesFilter === key}
-              onClick={() => { setFavSeriesFilter(key); setSelectedIds([]); }}>
+              onClick={() => { setFavSeriesFilter(key); setSelectedFavKeys([]); setSelectedIds([]); }}>
               <span>{label}</span>
               <span className="ios-filter-menu-side">
                 {favSeriesFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
@@ -2444,7 +2262,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
               {compactDesktop && !user && (
                 <span className="text-[13px] font-medium text-mut tabular-nums truncate">
-                  {tr("common.favorites")} {favs.length + postFavs.length} · {tr("account.watched")} {history.length}
+                  {tr("common.favorites")} {allVideoFavoritesTotal + allPostFavoritesTotal} · {tr("account.watched")} {history.length}
                 </span>
               )}
             </div>
@@ -2566,31 +2384,21 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         ) : !compactDesktop ? (
           capabilities.account ? (
             <Button onClick={() => setLoginOpen(true)}
-              className={`ios-account-card shrink-0 w-full text-left flex ${isMobile ? "max-[420px]:flex-col max-[420px]:items-stretch" : "!py-3 !px-4"} items-center gap-3.5 pressable a-rise`}>
-              <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                <Avatar size={isMobile ? 56 : 42} icon={<IUser size={isMobile ? 26 : 20} />} hue={220} ring />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[16px] font-bold text-on">{tr("account.notSignedIn")}</div>
-                  <div className="text-[12px] text-mut mt-0.5 leading-relaxed">{tr("account.signInToViewAccountFavorites")}</div>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[12px] text-mut tabular-nums">
-                    <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
-                    <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
-                  </div>
-                </div>
+              className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 !py-3.5 !px-4 pressable a-rise">
+              <Avatar size={isMobile ? 52 : 42} icon={<IUser size={isMobile ? 24 : 20} />} hue={220} ring />
+              <div className="flex-1 min-w-0">
+                <div className="text-[15.5px] font-bold text-on truncate">{tr("account.notSignedIn")}</div>
+                <div className="text-[12px] text-mut truncate">{tr("account.signInToViewAccountFavorites")}</div>
               </div>
-              <span className={`inline-flex items-center justify-center gap-0.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0 ${isMobile ? "min-h-10 h-10 pl-4 pr-3 max-[420px]:w-full" : "h-9 pl-3.5 pr-2.5"}`}>{tr("account.signIn2")}<IChevR size={14} />
+              <span className="inline-flex items-center justify-center gap-0.5 rounded-full bg-primary text-on-primary text-[12.5px] font-semibold shrink-0 min-h-9 h-9 pl-3.5 pr-2.5">{tr("account.signIn2")}<IChevR size={14} />
               </span>
             </Button>
           ) : (
-            <Surface className={`ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 a-rise ${!isMobile ? "!py-3 !px-4" : ""}`}>
-              <Avatar size={isMobile ? 56 : 42} icon={<IUser size={isMobile ? 26 : 20} />} hue={220} ring />
+            <Surface className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 !py-3.5 !px-4 a-rise">
+              <Avatar size={isMobile ? 52 : 42} icon={<IUser size={isMobile ? 24 : 20} />} hue={220} ring />
               <div className="flex-1 min-w-0">
-                <div className="text-[16px] font-bold text-on">{tr("account.localLibrary")}</div>
-                <div className="text-[12px] text-mut mt-0.5">{tr("account.currentSourceSupportsLocalFavoritesAnd")}</div>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[12px] text-mut">
-                  <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
-                  <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
-                </div>
+                <div className="text-[15.5px] font-bold text-on truncate">{tr("account.localLibrary")}</div>
+                <div className="text-[12px] text-mut truncate">{tr("account.currentSourceSupportsLocalFavoritesAnd")}</div>
               </div>
             </Surface>
           )
@@ -2601,10 +2409,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           <div className="flex items-center gap-2 shrink-0">
             {accountSync.authError && (
               <Button onClick={() => setLoginOpen(true)}
-                className="inline-flex items-center min-h-9 px-3 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0">{tr("account.signInAgain")}</Button>
+                className="inline-flex items-center min-h-11 px-3.5 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0">{tr("account.signInAgain")}</Button>
             )}
             <Button disabled={accountSync.busy} onClick={() => { void syncAccount({ manual: true }).catch(() => {}); }}
-              className="inline-flex items-center min-h-9 -mx-2 px-2 text-primary font-semibold shrink-0">{accountSync.busy ? tr("account.retrying") : tr("account.retrySync")}</Button>
+              className="inline-flex items-center min-h-11 -mx-2 px-2 text-primary font-semibold shrink-0">{accountSync.busy ? tr("account.retrying") : tr("account.retrySync")}</Button>
           </div>
         </div>}
 
@@ -2623,8 +2431,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         )}
 
         {/* 继续观看：单条宽卡或多条横向续播轨，一键直达断点 */}
-        {continueWatchingItems.length > 0 && (() => {
-          const openContinueItem = (item: (typeof continueWatchingItems)[number]) => {
+        <ContinueWatchingRail
+          items={continueWatchingItems}
+          active={active}
+          compactDesktop={compactDesktop}
+          coverRefreshTick={continueCoverRefreshTick}
+          coverFailedKeys={continueCoverFailedKeys}
+          coverAspects={continueCoverAspects}
+          onOpen={(item: ContinueWatchingItem) => {
             const { row, ep, t } = item;
             const playableIds = history
               .map((h) => h.id)
@@ -2641,106 +2455,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               startEp: ep,
               startTime: t > 1 ? t : undefined,
             });
-          };
-          const renderContinueCard = (item: (typeof continueWatchingItems)[number], mode: "single" | "rail") => {
-            const coverUrl = item.detail?.cover?.trim() || "";
-            const coverKey = coverUrl ? `${item.row.id}:${coverUrl}:${continueCoverRefreshTick}` : "";
-            const showCover = Boolean(coverKey) && !continueCoverFailedKeys[coverKey];
-            const thumbAspect = continueCoverAspects[coverKey];
-            const isSingle = mode === "single";
-            return (
-              <Button
-                key={item.row.id}
-                data-card=""
-                data-continue-watching=""
-                onClick={() => openContinueItem(item)}
-                aria-label={item.detail?.title
-                  ? `${tr("feed.continueWatching")} ${item.detail.title} ${item.progressText}`
-                  : `${tr("feed.continueWatching")} ${item.progressText}`}
-                className={`continue-card ${isSingle ? "is-single" : "is-rail"} pressable a-rise`}
-              >
-                <span className="continue-card-thumb" data-thumb-aspect={thumbAspect}>
-                  {showCover ? (
-                    <>
-                      <Img
-                        key={continueCoverRefreshTick}
-                        src={coverUrl}
-                        fallbacks={item.detail?.cover_fallbacks}
-                        alt=""
-                        eager
-                        onDimensions={(w, h) => handleContinueCoverDimensions(coverKey, w, h)}
-                        onError={() => handleContinueCoverError(item.row.id, coverUrl, coverKey)}
-                      />
-                      <span aria-hidden="true" className="continue-card-play">
-                        <IPlayF size={12} />
-                      </span>
-                    </>
-                  ) : (
-                    <span aria-hidden="true" className="continue-card-fallback">
-                      <IPlayF size={15} />
-                    </span>
-                  )}
-                </span>
-                <span className="continue-card-copy">
-                  {isSingle && item.detail?.title ? (
-                    <>
-                      <span className="continue-card-meta-row">
-                        <span className="continue-card-tag">{tr("feed.continueWatching")}</span>
-                        <span aria-hidden="true" className="continue-card-dot">·</span>
-                        <span className="continue-card-progress">{item.progressText}</span>
-                      </span>
-                      <span className="continue-card-title is-single">{item.detail.title}</span>
-                    </>
-                  ) : item.detail?.title ? (
-                    <>
-                      <span className="continue-card-title">{item.detail.title}</span>
-                      <span className="continue-card-progress">{item.progressText}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="continue-card-title">{tr("feed.continueWatching")}</span>
-                      <span className="continue-card-progress">{item.progressText}</span>
-                    </>
-                  )}
-                  {item.pct !== null && (
-                    <span className="continue-card-bar" aria-hidden="true">
-                      <span style={{ width: `${item.pct}%` }} />
-                    </span>
-                  )}
-                </span>
-                {isSingle && <IChevR aria-hidden="true" size={16} className="continue-card-chev" />}
-              </Button>
-            );
-          };
-          if (continueWatchingItems.length === 1) {
-            return (
-              <div className={`${compactDesktop ? "mt-2.5" : "mt-4"} shrink-0`}>
-                {renderContinueCard(continueWatchingItems[0], "single")}
-              </div>
-            );
-          }
-          return (
-            <section
-              className={`continue-watching-section ${compactDesktop ? "mt-3" : "mt-4"} shrink-0`}
-              aria-label={tr("feed.continueWatching")}
-            >
-              <div className="continue-watching-head">
-                <h2 className="continue-watching-title">{tr("feed.continueWatching")}</h2>
-                <span className="continue-watching-count">{continueWatchingItems.length}</span>
-              </div>
-              <HorizontalShelf
-                label={tr("feed.continueWatching")}
-                active={active}
-                itemCount={continueWatchingItems.length}
-                bleed={isMobile}
-                className="continue-watching-shelf"
-                railClassName="continue-watching-rail"
-              >
-                {continueWatchingItems.map((item) => renderContinueCard(item, "rail"))}
-              </HorizontalShelf>
-            </section>
-          );
-        })()}
+          }}
+          onCoverDimensions={handleContinueCoverDimensions}
+          onCoverError={handleContinueCoverError}
+        />
 
         {/* 我的内容 */}
         {compactDesktop ? (
@@ -2869,7 +2587,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         )}
 
-        <div data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || syncingFavorites}>
+        <div data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || otherFilterHydrating || syncingFavorites}>
           {favoriteSyncFailed ? (
             <Empty icon={<IStar size={24} />} title={tr("account.favoriteStatusUnknown")}
               sub={accountSync.authError ? tr("account.sessionExpiredSignInAgainTo") : tr("account.accountSyncIncompleteUnableToConfirm")}
@@ -2877,7 +2595,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               onAction={() => { if (accountSync.authError) setLoginOpen(true); else void syncAccount({ manual: true }).catch(() => {}); }} />
           ) : syncingFavorites ? (
             <FavoriteSyncState wide={wide} />
-          ) : loading && !cardsCount && !localFilterEmpty ? (
+          ) : (loading || otherFilterHydrating) && !cardsCount && !localFilterEmpty ? (
             <PosterGridSkeleton count={isMobile ? 6 : 10} wide={wide} />
           ) : tab === "fav" && displayFavEntries.length ? (
             <VirtualMediaGrid
@@ -2907,9 +2625,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               action={tr("common.clearFilter")}
               onAction={() => { setLocalQuery(""); localSearchRef.current?.focus(); }}
             />
-          ) : filterFailedIds.length ? (
+          ) : filterFailedIds.length || otherFilterFailedCount > 0 ? (
             <Empty icon={<IStar size={24} />} title={tr("account.failedToLoadFavorites")}
-              sub={tr("account.someFavoritesFailedToLoadFiltered")} action={tr("common.retry")} onAction={() => setReload(n => n + 1)} />
+              sub={tr("account.someFavoritesFailedToLoadFiltered")} action={tr("common.retry")} onAction={() => {
+                otherHydrateAttemptedRef.current.clear();
+                setOtherFailedKeys([]);
+                setOtherReloadTick(n => n + 1);
+                setReload(n => n + 1);
+              }} />
           ) : filterEmpty ? (
             <Empty icon={<IStar size={24} />}
               title={favFilter === "watching" ? tr("account.noUnwatchedFavorites")
@@ -2936,13 +2659,18 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 : capabilities.catalog.categories ? () => setAppTab("category")
                 : undefined} />
           )}
-          {cardsCount > 0 && (filterFailedIds.length > 0 || failed.length > 0) && <div role="status" className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-mut">
-            <span>{filterFailedIds.length > 0
+          {cardsCount > 0 && (filterFailedIds.length > 0 || otherFilterFailedCount > 0 || failed.length > 0) && <div role="status" className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-mut">
+            <span>{filterFailedIds.length + otherFilterFailedCount > 0
               ? favFilter === "all"
-                ? tr("account.favoriteDetailsFailedToLoadCategory", filterFailedIds.length)
-                : tr("account.favoritesFailedToLoadFilteredResults", filterFailedIds.length)
+                ? tr("account.favoriteDetailsFailedToLoadCategory", filterFailedIds.length + otherFilterFailedCount)
+                : tr("account.favoritesFailedToLoadFilteredResults", filterFailedIds.length + otherFilterFailedCount)
               : tr("account.itemsFailedToLoadLoadedItems", failed.length)}</span>
-            <Button disabled={loading} onClick={() => setReload(n => n + 1)} className="px-3 text-primary">{tr("account.retryFailedItems")}</Button>
+            <Button disabled={loading || otherHydrating} onClick={() => {
+              otherHydrateAttemptedRef.current.clear();
+              setOtherFailedKeys([]);
+              setOtherReloadTick(n => n + 1);
+              setReload(n => n + 1);
+            }} className="px-3 text-primary">{tr("account.retryFailedItems")}</Button>
           </div>}
           {cardsCount > 0 && loading && <div className="flex justify-center py-3"><Loader label={tr("account.loadMoreContent")} /></div>}
           {(tab === "fav" ? favEntries.length > 0 : ids.length > 0) && <p role="status" className="mt-3 text-[12px] text-mut">{tr("account.showing", cardsCount, tab === "fav" ? favEntries.length : ids.length, tab === "fav" && isMultiSource ? (favSourceFilter === "all" ? tr("account.allSources") : (mergedBucketsById.get(favSourceFilter)?.displayName ?? tr("account.allSources"))) : user ? tr("account.accountRecords") : tr("account.localRecords"))}</p>}
@@ -2975,7 +2703,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 data-autofocus={favFilter === "all" || undefined}
                 style={{ minHeight: 44 }}
                 className={`min-h-11 px-3.5 rounded-full text-[13px] tabular-nums ${favFilter === "all" ? "bg-pc text-on-pc font-bold" : "bg-s3 text-mut font-semibold"}`}
-                onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
+                onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedFavKeys([]); setSelectedIds([]); }}>
                 {tr("account.any")} {favoriteFilterData.watchCounts.all}
               </Button>
             </div>
@@ -2988,7 +2716,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   data-autofocus={favFilter === key || undefined}
                   style={{ minHeight: 44 }}
                   className={`w-full min-h-11 px-3 rounded-[12px] flex items-center justify-between gap-3 text-[14px] ${favFilter === key ? "bg-pc text-on-pc font-bold" : "bg-transparent text-on font-semibold"}`}
-                  onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedIds([]); }}>
+                  onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedFavKeys([]); setSelectedIds([]); }}>
                   <span>{label}</span>
                   <span className={`inline-flex items-center gap-1.5 tabular-nums text-[13px] ${favFilter === key ? "text-current" : "text-mut"}`}>
                     {favFilter === key && <ICheck size={14} strokeWidth={2.2} aria-hidden="true" />}
@@ -3002,7 +2730,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               <Button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
                 style={{ minHeight: 44 }}
                 className={`min-h-11 px-3.5 rounded-full text-[13px] tabular-nums ${favSeriesFilter === "all" ? "bg-pc text-on-pc font-bold" : "bg-s3 text-mut font-semibold"}`}
-                onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
+                onClick={() => { setFavSeriesFilter("all"); setSelectedFavKeys([]); setSelectedIds([]); }}>
                 {tr("account.any")} {favoriteFilterData.seriesCounts.all}
               </Button>
             </div>
@@ -3014,7 +2742,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 <Button key={`sheet-series-${key}`} data-favorite-series-filter-option={key} role="menuitemradio" aria-checked={favSeriesFilter === key}
                   style={{ minHeight: 44 }}
                   className={`w-full min-h-11 px-3 rounded-[12px] flex items-center justify-between gap-3 text-[14px] ${favSeriesFilter === key ? "bg-pc text-on-pc font-bold" : "bg-transparent text-on font-semibold"}`}
-                  onClick={() => { setFavSeriesFilter(key); setSelectedIds([]); }}>
+                  onClick={() => { setFavSeriesFilter(key); setSelectedFavKeys([]); setSelectedIds([]); }}>
                   <span>{label}</span>
                   <span className={`inline-flex items-center gap-1.5 tabular-nums text-[13px] ${favSeriesFilter === key ? "text-current" : "text-mut"}`}>
                     {favSeriesFilter === key && <ICheck size={14} strokeWidth={2.2} aria-hidden="true" />}
@@ -3134,7 +2862,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         error={logoutError}
         onConfirm={confirmLogout}
       />
-      {isMobile && scanOpen && (
+      {isMobile && scanMounted && (
         <Suspense fallback={null}>
           <TvQrSyncModal
             open={scanOpen}

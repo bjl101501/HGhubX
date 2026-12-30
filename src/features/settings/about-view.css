@@ -161,7 +161,7 @@
   box-shadow: 0 8px 22px rgb(0 0 0 / .26);
 }
 
-html.theme-light:not(.theme-dynamic) .hg-about-logo-wrap {
+html.theme-light .hg-about-logo-wrap {
   box-shadow: 0 8px 20px rgb(30 28 22 / .12);
 }
 
@@ -548,43 +548,6 @@ html.theme-light:not(.theme-dynamic) .hg-about-logo-wrap {
     padding-left: calc(12px + var(--sal, 0px));
     padding-right: calc(12px + var(--sar, 0px));
   }
-}
-
-/* Material 3 dynamic color alignment */
-html.theme-dynamic .hg-about-subpage {
-  animation-timing-function: var(--md3-ease-emphasized, cubic-bezier(.2, 0, 0, 1));
-}
-
-html.theme-dynamic .hg-about-logo-wrap {
-  box-shadow: var(--md3-elev-2, 0 2px 8px rgb(0 0 0 / .18));
-}
-
-html.theme-dynamic .hg-about-hero,
-html.theme-dynamic .hg-about-version-pill,
-html.theme-dynamic .hg-about-quick-tile.ios-button,
-html.theme-dynamic .hg-about-meta-card,
-html.theme-dynamic .hg-about-legal {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-about-update-bar.ios-button,
-html.theme-dynamic .hg-about-meta-row + .hg-about-meta-row,
-html.theme-dynamic .hg-about-legal-body {
-  border-top-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-about-update-dot {
-  background: var(--p-primary);
-}
-
-html.theme-dynamic .hg-about-meta-row.ios-button:hover,
-html.theme-dynamic .hg-about-legal-summary:hover {
-  background: var(--md3-state-hover, var(--p-hover));
-}
-
-html.theme-dynamic .hg-about-meta-row.ios-button:not(:disabled):active {
-  background: var(--md3-state-pressed, var(--p-hover));
-  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -210,6 +210,8 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
 
   const onTotalChangeRef = useRef(onTotalChange);
   onTotalChangeRef.current = onTotalChange;
+  const totalRef = useRef(total);
+  totalRef.current = total;
   const load = useCallback(async (p: number) => {
     if (p > 1 && loadBusy.current) return;
     const token = ++loadSequence.current;
@@ -234,7 +236,7 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
       const effectiveTotal = Number.isFinite(parsedTotal) && parsedTotal > 0
         ? Math.max(parsedTotal, merged.length)
         : merged.length > 0
-          ? Math.max(total, merged.length)
+          ? Math.max(totalRef.current, merged.length)
           : (Number.isFinite(parsedTotal) && parsedTotal === 0 ? 0 : null);
       if (effectiveTotal !== null) {
         setLoadedTotal(effectiveTotal);

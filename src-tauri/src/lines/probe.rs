@@ -212,6 +212,41 @@ pub(crate) fn auto_candidates(
     candidates
 }
 
+pub(crate) fn auto_fallback_candidates(
+    origins: &[String],
+    items: &[Value],
+    current: &str,
+    trusted: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut seen: HashSet<String> = origins.first().and_then(|r| crate::net::normalize_base(r)).into_iter().collect();
+    let mut fixed = Vec::new();
+    for origin in origins.iter().skip(1).filter_map(|r| crate::net::normalize_base(r)) {
+        if !seen.contains(&origin) && !fixed.contains(&origin) { fixed.push(origin); }
+    }
+    let published = auto_candidates(items, current, trusted);
+    let cur = crate::net::normalize_base(current)
+        .filter(|o| !seen.contains(o) && (fixed.contains(o) || published.contains(o)));
+    let mut candidates = Vec::new();
+    if let Some(origin) = cur.clone() {
+        seen.insert(origin.clone());
+        candidates.push(origin);
+    }
+    let (mut fi, mut pi) = (
+        fixed.into_iter().filter(|o| cur.as_ref() != Some(o)),
+        published.into_iter().filter(|o| cur.as_ref() != Some(o)),
+    );
+    while candidates.len() < AUTO_MIRROR_MAX {
+        let (a, b) = (fi.next(), pi.next());
+        if a.is_none() && b.is_none() { break; }
+        for origin in a.into_iter().chain(b) {
+            if candidates.len() < AUTO_MIRROR_MAX && seen.insert(origin.clone()) {
+                candidates.push(origin);
+            }
+        }
+    }
+    candidates
+}
+
 pub(crate) fn pick_from_hits(hits: &[Hit]) -> Value {
     let winner = hits.iter().filter(|hit| hit.ok).min_by_key(|hit| hit.ms);
     let candidates: Vec<_> = hits.iter().map(Hit::json).collect();
@@ -238,16 +273,24 @@ pub async fn auto_pick() -> Value {
         Some(Ok(res)) => res,
         _ => Err(crate::i18n_err::key("error.lineMirrorTaskAborted")),
     };
-    if let Ok(listing) = &listing {
-        let items = listing
-            .get("items")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+    let items = listing
+        .as_ref()
+        .ok()
+        .and_then(|res| res.get("items"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let candidates = auto_fallback_candidates(
+        &origins,
+        items,
+        &crate::net::base(),
+        is_trusted_mirror,
+    );
+    if !candidates.is_empty() {
         let sem = Arc::new(tokio::sync::Semaphore::new(AUTO_MIRROR_CONCURRENCY));
         let cancel_guard = CancelGuard::new(Some(Arc::clone(&sem)));
         let mut set = tokio::task::JoinSet::new();
-        for origin in auto_candidates(items, &crate::net::base(), is_trusted_mirror) {
+        for origin in candidates {
             let permit_sem = Arc::clone(&sem);
             let cancelled = cancel_guard.flag();
             set.spawn(async move {
@@ -294,7 +337,9 @@ pub async fn auto_pick() -> Value {
     }
     let mut result = pick_from_hits(&hits);
     if let Err(error) = listing {
-        result["mirror_error"] = json!(error);
+        if result["base"].as_str().unwrap_or_default().is_empty() || !error.starts_with("SRC_UNSUPPORTED:") {
+            result["mirror_error"] = json!(error);
+        }
     }
     result
 }

@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { IChevR } from "../../shared/ui/icons";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { tr, type MessageKey } from "../../shared/i18n";
@@ -32,10 +32,26 @@ export default function SettingsSection({
   children: ReactNode | (() => ReactNode);
 }) {
   const panelId = `settings-panel-${group}`;
+  const fieldsRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(eagerMount);
   const revealed = eagerMount || (!directAction && (pane ? active : open));
   if (revealed) mountedRef.current = true;
   const shouldMount = mountedRef.current;
+
+  useLayoutEffect(() => {
+    const fields = fieldsRef.current;
+    if (!fields) return;
+    const kids = fields.children;
+    for (let i = 0; i < kids.length; i += 1) {
+      const el = kids[i] as HTMLElement;
+      const next = kids[i + 1] as HTMLElement | undefined;
+      if (next && next.classList.contains("ios-settings-subhead")) {
+        el.setAttribute("data-before-subhead", "true");
+      } else if (el.hasAttribute("data-before-subhead")) {
+        el.removeAttribute("data-before-subhead");
+      }
+    }
+  });
 
   if (pane) {
     const headingId = `settings-pane-title-${group}`;
@@ -43,6 +59,7 @@ export default function SettingsSection({
       <section
         id={`settings-${group}`}
         data-settings-group={group}
+        data-open={active ? "true" : "false"}
         aria-label={tr("settings.settings", tr(title))}
         hidden={!active}
         className="ios-settings-section"
@@ -57,7 +74,7 @@ export default function SettingsSection({
           </header>
           <div id={panelId} className="ios-settings-panel">
             {shouldMount && (
-              <div className="ios-settings-fields">
+              <div ref={fieldsRef} className="ios-settings-fields">
                 {typeof children === "function" ? children() : children}
               </div>
             )}
@@ -112,6 +129,7 @@ export default function SettingsSection({
     <section
       id={`settings-${group}`}
       data-settings-group={group}
+      data-open={open ? "true" : "false"}
       aria-label={tr("settings.settings", tr(title))}
       className={sectionClassName}
     >
@@ -140,7 +158,7 @@ export default function SettingsSection({
         </h2>
         <div id={panelId} hidden={!open} className="ios-settings-panel">
           {shouldMount && (
-            <div className="ios-settings-fields">
+            <div ref={fieldsRef} className="ios-settings-fields">
               {typeof children === "function" ? children() : children}
             </div>
           )}

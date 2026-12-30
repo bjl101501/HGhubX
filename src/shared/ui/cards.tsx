@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, type ButtonHTMLAttributes } from 
 import { fmt } from "../api/api";
 import { cardIdentityKey, isPostCard } from "../api/cardKind";
 import type { VideoCard } from "../api/types";
-import { ICheck, IHeartF, IPlayF, IStarF } from "./icons";
+import { ICheck, IFireF, IHeartF, IPlayF, IStarF } from "./icons";
 import { Img } from "./ui";
 import type { CoverRole } from "./coverFit";
 import { Button } from "./ios/controls";
@@ -59,16 +59,29 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
 }) {
   useLocale();
   const pressTimer = useRef<number | undefined>(undefined);
-  const pressStart = useRef<{ x: number; y: number } | null>(null);
+  const suppressTimer = useRef<number | undefined>(undefined);
+  const pressStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const pointerActive = useRef(false);
   const suppressClick = useRef(false);
   const clearPress = () => {
     window.clearTimeout(pressTimer.current);
     pressTimer.current = undefined;
     pressStart.current = null;
   };
-  useEffect(() => clearPress, []);
+  const clearSuppressTimer = () => {
+    window.clearTimeout(suppressTimer.current);
+    suppressTimer.current = undefined;
+  };
+  useEffect(() => () => {
+    clearPress();
+    clearSuppressTimer();
+  }, []);
   const open = () => {
-    if (suppressClick.current) { suppressClick.current = false; return; }
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      clearSuppressTimer();
+      return;
+    }
     if (onOpenKey && itemKey !== undefined) onOpenKey(itemKey);
     else if (onOpenId && itemId !== undefined) onOpenId(itemId);
     else onOpen?.();
@@ -76,35 +89,60 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   const hasLongPress = Boolean(onLongPress || (onLongPressKey && itemKey !== undefined) || (onLongPressId && itemId !== undefined));
   const triggerLongPress = () => {
     suppressClick.current = true;
+    clearSuppressTimer();
     clearPress();
     if (onLongPressKey && itemKey !== undefined) onLongPressKey(itemKey);
     else if (onLongPressId && itemId !== undefined) onLongPressId(itemId);
     else onLongPress?.();
   };
-  const releaseSuppressClick = () => { window.setTimeout(() => { suppressClick.current = false; }, 0); };
+  const releaseSuppressClick = () => {
+    clearSuppressTimer();
+    suppressTimer.current = window.setTimeout(() => {
+      suppressTimer.current = undefined;
+      suppressClick.current = false;
+    }, 380);
+  };
   const pressProps: ButtonHTMLAttributes<HTMLButtonElement> = hasLongPress ? {
     onPointerDown: event => {
+      if (!event.isPrimary) return;
       if (event.pointerType === "mouse" && event.button !== 0) return;
+      pointerActive.current = true;
       suppressClick.current = false;
+      clearSuppressTimer();
       clearPress();
-      pressStart.current = { x: event.clientX, y: event.clientY };
+      pressStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
       pressTimer.current = window.setTimeout(triggerLongPress, 550);
     },
     onPointerMove: event => {
       const start = pressStart.current;
-      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) clearPress();
+      if (start && start.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) clearPress();
     },
-    onPointerUp: () => { clearPress(); if (suppressClick.current) releaseSuppressClick(); },
-    onPointerCancel: () => { clearPress(); suppressClick.current = false; },
+    onPointerUp: event => {
+      if (pressStart.current && pressStart.current.id !== event.pointerId) return;
+      pointerActive.current = false;
+      clearPress();
+      if (suppressClick.current) releaseSuppressClick();
+    },
+    onPointerCancel: event => {
+      if (pressStart.current && pressStart.current.id !== event.pointerId) return;
+      pointerActive.current = false;
+      clearPress();
+      if (suppressClick.current) releaseSuppressClick();
+      else clearSuppressTimer();
+    },
     onContextMenu: event => {
       event.preventDefault();
-      if (!suppressClick.current) { triggerLongPress(); releaseSuppressClick(); }
+      if (!suppressClick.current) {
+        triggerLongPress();
+        if (!pointerActive.current) releaseSuppressClick();
+      }
     },
     onDragStart: event => event.preventDefault(),
   } : {};
   const selection = selectionMode ? <span className="ios-poster-select" aria-hidden="true">{selected && <ICheck size={16} strokeWidth={2.4} />}</span> : null;
   const className = `ios-poster${hasLongPress ? " has-long-press" : ""}${selected ? " is-selected" : ""}`;
-  const ariaLabel = selectionMode ? `${selected ? tr("shared.deselect") : tr("shared.select")}${title}` : title;
+  const selectPrefix = selected ? tr("shared.deselect") : tr("shared.select");
+  const ariaLabel = selectionMode ? (/[A-Za-z0-9]$/.test(selectPrefix) ? `${selectPrefix} ${title}` : `${selectPrefix}${title}`) : title;
   if (blockedReason) return <Button onClick={open} className={className} aria-label={selectionMode ? ariaLabel : tr("shared.contentMatchedABlockedTagView")}
     aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
     <span className="ios-poster-art flex flex-col items-center justify-center gap-3 px-3 text-center text-mut">
@@ -265,12 +303,22 @@ export const RankRow = memo(function RankRow({ item, onOpen, onOpenRank, metricM
     if (onOpenRank) onOpenRank(item);
     else onOpen?.();
   }, [onOpenRank, onOpen, item]);
+  const metricValue = fmt(item.metric_value);
+  const metricLabel = item.metric_label?.trim() || "";
+  const metricText = metricLabel ? `${metricLabel} ${metricValue}` : metricValue;
+  const metricIcon = /play|view|watch|播|看|观/i.test(metricLabel)
+    ? <IPlayF size={12} aria-hidden="true" />
+    : /score|rate|star|评|分/i.test(metricLabel)
+      ? <IStarF size={12} aria-hidden="true" />
+      : /hot|heat|fire|trend|热|人气/i.test(metricLabel)
+        ? <IFireF size={13} aria-hidden="true" />
+        : <IHeartF size={13} aria-hidden="true" />;
   return <Button className="ios-rank-row" onClick={handleOpen}>
     <span className={`ios-rank-number ${item.rank < 4 ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
     <span className="ios-rank-cover"><Img src={item.cover} fallbacks={item.cover_fallbacks} eager={priority} adaptive />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
     <span className="ios-rank-copy"><strong>{item.title}</strong><span>{item.tags?.slice(0, 2).join(" · ")}</span>
       <span className="ios-rank-meter" aria-hidden="true"><span style={{ width: `${Math.max(6, item.metric_value / Math.max(1, metricMax) * 100)}%` }} /></span>
     </span>
-    <span className="ios-rank-metric"><IHeartF size={13} />{fmt(item.metric_value)}</span>
+    <span className="ios-rank-metric" title={metricText} aria-label={metricText}>{metricIcon}{metricValue}</span>
   </Button>;
 });
