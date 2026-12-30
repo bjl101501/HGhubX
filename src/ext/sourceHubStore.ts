@@ -8,10 +8,34 @@ import { ACTION_TOAST_SLOT, showToast } from "../shared/model/store";
 
 export const SOURCE_HUB_URL = "https://hub.zxsos.codes/";
 
+const LOCAL_SAVED_KEY = "hghubx_ext_plaza_saved_v1";
+const READ_INBOX_KEY_PREFIX = "hghubx_ext_plaza_read_v1:";
+
 export type SourceHubAuthor = {
   id: string;
   nickname: string;
-  createdAt?: string | null;
+  createdAt?: number | null;
+};
+
+export type SourceHubSavedEntry = {
+  slug: string;
+  version: string;
+  revision: number;
+  at: number;
+};
+
+export type SourceHubFollowEntry = {
+  id: string;
+  nickname: string;
+  at?: number | null;
+};
+
+export type SourceHubLibrary = {
+  authorId: string;
+  saved: SourceHubSavedEntry[];
+  following: SourceHubFollowEntry[];
+  excluded: string[];
+  cart: string[];
 };
 
 export type SourceHubStatus = {
@@ -19,10 +43,34 @@ export type SourceHubStatus = {
   isAdmin: boolean;
   channelFrozen: boolean;
   telegramBound: boolean;
+  telegramSuffix?: string | null;
+  channelVerifiedAt?: number | null;
   points: number;
+  checkinDays: number;
+  checkinStreak: number;
   author: SourceHubAuthor | null;
   unlockedSlugs: string[];
+  library?: SourceHubLibrary | null;
   hasSavedKey: boolean;
+};
+
+export type SourceHubCapabilities = {
+  home?: boolean;
+  search?: boolean;
+  categories?: boolean;
+  rankings?: boolean;
+  authors?: boolean;
+  posts?: boolean;
+  account?: boolean;
+  lines?: boolean;
+  hls?: boolean;
+  mp4?: boolean;
+};
+
+export type SourceHubCoowner = {
+  authorId: string;
+  nickname: string;
+  joinedAt?: number | null;
 };
 
 export type SourceHubItem = {
@@ -30,6 +78,7 @@ export type SourceHubItem = {
   baseManifestId?: string | null;
   groupId?: string | null;
   groupName?: string | null;
+  isGroupPinned?: boolean;
   name: string;
   version: string;
   description: string;
@@ -38,23 +87,47 @@ export type SourceHubItem = {
   author?: string | null;
   authorId?: string | null;
   authorNickname?: string | null;
+  coowners?: SourceHubCoowner[];
   networkMode?: string | null;
   origins: string[];
-  capabilities: string[];
+  capabilities: SourceHubCapabilities;
   signatureStatus?: string | null;
+  signatureFingerprint?: string | null;
   rawBytes: number;
+  originalRawBytes?: number;
+  codeMinified?: boolean;
   importCount: number;
   likeCount: number;
   unavailableCount: number;
   commentCount: number;
+  recentUnavailable7d?: number;
+  recentLikes7d?: number;
   healthWarning: boolean;
   isFeatured: boolean;
   isAdult: boolean;
-  updatedAt?: string | null;
+  updateCount: number;
+  contentUpdatedAt?: number | null;
+  createdAt?: number | null;
+  updatedAt?: number | null;
 };
 
 export type SourceHubCatalogResponse = {
   items: SourceHubItem[];
+};
+
+export type SourceHubInboxItem = {
+  id: string;
+  kind: string;
+  title: string;
+  text?: string | null;
+  slug?: string | null;
+  announcement?: string | null;
+  time: number;
+};
+
+export type SourceHubInboxResponse = {
+  authorId: string;
+  items: SourceHubInboxItem[];
 };
 
 export type SourceHubInstallOutcome =
@@ -83,11 +156,19 @@ export type SourceHubState = {
   catalogLoading: boolean;
   catalogError: string | null;
   catalogLoadedAt: number;
+  verifyRequired: boolean;
+  verifying: boolean;
   status: SourceHubStatus | null;
   statusLoading: boolean;
   authBusy: boolean;
   authError: string | null;
   authPromptNeeded: boolean;
+  localSaved: SourceHubSavedEntry[];
+  libraryBusySlugs: Record<string, boolean>;
+  inboxItems: SourceHubInboxItem[];
+  inboxLoading: boolean;
+  inboxError: string | null;
+  readInboxKeys: string[];
   busySlugs: Record<string, boolean>;
   bulkUpdating: boolean;
   bulkProgress: { done: number; total: number; currentName: string } | null;
@@ -95,17 +176,92 @@ export type SourceHubState = {
   unlockBusy: boolean;
 };
 
+function readLocalSaved(): SourceHubSavedEntry[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SAVED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (e): e is SourceHubSavedEntry =>
+        Boolean(e)
+        && typeof e.slug === "string"
+        && typeof e.version === "string"
+        && Number.isFinite(e.revision)
+        && Number.isFinite(e.at),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalSaved(saved: SourceHubSavedEntry[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_SAVED_KEY, JSON.stringify(saved));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function readInboxStorageKey(authorId?: string | null): string {
+  return `${READ_INBOX_KEY_PREFIX}${authorId?.trim() || "guest"}`;
+}
+
+function loadReadInboxKeys(authorId?: string | null): string[] {
+  try {
+    const raw = window.localStorage.getItem(readInboxStorageKey(authorId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === "string").slice(-500);
+  } catch {
+    return [];
+  }
+}
+
+function saveReadInboxKeys(authorId: string | null | undefined, keys: string[]): void {
+  try {
+    window.localStorage.setItem(
+      readInboxStorageKey(authorId),
+      JSON.stringify(keys.slice(-500)),
+    );
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+export function inboxMessageKey(item: Pick<SourceHubInboxItem, "kind" | "id" | "time">): string {
+  return `${item.kind}:${item.id}:${item.time}`;
+}
+
+function isVerifyRequiredError(err: unknown): boolean {
+  const raw = typeof err === "string"
+    ? err
+    : err instanceof Error
+      ? err.message
+      : String(err ?? "");
+  return raw.includes("error.extSourceHubVerifyRequired");
+}
+
 let state: SourceHubState = {
   open: false,
   items: [],
   catalogLoading: false,
   catalogError: null,
   catalogLoadedAt: 0,
+  verifyRequired: false,
+  verifying: false,
   status: null,
   statusLoading: false,
   authBusy: false,
   authError: null,
   authPromptNeeded: false,
+  localSaved: typeof window !== "undefined" ? readLocalSaved() : [],
+  libraryBusySlugs: {},
+  inboxItems: [],
+  inboxLoading: false,
+  inboxError: null,
+  readInboxKeys: typeof window !== "undefined" ? loadReadInboxKeys(null) : [],
   busySlugs: {},
   bulkUpdating: false,
   bulkProgress: null,
@@ -116,7 +272,7 @@ let state: SourceHubState = {
 const listeners = new Set<() => void>();
 let catalogInflight: Promise<void> | null = null;
 let statusInflight: Promise<void> | null = null;
-let backgroundPreloaded = false;
+let inboxInflight: Promise<void> | null = null;
 
 function setState(patch: Partial<SourceHubState>): void {
   state = { ...state, ...patch };
@@ -203,13 +359,84 @@ export function matchHubItemsWithInstalled(
   return { bySlug, updatable, installedCount: seenInstalledIds.size };
 }
 
+export function getEffectiveSavedEntries(hubState: SourceHubState): SourceHubSavedEntry[] {
+  if (hubState.status?.authed && hubState.status.library) {
+    return hubState.status.library.saved;
+  }
+  return hubState.localSaved;
+}
+
+export function hasSavedItemUpdate(saved: SourceHubSavedEntry, item: SourceHubItem): boolean {
+  if ((item.updateCount || 0) > (saved.revision || 0)) return true;
+  if (saved.version && item.version && saved.version !== item.version) {
+    return isNewerVersion(item.version, saved.version);
+  }
+  return false;
+}
+
+export function buildDerivedInboxMessages(
+  items: SourceHubItem[],
+  savedEntries: SourceHubSavedEntry[],
+  following: SourceHubFollowEntry[],
+): SourceHubInboxItem[] {
+  const out: SourceHubInboxItem[] = [];
+  const bySlug = new Map(items.map((it) => [it.slug, it]));
+
+  for (const entry of savedEntries) {
+    const item = bySlug.get(entry.slug);
+    if (!item || !hasSavedItemUpdate(entry, item)) continue;
+    const time = item.contentUpdatedAt || item.updatedAt || entry.at || 0;
+    out.push({
+      id: `upd:${item.slug}:${item.updateCount}`,
+      kind: "update",
+      title: item.name || item.slug,
+      text: tr("ext.sourceHubInboxSavedUpdatedText", entry.version || "?", item.version),
+      slug: item.slug,
+      announcement: null,
+      time,
+    });
+  }
+
+  if (following.length > 0) {
+    const followMap = new Map(following.map((f) => [f.id, f]));
+    for (const item of items) {
+      const matchedNames: string[] = [];
+      if (item.authorId && followMap.has(item.authorId)) {
+        matchedNames.push(followMap.get(item.authorId)!.nickname || item.authorNickname || item.author || "");
+      }
+      for (const co of item.coowners ?? []) {
+        if (followMap.has(co.authorId)) {
+          const name = followMap.get(co.authorId)!.nickname || co.nickname;
+          if (name && !matchedNames.includes(name)) matchedNames.push(name);
+        }
+      }
+      if (matchedNames.length === 0) continue;
+      const time = item.contentUpdatedAt || item.updatedAt || item.createdAt || 0;
+      if (!time) continue;
+      out.push({
+        id: `follow:${item.slug}:${item.updateCount}`,
+        kind: "follow",
+        title: item.name || item.slug,
+        text: item.updateCount > 0
+          ? tr("ext.sourceHubInboxFollowUpdated", matchedNames.join(" / "), item.version)
+          : tr("ext.sourceHubInboxFollowPublished", matchedNames.join(" / "), item.version),
+        slug: item.slug,
+        announcement: null,
+        time,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Open the Source Hub modal and refresh once on every open.
+ * Never polls in the background or fetches on app startup.
+ */
 export function openSourceHub(): void {
   setState({ open: true, authPromptNeeded: false });
-  const stale = Date.now() - state.catalogLoadedAt > 60_000 || state.items.length === 0;
-  if (stale) {
-    void refreshSourceHubCatalog(false);
-  }
-  void refreshSourceHubStatus();
+  void refreshSourceHubAll(false);
 }
 
 export function closeSourceHub(): void {
@@ -220,16 +447,20 @@ export function dismissUnlockPrompt(): void {
   setState({ unlockPrompt: null });
 }
 
-export function preloadSourceHubCatalogOnce(): void {
-  if (backgroundPreloaded) return;
-  backgroundPreloaded = true;
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
-  void refreshSourceHubCatalog(false, true);
+export async function refreshSourceHubAll(force = false): Promise<void> {
+  await Promise.all([
+    refreshSourceHubCatalog(force),
+    refreshSourceHubStatus().then(async () => {
+      if (state.status?.authed) {
+        await refreshSourceHubInbox();
+      }
+    }),
+  ]);
 }
 
-export async function refreshSourceHubCatalog(force = false, silent = false): Promise<void> {
+export async function refreshSourceHubCatalog(force = false): Promise<void> {
   if (catalogInflight && !force) return catalogInflight;
-  setState({ catalogLoading: true, ...(silent ? undefined : { catalogError: null }) });
+  setState({ catalogLoading: true, catalogError: null });
   const task = (async () => {
     try {
       const resp = await invoke<SourceHubCatalogResponse>("source_hub_catalog", { force });
@@ -238,12 +469,15 @@ export async function refreshSourceHubCatalog(force = false, silent = false): Pr
         items,
         catalogLoading: false,
         catalogError: null,
+        verifyRequired: false,
         catalogLoadedAt: Date.now(),
       });
     } catch (err) {
+      const needVerify = isVerifyRequiredError(err);
       setState({
         catalogLoading: false,
-        catalogError: silent ? state.catalogError : formatUserError(err, N_("ext.sourceHubLoadFailed")),
+        verifyRequired: needVerify || state.verifyRequired,
+        catalogError: formatUserError(err, N_("ext.sourceHubLoadFailed")),
       });
     } finally {
       catalogInflight = null;
@@ -259,15 +493,80 @@ export async function refreshSourceHubStatus(): Promise<void> {
   const task = (async () => {
     try {
       const status = await invoke<SourceHubStatus>("source_hub_status");
-      setState({ status, statusLoading: false, authError: null });
-    } catch {
-      setState({ statusLoading: false });
+      const authorId = status.authed ? status.author?.id ?? null : null;
+      setState({
+        status,
+        statusLoading: false,
+        authError: null,
+        verifyRequired: false,
+        readInboxKeys: loadReadInboxKeys(authorId),
+        ...(!status.authed ? { inboxItems: [], inboxError: null } : undefined),
+      });
+    } catch (err) {
+      const needVerify = isVerifyRequiredError(err);
+      setState({
+        statusLoading: false,
+        ...(needVerify ? { verifyRequired: true } : undefined),
+      });
     } finally {
       statusInflight = null;
     }
   })();
   statusInflight = task;
   return task;
+}
+
+export async function refreshSourceHubInbox(): Promise<void> {
+  if (!state.status?.authed) {
+    setState({ inboxItems: [], inboxLoading: false, inboxError: null });
+    return;
+  }
+  if (inboxInflight) return inboxInflight;
+  setState({ inboxLoading: true, inboxError: null });
+  const task = (async () => {
+    try {
+      const resp = await invoke<SourceHubInboxResponse>("source_hub_inbox");
+      setState({
+        inboxItems: Array.isArray(resp?.items) ? resp.items : [],
+        inboxLoading: false,
+        inboxError: null,
+      });
+    } catch (err) {
+      const needVerify = isVerifyRequiredError(err);
+      setState({
+        inboxLoading: false,
+        verifyRequired: needVerify || state.verifyRequired,
+        inboxError: formatUserError(err, N_("ext.sourceHubInboxLoadFailed")),
+      });
+    } finally {
+      inboxInflight = null;
+    }
+  })();
+  inboxInflight = task;
+  return task;
+}
+
+export async function verifySourceHubSite(): Promise<boolean> {
+  if (state.verifying) return false;
+  setState({ verifying: true, authError: null });
+  try {
+    const status = await invoke<SourceHubStatus>("source_hub_verify");
+    const authorId = status.authed ? status.author?.id ?? null : null;
+    setState({
+      status,
+      verifying: false,
+      verifyRequired: false,
+      catalogError: null,
+      readInboxKeys: loadReadInboxKeys(authorId),
+    });
+    showToast(tr("ext.sourceHubVerifySuccess"), "ok", ACTION_TOAST_SLOT);
+    await refreshSourceHubAll(true);
+    return true;
+  } catch (err) {
+    setState({ verifying: false });
+    showToast(formatUserError(err, N_("ext.sourceHubVerifyFailed")), "info", ACTION_TOAST_SLOT);
+    return false;
+  }
 }
 
 export async function loginSourceHub(apiKey: string): Promise<boolean> {
@@ -279,16 +578,27 @@ export async function loginSourceHub(apiKey: string): Promise<boolean> {
   setState({ authBusy: true, authError: null });
   try {
     const status = await invoke<SourceHubStatus>("source_hub_login", { apiKey: trimmed });
-    setState({ status, authBusy: false, authError: null, authPromptNeeded: false });
+    const authorId = status.authed ? status.author?.id ?? null : null;
+    setState({
+      status,
+      authBusy: false,
+      authError: null,
+      authPromptNeeded: false,
+      verifyRequired: false,
+      readInboxKeys: loadReadInboxKeys(authorId),
+    });
     showToast(
       tr("ext.sourceHubLoginSuccess", status.author?.nickname || status.author?.id || ""),
       "ok",
       ACTION_TOAST_SLOT,
     );
+    void refreshSourceHubInbox();
     return true;
   } catch (err) {
+    const needVerify = isVerifyRequiredError(err);
     setState({
       authBusy: false,
+      verifyRequired: needVerify || state.verifyRequired,
       authError: formatUserError(err, N_("ext.sourceHubLoginFailedFallback")),
     });
     return false;
@@ -299,7 +609,14 @@ export async function logoutSourceHub(): Promise<void> {
   setState({ authBusy: true, authError: null });
   try {
     const status = await invoke<SourceHubStatus>("source_hub_logout");
-    setState({ status, authBusy: false, authError: null });
+    setState({
+      status,
+      authBusy: false,
+      authError: null,
+      inboxItems: [],
+      inboxError: null,
+      readInboxKeys: loadReadInboxKeys(null),
+    });
     showToast(tr("ext.sourceHubLoggedOut"), "info", ACTION_TOAST_SLOT);
   } catch (err) {
     setState({
@@ -307,6 +624,106 @@ export async function logoutSourceHub(): Promise<void> {
       authError: formatUserError(err, N_("ext.sourceHubLogoutFailed")),
     });
   }
+}
+
+export async function toggleSavedHubItem(item: SourceHubItem): Promise<void> {
+  const slug = item.slug;
+  if (!slug || state.libraryBusySlugs[slug]) return;
+
+  const isAuthed = Boolean(state.status?.authed && state.status.author);
+  const currentSaved = getEffectiveSavedEntries(state);
+  const alreadySaved = currentSaved.some((e) => e.slug === slug);
+
+  if (!isAuthed) {
+    const nextSaved = alreadySaved
+      ? currentSaved.filter((e) => e.slug !== slug)
+      : [
+        {
+          slug,
+          version: item.version,
+          revision: item.updateCount ?? 0,
+          at: item.contentUpdatedAt || item.updatedAt || Math.floor(Date.now() / 1000),
+        },
+        ...currentSaved.filter((e) => e.slug !== slug),
+      ];
+    writeLocalSaved(nextSaved);
+    setState({ localSaved: nextSaved });
+    showToast(
+      alreadySaved ? tr("ext.sourceHubUnsavedToast") : tr("ext.sourceHubSavedToast"),
+      "ok",
+      ACTION_TOAST_SLOT,
+    );
+    return;
+  }
+
+  setState({ libraryBusySlugs: { ...state.libraryBusySlugs, [slug]: true } });
+  try {
+    const library = await invoke<SourceHubLibrary>("source_hub_library_patch", {
+      action: alreadySaved ? "remove" : "add",
+      slugs: [slug],
+    });
+    if (state.status) {
+      setState({ status: { ...state.status, library } });
+    }
+    showToast(
+      alreadySaved ? tr("ext.sourceHubUnsavedToast") : tr("ext.sourceHubSavedToast"),
+      "ok",
+      ACTION_TOAST_SLOT,
+    );
+  } catch (err) {
+    if (isVerifyRequiredError(err)) {
+      setState({ verifyRequired: true });
+    }
+    showToast(formatUserError(err, N_("ext.sourceHubLibraryFailed")), "info", ACTION_TOAST_SLOT);
+  } finally {
+    const nextBusy = { ...state.libraryBusySlugs };
+    delete nextBusy[slug];
+    setState({ libraryBusySlugs: nextBusy });
+  }
+}
+
+export async function markSavedUpdatesSeen(itemsToMark: SourceHubItem[]): Promise<void> {
+  if (itemsToMark.length === 0) return;
+  const isAuthed = Boolean(state.status?.authed && state.status.author);
+  if (!isAuthed) {
+    const bySlug = new Map(itemsToMark.map((it) => [it.slug, it]));
+    const nextSaved = state.localSaved.map((entry) => {
+      const it = bySlug.get(entry.slug);
+      if (!it) return entry;
+      return {
+        ...entry,
+        version: it.version,
+        revision: it.updateCount ?? 0,
+        at: it.contentUpdatedAt || it.updatedAt || entry.at,
+      };
+    });
+    writeLocalSaved(nextSaved);
+    setState({ localSaved: nextSaved });
+    return;
+  }
+  try {
+    const library = await invoke<SourceHubLibrary>("source_hub_library_patch", {
+      action: "seen",
+      items: itemsToMark.map((it) => ({ slug: it.slug, revision: it.updateCount ?? 0 })),
+    });
+    if (state.status) {
+      setState({ status: { ...state.status, library } });
+    }
+  } catch (err) {
+    showToast(formatUserError(err, N_("ext.sourceHubLibraryFailed")), "info", ACTION_TOAST_SLOT);
+  }
+}
+
+export function markInboxItemsRead(itemsToMark: SourceHubInboxItem[]): void {
+  if (itemsToMark.length === 0) return;
+  const authorId = state.status?.authed ? state.status.author?.id ?? null : null;
+  const merged = new Set(state.readInboxKeys);
+  for (const item of itemsToMark) {
+    merged.add(inboxMessageKey(item));
+  }
+  const arr = [...merged].slice(-500);
+  saveReadInboxKeys(authorId, arr);
+  setState({ readInboxKeys: arr });
 }
 
 async function syncLocalSourcesState(): Promise<void> {
@@ -362,6 +779,9 @@ export async function installOrUpdateHubSource(
     }
     return "authRequired";
   } catch (err) {
+    if (isVerifyRequiredError(err)) {
+      setState({ verifyRequired: true });
+    }
     if (!opts?.silentToast) {
       showToast(formatUserError(err, N_("ext.sourceHubInstallFailed")), "info", ACTION_TOAST_SLOT);
     }

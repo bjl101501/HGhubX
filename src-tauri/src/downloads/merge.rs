@@ -1,9 +1,11 @@
 use crate::i18n_err;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ContainerKind {
@@ -19,11 +21,29 @@ pub(super) struct FfmpegDetection {
     pub(super) source: &'static str, // "custom" | "auto"
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscodePlan {
+    pub target_width: u32,
+    pub target_height: u32,
+    pub target_fps: f64,
+    pub target_video_codec: String,
+    pub target_audio_rate: u32,
+    pub target_audio_channels: u32,
+    pub mismatched_count: usize,
+    pub total_episodes: usize,
+    pub reason_detail: String,
+}
+
 #[derive(Debug)]
 pub(super) enum MergeOutcome {
     SingleFile {
         path: PathBuf,
         used_ffmpeg: bool,
+    },
+    NeedsTranscode {
+        plan: TranscodePlan,
+        ffmpeg_path: PathBuf,
     },
     FallbackDirectory {
         dir: PathBuf,
@@ -281,8 +301,10 @@ struct MediaProbeInfo {
     video_codec: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    fps: Option<f64>,
     audio_codec: Option<String>,
     audio_rate: Option<u32>,
+    audio_channels: Option<u32>,
     video_timescale: Option<u32>,
 }
 
@@ -342,13 +364,23 @@ fn probe_with_ffmpeg(ffmpeg: &Path, path: &Path) -> Option<MediaProbeInfo> {
                 }
                 for field in after.split(',') {
                     let f = field.trim();
-                    let dim_tok = f.split_whitespace().next().unwrap_or("");
-                    if let Some((ws, hs)) = dim_tok.split_once('x') {
-                        if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
-                            if w >= 64 && h >= 64 && w <= 16384 && h <= 16384 {
-                                info.width = Some(w);
-                                info.height = Some(h);
-                                break;
+                    if info.width.is_none() {
+                        let dim_tok = f.split_whitespace().next().unwrap_or("");
+                        if let Some((ws, hs)) = dim_tok.split_once('x') {
+                            if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                                if (64..=16384).contains(&w) && (64..=16384).contains(&h) {
+                                    info.width = Some(w);
+                                    info.height = Some(h);
+                                }
+                            }
+                        }
+                    }
+                    if info.fps.is_none() {
+                        if let Some(fps_part) = f.strip_suffix("fps").or_else(|| f.strip_suffix("tbr")) {
+                            if let Ok(fps) = fps_part.trim().parse::<f64>() {
+                                if fps.is_finite() && (5.0..=240.0).contains(&fps) {
+                                    info.fps = Some(fps);
+                                }
                             }
                         }
                     }
@@ -365,12 +397,25 @@ fn probe_with_ffmpeg(ffmpeg: &Path, path: &Path) -> Option<MediaProbeInfo> {
                 }
                 for field in after.split(',') {
                     let f = field.trim();
-                    if let Some(hz_part) = f.strip_suffix("Hz") {
-                        if let Ok(hz) = hz_part.trim().parse::<u32>() {
-                            if (8000..=384_000).contains(&hz) {
-                                info.audio_rate = Some(hz);
-                                break;
+                    if info.audio_rate.is_none() {
+                        if let Some(hz_part) = f.strip_suffix("Hz") {
+                            if let Ok(hz) = hz_part.trim().parse::<u32>() {
+                                if (8000..=384_000).contains(&hz) {
+                                    info.audio_rate = Some(hz);
+                                }
                             }
+                        }
+                    }
+                    if info.audio_channels.is_none() {
+                        let lower = f.to_ascii_lowercase();
+                        if lower.starts_with("stereo") || lower == "2 channels" {
+                            info.audio_channels = Some(2);
+                        } else if lower.starts_with("mono") || lower == "1 channels" {
+                            info.audio_channels = Some(1);
+                        } else if lower.starts_with("5.1") {
+                            info.audio_channels = Some(6);
+                        } else if lower.starts_with("7.1") {
+                            info.audio_channels = Some(8);
                         }
                     }
                 }
@@ -651,11 +696,17 @@ fn probe_media_info(path: &Path, ffmpeg: Option<&Path>) -> MediaProbeInfo {
             if ff_info.height.is_some() {
                 rust_info.height = ff_info.height;
             }
+            if ff_info.fps.is_some() {
+                rust_info.fps = ff_info.fps;
+            }
             if ff_info.audio_codec.is_some() {
                 rust_info.audio_codec = ff_info.audio_codec;
             }
             if ff_info.audio_rate.is_some() {
                 rust_info.audio_rate = ff_info.audio_rate;
+            }
+            if ff_info.audio_channels.is_some() {
+                rust_info.audio_channels = ff_info.audio_channels;
             }
         }
     }
@@ -1438,6 +1489,13 @@ pub(super) fn merge_episode_files(
             used_ffmpeg: false,
         }),
         Err(reason) => {
+            if let Some(det) = detected_ffmpeg {
+                let plan = build_transcode_plan(&probes, Some(&det.path), &reason);
+                return Ok(MergeOutcome::NeedsTranscode {
+                    plan,
+                    ffmpeg_path: det.path,
+                });
+            }
             fs::create_dir_all(fallback_dir)
                 .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
             for src in episode_files {
@@ -1454,6 +1512,410 @@ pub(super) fn merge_episode_files(
             })
         }
     }
+}
+
+fn ffmpeg_has_encoder(ffmpeg: &Path, encoder: &str) -> bool {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-hide_banner")
+        .arg("-encoders")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    configure_silent_command(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout.lines().any(|line| {
+        line.split_whitespace()
+            .nth(1)
+            .is_some_and(|name| name == encoder)
+    })
+}
+
+fn round_even_dim(val: u32, fallback: u32) -> u32 {
+    let v = if val >= 64 { val } else { fallback };
+    let even = (v / 2) * 2;
+    even.max(64)
+}
+
+fn normalize_target_fps(raw: Option<f64>) -> f64 {
+    let Some(fps) = raw.filter(|f| f.is_finite() && *f > 0.0) else {
+        return 30.0;
+    };
+    let clamped = fps.clamp(24.0, 60.0);
+    if (clamped - 23.976).abs() < 0.05 {
+        24.0
+    } else if (clamped - 29.97).abs() < 0.05 {
+        30.0
+    } else if (clamped - 59.94).abs() < 0.05 {
+        60.0
+    } else {
+        (clamped * 100.0).round() / 100.0
+    }
+}
+
+fn probe_matches_plan(p: &MediaProbeInfo, plan: &TranscodePlan) -> bool {
+    let codec_ok = p.video_codec.as_deref() == Some(plan.target_video_codec.as_str());
+    let dim_ok = p.width == Some(plan.target_width) && p.height == Some(plan.target_height);
+    let fps_ok = p.fps.is_none_or(|f| (f - plan.target_fps).abs() <= 0.6);
+    let audio_ok = match p.audio_codec.as_deref() {
+        Some(ac) => {
+            ac == "aac"
+                && p.audio_rate.is_none_or(|r| r == plan.target_audio_rate)
+                && p.audio_channels.is_none_or(|c| c == plan.target_audio_channels)
+        }
+        None => false,
+    };
+    codec_ok && dim_ok && fps_ok && audio_ok
+}
+
+fn build_transcode_plan(
+    probes: &[MediaProbeInfo],
+    ffmpeg: Option<&Path>,
+    fallback_reason: &str,
+) -> TranscodePlan {
+    let mut best_w = 0u32;
+    let mut best_h = 0u32;
+    let mut best_area = 0u64;
+    let mut best_fps: Option<f64> = None;
+    let mut has_hevc = false;
+    let mut best_audio_rate = 0u32;
+    let mut best_audio_ch = 0u32;
+
+    let mut seen_res: Vec<String> = Vec::new();
+    let mut seen_codecs: Vec<String> = Vec::new();
+
+    for p in probes {
+        if let (Some(w), Some(h)) = (p.width, p.height) {
+            let area = (w as u64).saturating_mul(h as u64);
+            if area > best_area {
+                best_area = area;
+                best_w = w;
+                best_h = h;
+            }
+            let tag = format!("{w}x{h}");
+            if !seen_res.contains(&tag) {
+                seen_res.push(tag);
+            }
+        }
+        if let Some(fps) = p.fps.filter(|f| f.is_finite() && *f > 0.0) {
+            best_fps = Some(best_fps.map_or(fps, |cur| cur.max(fps)));
+        }
+        if let Some(ref vc) = p.video_codec {
+            if vc == "hevc" {
+                has_hevc = true;
+            }
+            let upper = vc.to_ascii_uppercase();
+            if !seen_codecs.contains(&upper) {
+                seen_codecs.push(upper);
+            }
+        }
+        if let Some(ar) = p.audio_rate {
+            if ar > best_audio_rate {
+                best_audio_rate = ar;
+            }
+        }
+        if let Some(ch) = p.audio_channels {
+            if ch > best_audio_ch {
+                best_audio_ch = ch;
+            }
+        }
+    }
+
+    let target_width = round_even_dim(best_w, 1920);
+    let target_height = round_even_dim(best_h, 1080);
+    let target_fps = normalize_target_fps(best_fps);
+    let can_hevc = has_hevc && ffmpeg.is_none_or(|ff| ffmpeg_has_encoder(ff, "libx265"));
+    let target_video_codec = if can_hevc {
+        "hevc".to_string()
+    } else {
+        "h264".to_string()
+    };
+    let target_audio_rate = if best_audio_rate >= 48_000 {
+        48_000
+    } else if best_audio_rate >= 44_100 {
+        44_100
+    } else {
+        48_000
+    };
+    let target_audio_channels = if best_audio_ch == 1 { 1 } else { 2 };
+
+    let mut diff_parts: Vec<String> = Vec::new();
+    if seen_res.len() > 1 {
+        diff_parts.push(seen_res.join(" / "));
+    }
+    if seen_codecs.len() > 1 {
+        diff_parts.push(seen_codecs.join(" / "));
+    }
+    let reason_detail = if !diff_parts.is_empty() {
+        diff_parts.join(" · ")
+    } else {
+        fallback_reason.to_string()
+    };
+
+    let mut plan = TranscodePlan {
+        target_width,
+        target_height,
+        target_fps,
+        target_video_codec,
+        target_audio_rate,
+        target_audio_channels,
+        mismatched_count: 0,
+        total_episodes: probes.len(),
+        reason_detail,
+    };
+
+    let mismatched = probes.iter().filter(|p| !probe_matches_plan(p, &plan)).count();
+    plan.mismatched_count = if mismatched > 0 { mismatched } else { probes.len() };
+    plan
+}
+
+fn transcode_episode_to_target(
+    ffmpeg: &Path,
+    input: &Path,
+    output_mp4: &Path,
+    plan: &TranscodePlan,
+    has_audio_in_source: bool,
+) -> Result<(), String> {
+    let w = plan.target_width;
+    let h = plan.target_height;
+    let fps_str = if (plan.target_fps - plan.target_fps.round()).abs() < 0.01 {
+        format!("{}", plan.target_fps.round() as u32)
+    } else {
+        format!("{:.2}", plan.target_fps)
+    };
+    let vf = format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={fps_str},format=yuv420p"
+    );
+
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-y").arg("-v").arg("error").arg("-i").arg(input);
+    if !has_audio_in_source {
+        let layout = if plan.target_audio_channels == 1 {
+            "mono"
+        } else {
+            "stereo"
+        };
+        cmd.arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg(format!(
+                "anullsrc=channel_layout={layout}:sample_rate={}",
+                plan.target_audio_rate
+            ))
+            .arg("-map")
+            .arg("0:v:0")
+            .arg("-map")
+            .arg("1:a:0")
+            .arg("-shortest");
+    } else {
+        cmd.arg("-map").arg("0:v:0").arg("-map").arg("0:a:0");
+    }
+
+    cmd.arg("-vf").arg(&vf);
+    if plan.target_video_codec == "hevc" {
+        cmd.arg("-c:v")
+            .arg("libx265")
+            .arg("-crf")
+            .arg("20")
+            .arg("-preset")
+            .arg("fast")
+            .arg("-tag:v")
+            .arg("hvc1");
+    } else {
+        cmd.arg("-c:v")
+            .arg("libx264")
+            .arg("-crf")
+            .arg("18")
+            .arg("-preset")
+            .arg("veryfast");
+    }
+
+    cmd.arg("-c:a")
+        .arg("aac")
+        .arg("-ar")
+        .arg(plan.target_audio_rate.to_string())
+        .arg("-ac")
+        .arg(plan.target_audio_channels.to_string())
+        .arg("-b:a")
+        .arg("192k")
+        .arg("-video_track_timescale")
+        .arg("90000")
+        .arg("-avoid_negative_ts")
+        .arg("make_zero")
+        .arg("-movflags")
+        .arg("+faststart")
+        .arg(output_mp4)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure_silent_command(&mut cmd);
+
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success()
+        && output_mp4.is_file()
+        && fs::metadata(output_mp4).is_ok_and(|m| m.len() > 0)
+    {
+        return Ok(());
+    }
+    let _ = fs::remove_file(output_mp4);
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        "ffmpeg transcode failed".to_string()
+    } else {
+        err
+    })
+}
+
+pub(super) fn transcode_and_merge_to_highest<F>(
+    ffmpeg: &Path,
+    episode_files: &[PathBuf],
+    output_mp4: &Path,
+    plan: &TranscodePlan,
+    cancel: &AtomicBool,
+    mut on_episode_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(usize, usize),
+{
+    if episode_files.is_empty() {
+        return Err(i18n_err::key("error.extDownloadNoSegments"));
+    }
+    let parent = output_mp4
+        .parent()
+        .ok_or_else(|| "missing output dir".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+
+    let probes: Vec<MediaProbeInfo> = episode_files
+        .iter()
+        .map(|p| probe_media_info(p, Some(ffmpeg)))
+        .collect();
+    let expected_duration_secs = if probes.iter().all(|p| p.duration_secs.is_some_and(|d| d > 0.0)) {
+        Some(probes.iter().filter_map(|p| p.duration_secs).sum::<f64>())
+    } else {
+        None
+    };
+
+    let mut temp_files: Vec<PathBuf> = Vec::new();
+    let mut ready_files: Vec<PathBuf> = Vec::with_capacity(episode_files.len());
+    let mut copied_indices: Vec<usize> = Vec::new();
+    let total = episode_files.len();
+
+    let cleanup = |temps: &[PathBuf]| {
+        for p in temps {
+            let _ = fs::remove_file(p);
+        }
+    };
+
+    for (idx, (ep, probe)) in episode_files.iter().zip(probes.iter()).enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            cleanup(&temp_files);
+            return Err(i18n_err::key("error.extDownloadCancelled"));
+        }
+        on_episode_progress(idx, total);
+
+        if probe_matches_plan(probe, plan) {
+            ready_files.push(ep.clone());
+            copied_indices.push(idx);
+        } else {
+            let tmp = parent.join(format!(".hgdl-xc-{pid}-{stamp}-{idx}.mp4"));
+            if let Err(err) =
+                transcode_episode_to_target(ffmpeg, ep, &tmp, plan, probe.audio_codec.is_some())
+            {
+                cleanup(&temp_files);
+                return Err(err);
+            }
+            temp_files.push(tmp.clone());
+            ready_files.push(tmp);
+        }
+    }
+
+    if cancel.load(Ordering::Acquire) {
+        cleanup(&temp_files);
+        return Err(i18n_err::key("error.extDownloadCancelled"));
+    }
+    on_episode_progress(total, total);
+
+    let hevc_tag = plan.target_video_codec == "hevc";
+    // First attempt lossless merge via Annex-B TS (preserves untouched highest-quality episodes).
+    let merge_try = merge_via_normalized_ts_and_remux(
+        ffmpeg,
+        &ready_files,
+        output_mp4,
+        &plan.target_video_codec,
+        expected_duration_secs,
+    )
+    .or_else(|_| {
+        let _ = fs::remove_file(output_mp4);
+        merge_via_normalized_mp4_concat(
+            ffmpeg,
+            &ready_files,
+            output_mp4,
+            hevc_tag,
+            expected_duration_secs,
+        )
+    });
+
+    if merge_try.is_ok() {
+        cleanup(&temp_files);
+        return Ok(());
+    }
+
+    // If copied high-quality episodes still had incompatible parameter sets with transcoded episodes,
+    // normalize those remaining episodes to the exact same encoder profile and concat cleanly.
+    if !copied_indices.is_empty() {
+        for idx in copied_indices {
+            if cancel.load(Ordering::Acquire) {
+                cleanup(&temp_files);
+                return Err(i18n_err::key("error.extDownloadCancelled"));
+            }
+            let tmp = parent.join(format!(".hgdl-xc-all-{pid}-{stamp}-{idx}.mp4"));
+            if let Err(err) = transcode_episode_to_target(
+                ffmpeg,
+                &episode_files[idx],
+                &tmp,
+                plan,
+                probes[idx].audio_codec.is_some(),
+            ) {
+                cleanup(&temp_files);
+                return Err(err);
+            }
+            temp_files.push(tmp.clone());
+            ready_files[idx] = tmp;
+        }
+        let _ = fs::remove_file(output_mp4);
+        let final_res = run_ffmpeg_concat(
+            ffmpeg,
+            &ready_files,
+            output_mp4,
+            false,
+            hevc_tag,
+            expected_duration_secs,
+        )
+        .or_else(|_| {
+            let _ = fs::remove_file(output_mp4);
+            merge_via_normalized_ts_and_remux(
+                ffmpeg,
+                &ready_files,
+                output_mp4,
+                &plan.target_video_codec,
+                expected_duration_secs,
+            )
+        });
+        cleanup(&temp_files);
+        return final_res;
+    }
+
+    cleanup(&temp_files);
+    merge_try
 }
 
 pub(super) fn export_file(src: &Path, dst: &Path, keep_src: bool) -> Result<(), String> {
@@ -3286,3 +3748,48 @@ fn merge_standard_mp4_to_fmp4(inputs: &[PathBuf], output_mp4: &Path) -> Result<(
         .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod transcode_plan_tests {
+    use super::*;
+
+    #[test]
+    fn picks_highest_quality_spec_across_mixed_episodes() {
+        let probes = vec![
+            MediaProbeInfo {
+                duration_secs: Some(60.0),
+                video_codec: Some("h264".to_string()),
+                width: Some(1280),
+                height: Some(720),
+                fps: Some(25.0),
+                audio_codec: Some("aac".to_string()),
+                audio_rate: Some(44_100),
+                audio_channels: Some(2),
+                video_timescale: Some(90_000),
+            },
+            MediaProbeInfo {
+                duration_secs: Some(65.0),
+                video_codec: Some("hevc".to_string()),
+                width: Some(1920),
+                height: Some(1080),
+                fps: Some(30.0),
+                audio_codec: Some("aac".to_string()),
+                audio_rate: Some(48_000),
+                audio_channels: Some(2),
+                video_timescale: Some(90_000),
+            },
+        ];
+        let plan = build_transcode_plan(&probes, None, "mismatch");
+        assert_eq!(plan.target_width, 1920);
+        assert_eq!(plan.target_height, 1080);
+        assert_eq!(plan.target_video_codec, "hevc");
+        assert_eq!(plan.target_audio_rate, 48_000);
+        assert_eq!(plan.target_audio_channels, 2);
+        assert!((plan.target_fps - 30.0).abs() < 0.01);
+        assert_eq!(plan.mismatched_count, 1);
+        assert_eq!(plan.total_episodes, 2);
+        assert!(plan.reason_detail.contains("1280x720"));
+        assert!(plan.reason_detail.contains("1920x1080"));
+    }
+}
+

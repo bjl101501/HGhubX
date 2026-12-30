@@ -202,6 +202,9 @@ export default function ExtPlayerWindow() {
   const [uiScale, setUiScale] = useState<number>(() =>
     typeof window !== "undefined" ? computeExtUiScale(window.innerWidth, window.innerHeight) : 1,
   );
+  const [isPortraitViewport, setIsPortraitViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerHeight > window.innerWidth : false,
+  );
 
   const playerRootRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -301,6 +304,7 @@ export default function ExtPlayerWindow() {
       rafId = 0;
       const next = computeExtUiScale(window.innerWidth, window.innerHeight);
       setUiScale((prev) => (Math.abs(prev - next) >= 0.004 ? next : prev));
+      setIsPortraitViewport(window.innerHeight > window.innerWidth);
     };
     const onResize = () => {
       if (rafId) return;
@@ -2214,6 +2218,8 @@ export default function ExtPlayerWindow() {
           nextDisabled={bottomNextDisabled}
           nextTitle={bottomNextTitle}
           swipeEp={swipeEp}
+          keepSwipeOutsideMore={isPortraitViewport}
+          moveDanmakuToMore={isPortraitViewport}
           preferHevc={preferHevc}
           danmakuOn={danmaku.enabled}
           onOpenDanmaku={session.kind === "video" ? () => setDanmakuOpen(true) : undefined}

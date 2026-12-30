@@ -20,7 +20,7 @@ import {
   useDefaultStandalonePlayer, useLivePlayback, useMiniSession, usePendingRestoreSeq, type ExtPlayerLiveState,
 } from "./miniPlayerStore";
 import {
-  matchHubItemsWithInstalled, openSourceHub, preloadSourceHubCatalogOnce, useSourceHubState,
+  matchHubItemsWithInstalled, openSourceHub, useSourceHubState,
 } from "./sourceHubStore";
 import { toggleVideoInfoVisible, useVideoInfoVisible } from "./videoInfoStore";
 import { copyVideoUrl, resolveCopyableVideoUrl } from "./videoUrl";
@@ -283,6 +283,8 @@ export function useDesktopFeedExt({
   useEffect(() => {
     if (active && !paused && playUrl) {
       lastPlayingTsRef.current = Date.now();
+    } else if (paused) {
+      lastPlayingTsRef.current = 0;
     }
   }, [active, paused, playUrl]);
 
@@ -514,9 +516,9 @@ export function useDesktopFeedExt({
         return tel && Number.isFinite(tel.duration) ? tel.duration : 0;
       },
       isPlaying: () => {
+        if (lastPausedRef.current) return false;
         const tel = videoRef.current?.el();
-        if (tel && !tel.paused) return true;
-        if (!lastPausedRef.current) return true;
+        if (tel) return !tel.paused;
         return Date.now() - lastPlayingTsRef.current < 900;
       },
       pauseUnderlying: () => {
@@ -732,11 +734,6 @@ export function DesktopExtPlaybackSettings() {
 export function DesktopSourceHubRailItem() {
   const hub = useSourceHubState();
   const { sourceState } = useSourceState();
-
-  useEffect(() => {
-    if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
-    preloadSourceHubCatalogOnce();
-  }, []);
 
   if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return null;
 

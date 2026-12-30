@@ -340,11 +340,10 @@ export function getLivePlayback(): LiveFeedPlayback | null {
 
 export function canAutoPromoteLiveToMini(): boolean {
   if (livePlayback) {
-    return livePlayback.isPlaying() || (livePlayback.originKind === "detail" && livePlayback.getCurrentTime() > 1);
+    return livePlayback.isPlaying();
   }
   if (recentlyUnmounted && Date.now() - recentlyUnmounted.at < 800) {
-    return recentlyUnmounted.frozenPlaying
-      || (recentlyUnmounted.snap.originKind === "detail" && recentlyUnmounted.frozenTime > 1);
+    return recentlyUnmounted.frozenPlaying;
   }
   return false;
 }
@@ -486,7 +485,7 @@ export function startMiniFromLive(
     stageHeight: src.stageHeight,
     landscapeVideo: src.landscapeVideo,
     startTime: curTime,
-    paused: enteredMode === "auto" ? false : !wasPlaying,
+    paused: !wasPlaying,
     duration: curDur,
     rate: src.rate,
     muted: src.muted,

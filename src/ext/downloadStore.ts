@@ -10,9 +10,23 @@ export type DownloadTaskStatus =
   | "queued"
   | "downloading"
   | "merging"
+  | "awaitingTranscode"
+  | "transcoding"
   | "completed"
   | "failed"
   | "cancelled";
+
+export type DownloadTranscodePlan = {
+  targetWidth: number;
+  targetHeight: number;
+  targetFps: number;
+  targetVideoCodec: string;
+  targetAudioRate: number;
+  targetAudioChannels: number;
+  mismatchedCount: number;
+  totalEpisodes: number;
+  reasonDetail: string;
+};
 
 export type DownloadTaskSnapshot = {
   id: string;
@@ -33,6 +47,7 @@ export type DownloadTaskSnapshot = {
   outputPath?: string | null;
   outputIsDir: boolean;
   mergeFallbackReason?: string | null;
+  transcodePrompt?: DownloadTranscodePlan | null;
   usedFfmpeg: boolean;
   error?: string | null;
   createdAtMs: number;
@@ -234,6 +249,18 @@ export async function cancelDownloadTask(id: string): Promise<void> {
   }
 }
 
+export async function confirmDownloadTranscode(id: string, accept: boolean): Promise<boolean> {
+  if (!hasTauriRuntime()) return false;
+  try {
+    await invoke("download_confirm_transcode", { id, accept });
+    await refreshDownloads();
+    return true;
+  } catch (err) {
+    showToast(formatUserError(err));
+    return false;
+  }
+}
+
 export async function removeDownloadTask(id: string, deleteLocalFiles = false): Promise<boolean> {
   if (!hasTauriRuntime()) return false;
   try {
@@ -299,7 +326,14 @@ export function useDownloadTasks(): DownloadTaskSnapshot[] {
 export function useActiveDownloadCount(): number {
   return useSyncExternalStore(
     subscribe,
-    () => tasks.filter((t) => t.status === "queued" || t.status === "downloading" || t.status === "merging").length,
+    () => tasks.filter(
+      (t) =>
+        t.status === "queued"
+        || t.status === "downloading"
+        || t.status === "merging"
+        || t.status === "awaitingTranscode"
+        || t.status === "transcoding",
+    ).length,
     () => 0,
   );
 }

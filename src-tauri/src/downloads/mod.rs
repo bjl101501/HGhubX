@@ -57,6 +57,8 @@ pub enum DownloadTaskStatus {
     Queued,
     Downloading,
     Merging,
+    AwaitingTranscode,
+    Transcoding,
     Completed,
     Failed,
     Cancelled,
@@ -84,6 +86,8 @@ pub struct DownloadTaskSnapshot {
     pub output_path: Option<String>,
     pub output_is_dir: bool,
     pub merge_fallback_reason: Option<String>,
+    #[serde(default)]
+    pub transcode_prompt: Option<merge::TranscodePlan>,
     pub used_ffmpeg: bool,
     pub error: Option<String>,
     pub created_at_ms: u64,
@@ -127,6 +131,17 @@ struct ActiveJob {
     cancel: Arc<AtomicBool>,
 }
 
+struct PendingTranscodeJob {
+    episode_files: Vec<PathBuf>,
+    work_dir: PathBuf,
+    out_stem: PathBuf,
+    fallback_dir: PathBuf,
+    ffmpeg_path: PathBuf,
+    plan: merge::TranscodePlan,
+    total_eps: usize,
+    cancel: Arc<AtomicBool>,
+}
+
 struct DownloadManagerState {
     data_dir: Option<PathBuf>,
     default_download_dir: Option<PathBuf>,
@@ -137,6 +152,8 @@ struct DownloadManagerState {
     order: Vec<String>,
     queue: VecDeque<String>,
     jobs: HashMap<String, ActiveJob>,
+    pending_transcodes: HashMap<String, PendingTranscodeJob>,
+    transcode_cancels: HashMap<String, Arc<AtomicBool>>,
     worker_started: bool,
     shutting_down: bool,
     seq: u64,
@@ -154,6 +171,8 @@ impl DownloadManagerState {
             order: Vec::new(),
             queue: VecDeque::new(),
             jobs: HashMap::new(),
+            pending_transcodes: HashMap::new(),
+            transcode_cancels: HashMap::new(),
             worker_started: false,
             shutting_down: false,
             seq: 1,
@@ -204,9 +223,14 @@ pub fn bind(app_data_dir: &Path) {
     for task in &mut loaded_tasks {
         if matches!(
             task.status,
-            DownloadTaskStatus::Queued | DownloadTaskStatus::Downloading | DownloadTaskStatus::Merging
+            DownloadTaskStatus::Queued
+                | DownloadTaskStatus::Downloading
+                | DownloadTaskStatus::Merging
+                | DownloadTaskStatus::AwaitingTranscode
+                | DownloadTaskStatus::Transcoding
         ) {
             task.status = DownloadTaskStatus::Cancelled;
+            task.transcode_prompt = None;
             task.error = Some(interrupted_err.clone());
             task.finished_at_ms = Some(now_ms());
         }
@@ -256,15 +280,27 @@ pub fn cancel_all() {
     for job in st.jobs.values() {
         job.cancel.store(true, Ordering::Release);
     }
+    for pending in st.pending_transcodes.values() {
+        pending.cancel.store(true, Ordering::Release);
+    }
+    st.pending_transcodes.clear();
+    for flag in st.transcode_cancels.values() {
+        flag.store(true, Ordering::Release);
+    }
     let ts = now_ms();
     let msg = i18n_err::key("error.extDownloadCancelled");
     let mut changed = false;
     for task in st.tasks.values_mut() {
         if matches!(
             task.status,
-            DownloadTaskStatus::Queued | DownloadTaskStatus::Downloading | DownloadTaskStatus::Merging
+            DownloadTaskStatus::Queued
+                | DownloadTaskStatus::Downloading
+                | DownloadTaskStatus::Merging
+                | DownloadTaskStatus::AwaitingTranscode
+                | DownloadTaskStatus::Transcoding
         ) {
             task.status = DownloadTaskStatus::Cancelled;
+            task.transcode_prompt = None;
             task.error = Some(msg.clone());
             task.finished_at_ms = Some(ts);
             changed = true;
@@ -767,6 +803,7 @@ fn cleanup_partial_work_files(work_dir: &Path) {
                 if name.ends_with(".part")
                     || name.starts_with(".hgdl-concat-")
                     || name.starts_with(".hgdl-norm-")
+                    || name.starts_with(".hgdl-xc-")
                     || name.ends_with(".tmp-merge.ts")
                 {
                     let _ = fs::remove_file(&path);
@@ -1130,6 +1167,9 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         let out_stem = download_dir.join(&unique_stem);
         let fallback_dir = download_dir.join(&unique_stem);
         let files_for_merge = std::mem::take(&mut downloaded_files);
+        let files_for_pending = files_for_merge.clone();
+        let out_stem_for_pending = out_stem.clone();
+        let fallback_for_pending = fallback_dir.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             merge::merge_episode_files(
                 &files_for_merge,
@@ -1149,9 +1189,38 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
             merge::MergeOutcome::FallbackDirectory { dir, reason } => {
                 Ok((dir, true, Some(reason), false))
             }
+            merge::MergeOutcome::NeedsTranscode { plan, ffmpeg_path } => {
+                let pending = PendingTranscodeJob {
+                    episode_files: files_for_pending,
+                    work_dir: work_dir.clone(),
+                    out_stem: out_stem_for_pending,
+                    fallback_dir: fallback_for_pending,
+                    ffmpeg_path,
+                    plan: plan.clone(),
+                    total_eps,
+                    cancel: Arc::clone(&cancel),
+                };
+                {
+                    let mut st = lock_state();
+                    st.pending_transcodes.insert(task_id.to_string(), pending);
+                }
+                update_task_and_emit(app, task_id, true, |t| {
+                    t.status = DownloadTaskStatus::AwaitingTranscode;
+                    t.completed_episodes = total_eps;
+                    t.progress = 0.94;
+                    t.transcode_prompt = Some(plan);
+                    t.error = None;
+                });
+                return Err(String::from("__AWAITING_TRANSCODE__"));
+            }
         }
     }
     .await;
+
+    if matches!(&result, Err(marker) if marker == "__AWAITING_TRANSCODE__") {
+        cleanup_partial_work_files(&work_dir);
+        return;
+    }
 
     let keep_cache_now = {
         let st = lock_state();
@@ -1183,6 +1252,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 t.output_path = Some(output_path.to_string_lossy().into_owned());
                 t.output_is_dir = output_is_dir;
                 t.merge_fallback_reason = fallback_reason;
+                t.transcode_prompt = None;
                 t.used_ffmpeg = used_ffmpeg;
                 t.error = None;
                 t.finished_at_ms = Some(now_ms());
@@ -1196,6 +1266,7 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
                 } else {
                     DownloadTaskStatus::Failed
                 };
+                t.transcode_prompt = None;
                 t.error = Some(if is_cancelled {
                     i18n_err::key("error.extDownloadCancelled")
                 } else {
@@ -1310,6 +1381,7 @@ pub async fn download_start(
             output_path: None,
             output_is_dir: false,
             merge_fallback_reason: None,
+            transcode_prompt: None,
             used_ffmpeg: false,
             error: None,
             created_at_ms: now_ms(),
@@ -1347,14 +1419,23 @@ pub fn download_cancel(app: AppHandle, id: String) -> Result<(), String> {
         if let Some(job) = st.jobs.get(&id) {
             job.cancel.store(true, Ordering::Release);
         }
+        if let Some(pending) = st.pending_transcodes.remove(&id) {
+            pending.cancel.store(true, Ordering::Release);
+        }
+        if let Some(flag) = st.transcode_cancels.get(&id) {
+            flag.store(true, Ordering::Release);
+        }
         if let Some(task) = st.tasks.get_mut(&id) {
             if matches!(
                 task.status,
                 DownloadTaskStatus::Queued
                     | DownloadTaskStatus::Downloading
                     | DownloadTaskStatus::Merging
+                    | DownloadTaskStatus::AwaitingTranscode
+                    | DownloadTaskStatus::Transcoding
             ) {
                 task.status = DownloadTaskStatus::Cancelled;
+                task.transcode_prompt = None;
                 task.error = Some(i18n_err::key("error.extDownloadCancelled"));
                 task.finished_at_ms = Some(now_ms());
                 let copy = task.clone();
@@ -1370,6 +1451,191 @@ pub fn download_cancel(app: AppHandle, id: String) -> Result<(), String> {
     if let Some(snap) = emitted {
         emit_task_snapshot(&app, &snap);
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_confirm_transcode(
+    app: AppHandle,
+    id: String,
+    accept: bool,
+) -> Result<(), String> {
+    let (pending, keep_cache) = {
+        let mut st = lock_state();
+        let pending = st
+            .pending_transcodes
+            .remove(&id)
+            .ok_or_else(|| i18n_err::key("error.extDownloadTranscodeExpired"))?;
+        (pending, st.keep_episode_cache)
+    };
+
+    let PendingTranscodeJob {
+        episode_files,
+        work_dir,
+        out_stem,
+        fallback_dir,
+        ffmpeg_path,
+        plan,
+        total_eps,
+        cancel,
+    } = pending;
+
+    if !accept {
+        let fallback_dir_io = fallback_dir.clone();
+        let files_io = episode_files.clone();
+        let work_dir_io = work_dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            fs::create_dir_all(&fallback_dir_io)
+                .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))?;
+            for src in &files_io {
+                if let Some(name) = src.file_name() {
+                    let dst = fallback_dir_io.join(name);
+                    if dst != *src {
+                        merge::export_file(src, &dst, keep_cache)?;
+                    }
+                }
+            }
+            cleanup_partial_work_files(&work_dir_io);
+            if !keep_cache {
+                for f in &files_io {
+                    if f.starts_with(&work_dir_io) && f.is_file() {
+                        let _ = fs::remove_file(f);
+                    }
+                }
+            }
+            if dir_is_empty(&work_dir_io) {
+                let _ = fs::remove_dir(&work_dir_io);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| i18n_err::fmt1("error.extDownloadWriteFailed", e.to_string()))??;
+
+        let actual_bytes = measure_output_bytes(&fallback_dir, true);
+        update_task_and_emit(&app, &id, true, |t| {
+            t.status = DownloadTaskStatus::Completed;
+            t.completed_episodes = total_eps;
+            t.progress = 1.0;
+            if actual_bytes > 0 {
+                t.downloaded_bytes = actual_bytes;
+            }
+            t.output_path = Some(fallback_dir.to_string_lossy().into_owned());
+            t.output_is_dir = true;
+            t.merge_fallback_reason = Some(plan.reason_detail.clone());
+            t.transcode_prompt = None;
+            t.used_ffmpeg = false;
+            t.error = None;
+            t.finished_at_ms = Some(now_ms());
+        });
+        return Ok(());
+    }
+
+    let transcode_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
+    {
+        let mut st = lock_state();
+        st.transcode_cancels
+            .insert(id.clone(), Arc::clone(&transcode_cancel));
+    }
+    update_task_and_emit(&app, &id, false, |t| {
+        t.status = DownloadTaskStatus::Transcoding;
+        t.transcode_prompt = None;
+        t.completed_episodes = 0;
+        t.progress = 0.05;
+        t.error = None;
+    });
+
+    let app_handle = app.clone();
+    let task_id = id.clone();
+    tauri::async_runtime::spawn(async move {
+        let target_mp4 = out_stem.with_extension("mp4");
+        let target_mp4_run = target_mp4.clone();
+        let files_run = episode_files.clone();
+        let plan_run = plan.clone();
+        let cancel_run = Arc::clone(&transcode_cancel);
+        let app_progress = app_handle.clone();
+        let id_progress = task_id.clone();
+
+        let res = tokio::task::spawn_blocking(move || {
+            merge::transcode_and_merge_to_highest(
+                &ffmpeg_path,
+                &files_run,
+                &target_mp4_run,
+                &plan_run,
+                &cancel_run,
+                |done_idx, total| {
+                    let frac = if total > 0 {
+                        0.05 + (done_idx as f64 / total as f64) * 0.88
+                    } else {
+                        0.5
+                    };
+                    update_task_and_emit(&app_progress, &id_progress, false, |t| {
+                        t.status = DownloadTaskStatus::Transcoding;
+                        t.completed_episodes = done_idx;
+                        t.progress = frac.min(0.96);
+                    });
+                },
+            )
+        })
+        .await
+        .map_err(|e| i18n_err::fmt1("error.extDownloadMergeFailed", e.to_string()))
+        .and_then(|inner| inner);
+
+        let keep_cache_now = {
+            let mut st = lock_state();
+            st.transcode_cancels.remove(&task_id);
+            st.keep_episode_cache
+        };
+        cleanup_partial_work_files(&work_dir);
+        if res.is_ok() && !keep_cache_now {
+            for f in &episode_files {
+                if f.starts_with(&work_dir) && f.is_file() {
+                    let _ = fs::remove_file(f);
+                }
+            }
+        }
+        if dir_is_empty(&work_dir) {
+            let _ = fs::remove_dir(&work_dir);
+        }
+
+        match res {
+            Ok(()) => {
+                let actual_bytes = measure_output_bytes(&target_mp4, false);
+                update_task_and_emit(&app_handle, &task_id, true, |t| {
+                    t.status = DownloadTaskStatus::Completed;
+                    t.completed_episodes = total_eps;
+                    t.progress = 1.0;
+                    if actual_bytes > 0 {
+                        t.downloaded_bytes = actual_bytes;
+                    }
+                    t.output_path = Some(target_mp4.to_string_lossy().into_owned());
+                    t.output_is_dir = false;
+                    t.merge_fallback_reason = None;
+                    t.transcode_prompt = None;
+                    t.used_ffmpeg = true;
+                    t.error = None;
+                    t.finished_at_ms = Some(now_ms());
+                });
+            }
+            Err(err_msg) => {
+                let is_cancelled = transcode_cancel.load(Ordering::Acquire);
+                update_task_and_emit(&app_handle, &task_id, true, |t| {
+                    t.status = if is_cancelled {
+                        DownloadTaskStatus::Cancelled
+                    } else {
+                        DownloadTaskStatus::Failed
+                    };
+                    t.transcode_prompt = None;
+                    t.error = Some(if is_cancelled {
+                        i18n_err::key("error.extDownloadCancelled")
+                    } else {
+                        i18n_err::fmt1("error.extDownloadTranscodeFailed", err_msg)
+                    });
+                    t.finished_at_ms = Some(now_ms());
+                });
+            }
+        }
+    });
+
     Ok(())
 }
 
@@ -1546,6 +1812,12 @@ pub async fn download_remove(
     let mut st = lock_state();
     if let Some(job) = st.jobs.get(&id) {
         job.cancel.store(true, Ordering::Release);
+    }
+    if let Some(pending) = st.pending_transcodes.remove(&id) {
+        pending.cancel.store(true, Ordering::Release);
+    }
+    if let Some(flag) = st.transcode_cancels.get(&id) {
+        flag.store(true, Ordering::Release);
     }
     st.queue.retain(|q| q != &id);
     st.tasks.remove(&id);

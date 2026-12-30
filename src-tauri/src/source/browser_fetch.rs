@@ -488,6 +488,42 @@ pub(crate) struct BrowserFetchRequest {
     pub cancel_notify: Arc<tokio::sync::Notify>,
 }
 
+// [fork-ext] helper constructor for interactive site verification from crate-level modules
+impl BrowserFetchRequest {
+    pub(crate) fn for_manual_site_verify(
+        source_id: String,
+        source_name: String,
+        url: String,
+        origin: String,
+        seed_cookies: BTreeMap<String, String>,
+    ) -> Self {
+        let origins = vec![origin];
+        Self {
+            trace: None,
+            source_id,
+            source_name,
+            url,
+            headers: HashMap::new(),
+            request_cookies: BTreeMap::new(),
+            seed_cookies,
+            allowed_origins: origins.clone(),
+            navigation_origins: origins.clone(),
+            cookie_origins: origins,
+            timeout_ms: 300_000,
+            wait_for_selector: None,
+            browser_ready_html: Vec::new(),
+            wait_ms: 0,
+            render: true,
+            allow_interactive: true,
+            interactive_budget: None,
+            manual_capture: true,
+            allow_any_https_nav: true,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct BrowserFetchResponse {
     pub ok: bool,

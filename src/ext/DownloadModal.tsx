@@ -6,7 +6,7 @@ import { tr } from "../shared/i18n";
 import { Button, Input, SegmentedControl } from "../shared/ui/ios/controls";
 import { DialogHeader, Empty, Modal, Toggle } from "../shared/ui/ui";
 import {
-  cancelDownloadTask, closeDownloadModal, openDownloadCacheDir,
+  cancelDownloadTask, closeDownloadModal, confirmDownloadTranscode, openDownloadCacheDir,
   refreshDownloadSettings, removeDownloadTask, revealDownloadTask,
   setDownloadModalTab, startDownloadTask, updateDownloadSettings,
   useDownloadModalState, useDownloadSettings, useDownloadTasks,
@@ -61,6 +61,8 @@ function statusLabel(status: DownloadTaskStatus): string {
     case "queued": return tr("ext.downloadStatusQueued");
     case "downloading": return tr("ext.downloadStatusDownloading");
     case "merging": return tr("ext.downloadStatusMerging");
+    case "awaitingTranscode": return tr("ext.downloadStatusAwaitingTranscode");
+    case "transcoding": return tr("ext.downloadStatusTranscoding");
     case "completed": return tr("ext.downloadStatusCompleted");
     case "failed": return tr("ext.downloadStatusFailed");
     case "cancelled": return tr("ext.downloadStatusCancelled");
@@ -71,7 +73,10 @@ function statusTextClass(status: DownloadTaskStatus): string {
   switch (status) {
     case "completed": return "text-mint font-medium";
     case "failed": return "text-danger font-medium";
-    case "merging": return "text-amber font-medium";
+    case "merging":
+    case "awaitingTranscode":
+    case "transcoding":
+      return "text-amber font-medium";
     default: return "";
   }
 }
@@ -102,11 +107,28 @@ export function DownloadModal() {
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [deleteLocalFiles, setDeleteLocalFiles] = useState(false);
   const [removingTask, setRemovingTask] = useState(false);
+  const [transcodePromptId, setTranscodePromptId] = useState<string | null>(null);
+  const [dismissedTranscodeIds, setDismissedTranscodeIds] = useState<string[]>([]);
+  const [confirmingTranscode, setConfirmingTranscode] = useState(false);
   const lastClickedEpRef = useRef<number | null>(null);
   const confirmRemoveTask = useMemo(
     () => (confirmRemoveId ? tasks.find((t) => t.id === confirmRemoveId) ?? null : null),
     [confirmRemoveId, tasks],
   );
+  const activeTranscodeTask = useMemo(() => {
+    if (transcodePromptId) {
+      const picked = tasks.find(
+        (t) => t.id === transcodePromptId && t.status === "awaitingTranscode" && t.transcodePrompt,
+      );
+      if (picked) return picked;
+    }
+    return tasks.find(
+      (t) =>
+        t.status === "awaitingTranscode"
+        && t.transcodePrompt
+        && !dismissedTranscodeIds.includes(t.id),
+    ) ?? null;
+  }, [transcodePromptId, tasks, dismissedTranscodeIds]);
 
   useEffect(() => {
     if (!ctx) return;
@@ -485,7 +507,9 @@ export function DownloadModal() {
                     const active =
                       task.status === "queued"
                       || task.status === "downloading"
-                      || task.status === "merging";
+                      || task.status === "merging"
+                      || task.status === "awaitingTranscode"
+                      || task.status === "transcoding";
                     const pct = Math.max(0, Math.min(100, Math.round(task.progress * 100)));
                     const epProgress = task.totalEpisodes > 1
                       ? tr("ext.downloadEpisodeProgress", Math.min(task.completedEpisodes + (active ? 1 : 0), task.totalEpisodes), task.totalEpisodes)
@@ -512,6 +536,19 @@ export function DownloadModal() {
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
+                            {task.status === "awaitingTranscode" && task.transcodePrompt && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={() => {
+                                  setDismissedTranscodeIds((prev) => prev.filter((id) => id !== task.id));
+                                  setTranscodePromptId(task.id);
+                                }}
+                              >
+                                {tr("ext.downloadTranscodeOpenBtn")}
+                              </Button>
+                            )}
                             {active ? (
                               <Button
                                 type="button"
@@ -556,6 +593,16 @@ export function DownloadModal() {
                         {task.outputPath && task.status === "completed" && (
                           <div className="text-[11px] text-mut truncate" title={task.outputPath}>
                             {task.outputPath}
+                          </div>
+                        )}
+
+                        {task.status === "awaitingTranscode" && task.transcodePrompt && (
+                          <div className="text-[11px] text-amber leading-snug">
+                            {tr(
+                              "ext.downloadTranscodeInlineHint",
+                              `${task.transcodePrompt.targetWidth}×${task.transcodePrompt.targetHeight}`,
+                              task.transcodePrompt.targetVideoCodec.toUpperCase(),
+                            )}
                           </div>
                         )}
 
@@ -816,6 +863,95 @@ export function DownloadModal() {
                   onClick={() => void handleConfirmRemove()}
                 >
                   {removingTask ? tr("ext.downloadRemoving") : tr("ext.downloadRemoveConfirmBtn")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(activeTranscodeTask)}
+        onClose={() => {
+          if (!confirmingTranscode && activeTranscodeTask) {
+            setTranscodePromptId(null);
+            setDismissedTranscodeIds((prev) =>
+              prev.includes(activeTranscodeTask.id) ? prev : [...prev, activeTranscodeTask.id],
+            );
+          }
+        }}
+        width={480}
+        label={tr("ext.downloadTranscodeTitle")}
+      >
+        {activeTranscodeTask && activeTranscodeTask.transcodePrompt && (
+          <div className="ext-dl-confirm">
+            <DialogHeader
+              title={tr("ext.downloadTranscodeTitle")}
+              onClose={() => {
+                if (!confirmingTranscode) {
+                  setTranscodePromptId(null);
+                  setDismissedTranscodeIds((prev) =>
+                    prev.includes(activeTranscodeTask.id) ? prev : [...prev, activeTranscodeTask.id],
+                  );
+                }
+              }}
+            />
+            <div className="ext-dl-confirm-body">
+              <div className="text-[13px] font-semibold break-words">
+                {activeTranscodeTask.title}
+                {activeTranscodeTask.episodeRangeLabel ? ` · ${activeTranscodeTask.episodeRangeLabel}` : ""}
+              </div>
+              <div className="text-[12.5px] text-mut leading-relaxed">
+                {tr(
+                  "ext.downloadTranscodeDesc",
+                  activeTranscodeTask.transcodePrompt.mismatchedCount,
+                  activeTranscodeTask.transcodePrompt.totalEpisodes,
+                )}
+              </div>
+              <div className="ext-dl-transcode-box">
+                <div className="text-[11.5px] text-mut">
+                  {tr("ext.downloadTranscodeDiffLabel", activeTranscodeTask.transcodePrompt.reasonDetail)}
+                </div>
+                <div className="ext-dl-transcode-spec">
+                  {tr(
+                    "ext.downloadTranscodeTargetSpec",
+                    `${activeTranscodeTask.transcodePrompt.targetWidth}×${activeTranscodeTask.transcodePrompt.targetHeight}`,
+                    activeTranscodeTask.transcodePrompt.targetVideoCodec.toUpperCase(),
+                    Math.round(activeTranscodeTask.transcodePrompt.targetFps),
+                    `${Math.round(activeTranscodeTask.transcodePrompt.targetAudioRate / 1000)}kHz`,
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={confirmingTranscode}
+                  onClick={() => {
+                    if (confirmingTranscode) return;
+                    setConfirmingTranscode(true);
+                    void confirmDownloadTranscode(activeTranscodeTask.id, false).finally(() => {
+                      setConfirmingTranscode(false);
+                      setTranscodePromptId(null);
+                    });
+                  }}
+                >
+                  {tr("ext.downloadTranscodeKeepEpisodesBtn")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={confirmingTranscode}
+                  onClick={() => {
+                    if (confirmingTranscode) return;
+                    setConfirmingTranscode(true);
+                    void confirmDownloadTranscode(activeTranscodeTask.id, true).finally(() => {
+                      setConfirmingTranscode(false);
+                      setTranscodePromptId(null);
+                    });
+                  }}
+                >
+                  {confirmingTranscode ? tr("ext.downloadStatusTranscoding") : tr("ext.downloadTranscodeConfirmBtn")}
                 </Button>
               </div>
             </div>

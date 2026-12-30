@@ -91,6 +91,8 @@ type Props = {
   leftExtraControls?: ReactNode; // [fork-ext]
   infoExtraControls?: ReactNode; // [fork-ext]
   extraControls?: ReactNode; // [fork-ext]
+  keepSwipeOutsideMore?: boolean; // [fork-ext]
+  moveDanmakuToMore?: boolean; // [fork-ext]
 };
 
 const formatClock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
@@ -425,6 +427,8 @@ const PlayerMoreMenu = memo(function PlayerMoreMenu({
   onOpenSleep,
   swipeEp,
   onToggleSwipe,
+  danmakuOn = false,
+  onOpenDanmaku,
   onLock,
   onOpenShortcuts,
   boxRef,
@@ -435,6 +439,8 @@ const PlayerMoreMenu = memo(function PlayerMoreMenu({
   onOpenSleep: () => void;
   swipeEp: boolean;
   onToggleSwipe?: () => void;
+  danmakuOn?: boolean; // [fork-ext]
+  onOpenDanmaku?: () => void; // [fork-ext]
   onLock: () => void;
   onOpenShortcuts?: () => void;
   boxRef: RefObject<HTMLDivElement | null>;
@@ -445,7 +451,7 @@ const PlayerMoreMenu = memo(function PlayerMoreMenu({
   return (
     <div className="player-speed-slot">
       <Button
-        className={`player-control player-more-btn ${open || swipeEp ? "is-on" : ""}`}
+        className={`player-control player-more-btn ${open || (Boolean(onToggleSwipe) && swipeEp) || (Boolean(onOpenDanmaku) && danmakuOn) ? "is-on" : ""}`}
         aria-label={tr("common.more")}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -490,6 +496,19 @@ const PlayerMoreMenu = memo(function PlayerMoreMenu({
               {swipeEp && <ICheck size={14} />}
             </Button>
           )}
+          {onOpenDanmaku && (
+            <Button
+              role="menuitemcheckbox"
+              aria-checked={danmakuOn}
+              onClick={() => {
+                onClose();
+                onOpenDanmaku();
+              }}
+            >
+              <span className="inline-flex items-center gap-2"><IDanmaku size={15} /><span>{tr("danmaku.title")}</span></span>
+              {danmakuOn && <ICheck size={14} />}
+            </Button>
+          )}
           <Button
             role="menuitem"
             onClick={() => {
@@ -531,6 +550,7 @@ const PlayerControls = memo(function PlayerControls({
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onTogglePip, onFullscreen,
   tracks, onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku, leftExtraControls, infoExtraControls, extraControls,
+  keepSwipeOutsideMore = false, moveDanmakuToMore = false,
 }: Props) {
   const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | "sleep" | "more" | null>(null);
   const [narrowBar, setNarrowBar] = useState(false);
@@ -667,7 +687,7 @@ const PlayerControls = memo(function PlayerControls({
             <INext size={18} strokeWidth={1.7} />
           </Button>
         )}
-        {!compactBar && onToggleSwipe && (
+        {(!compactBar || keepSwipeOutsideMore) && onToggleSwipe && (
           <Button className={`player-control player-swipe-btn ${swipeEp ? "is-on" : ""}`} aria-label={tr("player.swipeForEpisodes")} aria-pressed={swipeEp}
             data-tooltip={`${tr("player.wheelOrKeyEpisodeSwitch")} · ${swipeEp ? tr("common.enabled") : tr("common.disabled")}`} onClick={onToggleSwipe}>
             <IVertSwap size={19} strokeWidth={1.7} />
@@ -675,7 +695,7 @@ const PlayerControls = memo(function PlayerControls({
         )}
         <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} active={clockActive} />
         <div className="player-control-spacer" />
-        {onOpenDanmaku && (
+        {!moveDanmakuToMore && onOpenDanmaku && (
           <Button
             className={`player-control player-danmaku-btn ${danmakuOn ? "is-on" : ""}`}
             aria-label={tr("danmaku.title")}
@@ -700,7 +720,7 @@ const PlayerControls = memo(function PlayerControls({
                 onSelectQuality!(next);
               }}
             >
-              {activeQualityLabel}
+              <span className="player-quality-label">{activeQualityLabel}</span>
             </Button>
           ) : (
             <div className="player-speed-slot">
@@ -712,7 +732,7 @@ const PlayerControls = memo(function PlayerControls({
                 data-tooltip={tr("player.quality")}
                 onClick={() => setOpenMenu((m) => (m === "quality" ? null : "quality"))}
               >
-                {activeQualityLabel}
+                <span className="player-quality-label">{activeQualityLabel}</span>
               </Button>
               {qualityOpen && (
                 <div className="player-speed-menu player-popover-menu player-quality-menu">
@@ -731,13 +751,13 @@ const PlayerControls = memo(function PlayerControls({
           )
         ) : onToggleQuality && (
           <Button
-            className={`player-control text-[12px] font-bold tracking-[0.02em] ${preferHevc ? "is-on" : ""}`}
+            className={`player-control player-quality-btn text-[12px] font-bold tracking-[0.02em] ${preferHevc ? "is-on" : ""}`}
             aria-pressed={preferHevc}
             aria-label={tr("feed.switchQualityCurrent", preferHevc ? tr("feed.hd") : tr("feed.sd"))}
             data-tooltip={preferHevc ? tr("feed.hd") : tr("feed.sd")}
             onClick={onToggleQuality}
           >
-            {preferHevc ? tr("feed.hd") : tr("feed.sd")}
+            <span className="player-quality-label">{preferHevc ? tr("feed.hd") : tr("feed.sd")}</span>
           </Button>
         )}
         {showQuickLinePopover ? (
@@ -820,14 +840,16 @@ const PlayerControls = memo(function PlayerControls({
           <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
         )}
         <PlayerSleepMenu open={sleepOpen} onToggle={toggleSleepMenu} onClose={closeSleepMenu} boxRef={boxRef} hideTriggerWhenOff={compactBar} />
-        {compactBar ? (
+        {(compactBar || moveDanmakuToMore) ? (
           <PlayerMoreMenu
             open={moreOpen}
             onToggle={toggleMoreMenu}
             onClose={closeSleepMenu}
             onOpenSleep={openSleepFromMore}
             swipeEp={swipeEp}
-            onToggleSwipe={onToggleSwipe}
+            onToggleSwipe={keepSwipeOutsideMore ? undefined : onToggleSwipe}
+            danmakuOn={danmakuOn}
+            onOpenDanmaku={moveDanmakuToMore ? onOpenDanmaku : undefined}
             onLock={onLock}
             onOpenShortcuts={onOpenShortcuts}
             boxRef={boxRef}

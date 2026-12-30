@@ -1239,6 +1239,7 @@ pub fn run() {
             // [fork-ext] download commands
             downloads::download_start,
             downloads::download_cancel,
+            downloads::download_confirm_transcode,
             downloads::download_list,
             downloads::download_remove,
             downloads::download_reveal,
@@ -1261,6 +1262,9 @@ pub fn run() {
             source_hub::source_hub_logout,
             source_hub::source_hub_install,
             source_hub::source_hub_unlock,
+            source_hub::source_hub_library_patch,
+            source_hub::source_hub_inbox,
+            source_hub::source_hub_verify,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
