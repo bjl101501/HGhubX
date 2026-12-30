@@ -18,8 +18,9 @@
    - 修改任何界面、样式或交互布局后，必须使用真实构建产物（`dist/`）在无头 Chrome 中截图实测，并用读图工具自查后再交给维护者预览；
    - 播放器画面必须铺设**彩色、含明暗与亮线对比的风景/示例图片**（直接给 `<video>` 设 `backgroundImage` + `cover` 并 `removeAttribute("poster")`），严禁使用纯黑背景截图（纯黑底无法分辨透明控件边界、阴影与可读性）；
    - 截图须覆盖关键组合：主窗常规宽度（如 `1024×720`）、主窗窄屏 + 展开右侧选集栏（`900×680`）、独立播放窗竖屏（如 `420×747`）与横屏（如 `960×540`），以及本次改动的弹窗/设置界面（深/浅主题适用时同时覆验）。
-3. **严禁自动推送、自动构建或自动发布**：
-   - UI / 视觉类改动默认仅保留在本地工作区，待维护者看过截图并明确确认后，再执行 `git commit`、`git push` 并手动触发仅 Windows 的 Actions 构建；
+3. **严禁自动推送代码/UI 改动、自动构建或自动发布**：
+   - 涉及代码或 UI / 视觉的改动默认仅保留在本地工作区，待维护者看过截图并明确确认后，再执行 `git commit`、`git push` 并手动触发仅 Windows 的 Actions 构建；
+   - **纯文档的简单更新**（如同步 `GEMINI.md`、`docs/**`）在跑完 `check-doc-links.mjs` 与 `check-shell-purity.mjs` 后**无需再次询问，直接提交并推送**到当前工作分支；
    - 未获维护者明确指令，禁止合并 `main`、禁止打 `v*` / `ext-v*` tag 或发布 Release。
 4. **保持扩展隔离，严禁突破预算与纯壳边界**：
    - 新增逻辑优先写在 `src/ext/`、`src-tauri/src/ext_player.rs`、`src-tauri/src/downloads/`、`src-tauri/src/source_hub.rs`，不要修改行数预算紧张的上游文件（见 [`tools/size-budgets.json`](tools/size-budgets.json)）；
