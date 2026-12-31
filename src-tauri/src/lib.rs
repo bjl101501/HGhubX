@@ -252,6 +252,7 @@ fn sync_app_theme(
             // Matches HGhubX light `--p-canvas` (#ebeef3).
             tauri::window::Color(235, 238, 243, 255)
         };
+        windows_window::set_main_background_color(bg.0, bg.1, bg.2);
         if let Some(win) = app.get_window("main") {
             let _ = win.set_background_color(Some(bg));
         }
