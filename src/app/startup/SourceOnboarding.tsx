@@ -181,9 +181,9 @@ export default function SourceOnboarding({
     setError("");
     setErrorNetwork(false);
     try {
-      await api.sourceActivate(id);
+      const next = await api.sourceActivate(id);
       toast(tr("source.enabled", name), "ok");
-      notify();
+      notifySourceChanged(next);
     } catch (e) {
       setError(formatUserError(e, N_("common.failed")));
     } finally {

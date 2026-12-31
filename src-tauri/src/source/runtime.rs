@@ -83,7 +83,7 @@ static BYTECODE_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<u8>>>>> = Lazy:
 static BYTECODE_COMPILE_LOCKS: Lazy<Mutex<HashMap<String, ArcWeak<Mutex<()>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-pub(super) fn active_source_epoch() -> u64 {
+pub(crate) fn active_source_epoch() -> u64 {
     ACTIVE_SOURCE_EPOCH.load(Ordering::Acquire)
 }
 
@@ -3675,6 +3675,7 @@ struct SandboxJob {
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
     cache_bytecode: bool,
+    prewarm_only: bool,
     warm_key: WarmSlotKey,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
@@ -4730,6 +4731,16 @@ fn execute_and_reply_on_warm_worker(
         }
     }
 
+    if job.prewarm_only {
+        let retained = warm_slot
+            .as_ref()
+            .map(|slot| (slot.key.clone(), slot.store_weak.clone()));
+        drop(job);
+        push_idle(retained);
+        let _ = reply.send(Ok(Value::Null));
+        return;
+    }
+
     let (result, used_html, had_aborted, effective_deadline) = {
         let slot = warm_slot.as_mut().expect("warm slot initialized");
         slot.execute_call(&job, deadline)
@@ -5182,6 +5193,7 @@ async fn invoke_source_in_scope_inner(
         cancel_notify,
         active_epoch,
         cache_bytecode,
+        prewarm_only: false,
         warm_key,
         _permit: permit,
     });
@@ -5204,6 +5216,120 @@ async fn invoke_source_in_scope_inner(
     tokio::task::spawn_blocking(move || run_ephemeral_sandbox_job(*job))
         .await
         .map_err(|e| format!("SRC_RUNTIME: sandbox thread failed: {e}"))?
+}
+
+/// Fire-and-forget zero-network pre-warming of QuickJS bytecode and a single warm worker
+/// for the currently active source (called on cold boot `source::bind`, `source_activate`,
+/// and import activation). Never invokes plugin methods or performs network I/O, and aborts
+/// immediately if another source switch occurs.
+pub(crate) fn prewarm_active_source(store: Arc<SourceStore>) {
+    let Some(handle) = crate::runtime_handle() else {
+        return;
+    };
+    let handle_for_job = handle.clone();
+    handle.spawn(async move {
+        let epoch = active_source_epoch();
+        let Some(snap) = store.active_snapshot() else {
+            return;
+        };
+        let pkg = Arc::clone(&snap.package);
+        let active_line = crate::net::base();
+        let mut check_origins = snap.allowed_origins.clone();
+        check_origins.extend(crate::lines::trusted_mirrors_snapshot());
+        if pkg.manifest.capabilities.lines
+            && !active_line.is_empty()
+            && !check_origins
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(&active_line))
+        {
+            check_origins.push(active_line.clone());
+        }
+        let base_url = if !active_line.is_empty()
+            && url::Url::parse(&active_line)
+                .ok()
+                .is_some_and(|u| origin_allowed(&u, &check_origins))
+        {
+            active_line
+        } else {
+            snap.default_origin.clone()
+        };
+
+        let warm_key = WarmSlotKey {
+            source_id: pkg.manifest.id.clone(),
+            version: pkg.manifest.version.clone(),
+            code_sha256: pkg.code_sha256().to_string(),
+            manifest_digest: pkg.manifest_info_digest(),
+            base_url: base_url.clone(),
+            strict_security: crate::network_policy::strict_security(),
+            has_line_context: true,
+            auth_token_digest: None,
+            session_epoch: AUTH_SESSION_EPOCH.load(Ordering::Acquire),
+            store_ptr: Arc::as_ptr(&store) as usize,
+        };
+
+        let already_warm = {
+            let bc_key = bytecode_cache_key(&pkg);
+            let has_bc = BYTECODE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&bc_key)
+                .is_some();
+            has_bc && {
+                let pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+                pool.idle.iter().any(|w| {
+                    w.last_slot.as_ref().is_some_and(|(k, weak)| {
+                        *k == warm_key
+                            && weak
+                                .upgrade()
+                                .is_some_and(|existing| Arc::ptr_eq(&existing, &store))
+                    })
+                })
+            }
+        };
+        if already_warm || is_source_switched(Some(epoch)) {
+            return;
+        }
+
+        let Ok(permit) = Arc::clone(&QUICKJS_SEM).try_acquire_owned() else {
+            return;
+        };
+        if is_source_switched(Some(epoch)) {
+            return;
+        }
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let job = Box::new(SandboxJob {
+            media_capture: None,
+            trace: None,
+            store,
+            pkg,
+            method: String::new(),
+            input: Value::Null,
+            fallback: None,
+            auth_token: None,
+            base_url,
+            allowed_origins: Vec::new(),
+            navigation_origins: Vec::new(),
+            publish_origins: Vec::new(),
+            cookie_origins: Vec::new(),
+            allow_interactive_browser: false,
+            interactive_budget: None,
+            handle: handle_for_job,
+            timeout_secs: 6,
+            cancel_flag,
+            cancel_notify,
+            active_epoch: Some(epoch),
+            cache_bytecode: true,
+            prewarm_only: true,
+            warm_key,
+            _permit: permit,
+        });
+
+        if let Ok(reply_rx) = try_dispatch_warm(job) {
+            let _ = reply_rx.await;
+        }
+    });
 }
 
 #[cfg(test)]

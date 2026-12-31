@@ -150,9 +150,6 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   }, [open, load]);
 
   const installed = state?.sources ?? [];
-  useEffect(() => {
-    if (open && installed.length > 0) primeCachedSourceIcons(installed);
-  }, [open, installed]);
   const showDiscovery = installed.length > 6 || (installed.length > 0 && organization.groups.length > 0);
   const groupNames = useMemo(
     () => new Map(organization.groups.map((group) => [group.id, group.name])),
@@ -205,6 +202,12 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     () => (orderedSources.length > visibleLimit ? orderedSources.slice(0, visibleLimit) : orderedSources),
     [orderedSources, visibleLimit],
   );
+  useEffect(() => {
+    if (!open) return;
+    if (recentQuickSources.length || renderedSources.length) {
+      primeCachedSourceIcons(recentQuickSources.length ? [...recentQuickSources, ...renderedSources] : renderedSources);
+    }
+  }, [open, recentQuickSources, renderedSources]);
   const hasMoreSources = orderedSources.length > visibleLimit;
   useEffect(() => {
     if (!open || !hasMoreSources) return;

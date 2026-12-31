@@ -42,6 +42,7 @@ pub fn bind(app_data_dir: &Path) {
     clearance::bind(app_data_dir);
     icon::bind(app_data_dir);
     crate::net::sync_base_for_source(&active_default_origin(), true);
+    runtime::prewarm_active_source(store_arc());
 }
 
 pub fn flush_kv() {

@@ -119,13 +119,16 @@ export function EngineChoice({ tv = false }: { tv?: boolean }) {
     <>
       {showNativeControls && (
         <>
-          <div className="ios-settings-row">
+          <div className="ios-settings-row ios-select-row">
             <span className="ios-setting-icon" aria-hidden="true"><IBoltF size={16} /></span>
             <div className="flex-1 min-w-0">
               <div className="text-[14px] text-on">{engineLabel}</div>
               {backendHint && <div className="text-[12px] text-mut">{backendHint}</div>}
             </div>
             <SourceSelect
+              inline
+              align="end"
+              className="ios-select-control"
               label={engineLabel}
               value={snap.preference}
               groups={[{ options: engineOptions }]}
@@ -133,13 +136,16 @@ export function EngineChoice({ tv = false }: { tv?: boolean }) {
             />
           </div>
           {showDecoderMode && (
-            <div className="ios-settings-row">
+            <div className="ios-settings-row ios-select-row">
               <span className="ios-setting-icon" aria-hidden="true"><ISpark size={16} /></span>
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{decoderLabel}</div>
                 <div className="text-[12px] text-mut">{tr("player.decoderModeDesc")}</div>
               </div>
               <SourceSelect
+                inline
+                align="end"
+                className="ios-select-control"
                 label={decoderLabel}
                 value={snap.decoderMode}
                 groups={[{ options: decoderOptions }]}

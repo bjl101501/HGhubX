@@ -18,6 +18,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "3.10.4",
+          "date": "2026-12-30",
+          "size": 21911095,
+          "downloadURL": "https://github.com/zxsos/HGhubX/releases/download/v3.10.4/HGhubX_3.10.4_ios.ipa",
+          "localizedDescription": "加速视频源切换、静默预热与首页/分类跨源缓存，内置 LGPL MPVKit，并修复窄屏设置页下拉挤压与错误恢复网格空槽问题。",
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "3.10.0",
           "date": "2026-12-26",
           "size": 8290643,

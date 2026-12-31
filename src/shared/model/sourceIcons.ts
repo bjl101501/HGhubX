@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api, hasBrowsableSourceOrigin, type InstalledSourceSummary } from "../api/api";
 import { isDemoOfflineSource } from "../lib/demoSource";
 
@@ -9,24 +9,43 @@ type IconSourceLike = Pick<InstalledSourceSummary, "id" | "origins"> & {
 const iconCache = new Map<string, string | null>();
 const queuedIds = new Set<string>();
 const pendingQueue: string[] = [];
-const listeners = new Set<() => void>();
+const primingIds = new Set<string>();
+const listenersById = new Map<string, Set<() => void>>();
 let activeRequests = 0;
 let cacheEpoch = 0;
-let snapshotVersion = 0;
+let pumpScheduled = false;
 const MAX_CONCURRENT = 3;
 
-function emit() {
-  snapshotVersion += 1;
-  for (const listener of listeners) listener();
+function emitId(id: string) {
+  const set = listenersById.get(id);
+  if (!set) return;
+  for (const listener of set) listener();
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+function emitAll() {
+  for (const set of listenersById.values()) {
+    for (const listener of set) listener();
+  }
 }
 
-function getVersion() {
-  return snapshotVersion;
+function subscribeId(id: string, listener: () => void) {
+  if (!id) return () => {};
+  let set = listenersById.get(id);
+  if (!set) {
+    set = new Set();
+    listenersById.set(id, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) listenersById.delete(id);
+  };
+}
+
+function getCachedIcon(id: string): string | null {
+  if (!id) return null;
+  const cached = iconCache.get(id);
+  return typeof cached === "string" ? cached : null;
 }
 
 function canFetchIcon(source: IconSourceLike | null | undefined): source is IconSourceLike {
@@ -35,25 +54,46 @@ function canFetchIcon(source: IconSourceLike | null | undefined): source is Icon
   return hasBrowsableSourceOrigin(source.origins);
 }
 
+function schedulePump() {
+  if (pumpScheduled) return;
+  pumpScheduled = true;
+  queueMicrotask(() => {
+    pumpScheduled = false;
+    pumpQueue();
+  });
+}
+
 function pumpQueue() {
-  while (activeRequests < MAX_CONCURRENT && pendingQueue.length > 0) {
-    const id = pendingQueue.shift();
-    if (!id) continue;
+  let cursor = 0;
+  while (activeRequests < MAX_CONCURRENT && cursor < pendingQueue.length) {
+    const id = pendingQueue[cursor];
+    if (!id) {
+      pendingQueue.splice(cursor, 1);
+      continue;
+    }
     if (iconCache.has(id)) {
+      pendingQueue.splice(cursor, 1);
       queuedIds.delete(id);
       continue;
     }
+    // Wait for an in-flight batch `sourceIconsCached` covering this ID before issuing a single-icon IPC.
+    if (primingIds.has(id)) {
+      cursor += 1;
+      continue;
+    }
+    pendingQueue.splice(cursor, 1);
     const epoch = cacheEpoch;
     activeRequests += 1;
     void api.sourceIconGet(id)
       .then((uri) => {
         if (epoch !== cacheEpoch) return;
+        const prev = iconCache.get(id);
         iconCache.set(id, uri);
-        emit();
+        if (prev !== uri) emitId(id);
       })
       .finally(() => {
         activeRequests = Math.max(0, activeRequests - 1);
-        queuedIds.delete(id);
+        if (epoch === cacheEpoch) queuedIds.delete(id);
         pumpQueue();
       });
   }
@@ -63,8 +103,9 @@ export function clearSourceIconMemoryCache() {
   cacheEpoch += 1;
   iconCache.clear();
   queuedIds.clear();
+  primingIds.clear();
   pendingQueue.length = 0;
-  emit();
+  emitAll();
 }
 
 if (typeof window !== "undefined") {
@@ -75,24 +116,32 @@ if (typeof window !== "undefined") {
 export function primeCachedSourceIcons(sources: readonly IconSourceLike[] | null | undefined) {
   if (!sources || sources.length === 0) return;
   const ids: string[] = [];
+  const seen = new Set<string>();
   for (const src of sources) {
-    if (canFetchIcon(src) && !iconCache.has(src.id)) {
+    if (canFetchIcon(src) && !iconCache.has(src.id) && !primingIds.has(src.id) && !seen.has(src.id)) {
+      seen.add(src.id);
       ids.push(src.id);
+      primingIds.add(src.id);
     }
   }
   if (!ids.length) return;
   const epoch = cacheEpoch;
-  void api.sourceIconsCached(ids).then((map) => {
-    if (epoch !== cacheEpoch) return;
-    let changed = false;
-    for (const [id, uri] of Object.entries(map)) {
-      if (typeof uri === "string" && uri.startsWith("data:image/") && iconCache.get(id) !== uri) {
-        iconCache.set(id, uri);
-        changed = true;
+  void api.sourceIconsCached(ids)
+    .then((map) => {
+      if (epoch !== cacheEpoch) return;
+      for (const [id, uri] of Object.entries(map)) {
+        if (typeof uri === "string" && uri.startsWith("data:image/") && iconCache.get(id) !== uri) {
+          iconCache.set(id, uri);
+          emitId(id);
+        }
       }
-    }
-    if (changed) emit();
-  });
+    })
+    .finally(() => {
+      if (epoch === cacheEpoch) {
+        for (const id of ids) primingIds.delete(id);
+        pumpQueue();
+      }
+    });
 }
 
 export function requestSourceIcon(source: IconSourceLike | null | undefined) {
@@ -100,19 +149,20 @@ export function requestSourceIcon(source: IconSourceLike | null | undefined) {
   if (iconCache.has(source.id) || queuedIds.has(source.id)) return;
   queuedIds.add(source.id);
   pendingQueue.push(source.id);
-  pumpQueue();
+  schedulePump();
 }
 
 export function useSourceIcon(source: IconSourceLike | null | undefined): string | null {
-  useSyncExternalStore(subscribe, getVersion, getVersion);
   const id = source?.id ?? "";
   const eligible = canFetchIcon(source);
-  const cached = id ? iconCache.get(id) : undefined;
+  const subscribe = useCallback((listener: () => void) => subscribeId(id, listener), [id]);
+  const getSnapshot = useCallback(() => getCachedIcon(id), [id]);
+  const uri = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   useEffect(() => {
     if (!eligible || !source || iconCache.has(source.id)) return;
     requestSourceIcon(source);
-  }, [eligible, id, cached, source]);
+  }, [eligible, id, uri, source]);
 
-  return typeof cached === "string" ? cached : null;
+  return uri;
 }

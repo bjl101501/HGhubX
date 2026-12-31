@@ -8,10 +8,10 @@
   width:100%;
   text-align:start;
 }
-.source-select-inline { flex:none; max-width:min(54%, 200px); }
+.source-select-inline { flex:none; max-width:54%; max-width:min(54%, 200px); }
 .source-select-inline .source-select-trigger.ios-input {
   width:auto;
-  min-width:128px;
+  min-width:80px;
   max-width:100%;
   min-height:40px;
   padding:8px 12px;

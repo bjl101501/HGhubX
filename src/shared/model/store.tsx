@@ -190,6 +190,8 @@ type Persist = GuestData & {
   hiddenPlaybackButtons: PlaybackButton[];
   /** OLED burn-in protection: pixel shift on static UI and dimming when paused/idle. */
   oledGuard: boolean;
+  /** Last modification timestamp (ms) of LAN-synced playback preferences. */
+  playbackPrefsUpdatedAt?: number;
 };
 
 const LS = STORAGE_KEYS.app;
@@ -440,6 +442,7 @@ type Store = {
   user: User | null; setUser: (u: User | null, origin?: string) => void;
   accountScope: string; accountSync: { busy: boolean; error: string; authError: boolean; lastSynced: number; favoritesKnown: boolean };
   accountGeneration: () => number;
+  sessionReady: boolean;
   syncAccount: (options?: { manual?: boolean }) => Promise<void>;
   setCollected: (kind: "video" | "post", id: number, on: boolean, knownEpisodes?: number) => Promise<void>;
   setLiked: (kind: "video" | "post", id: number, ep: number, on: boolean) => Promise<void>;
@@ -489,6 +492,7 @@ type Store = {
   skipOutroSecs: number; setSkipOutroSecs: (secs: number) => void;
   autoplayMode: AutoplayMode; setAutoplayMode: (mode: AutoplayMode) => void;
   hlsAdFilter: boolean; setHlsAdFilter: (on: boolean) => void;
+  playbackPrefsUpdatedAt: number; setPlaybackPrefsUpdatedAt: (ts: number) => void;
   holdSlowEnabled: boolean; setHoldSlowEnabled: (on: boolean) => void;
   hiddenPlaybackButtons: PlaybackButton[]; setHiddenPlaybackButtons: (buttons: PlaybackButton[]) => void;
   oledGuard: boolean; setOledGuard: (on: boolean) => void;
@@ -591,7 +595,7 @@ export type PlaybackChromeState = Pick<Store, "theater" | "setTheater" | "fs" | 
 export type PlaybackAudioState = Pick<Store, "muted" | "setMuted" | "volume" | "setVolume">;
 export type PlaybackUiState = PlaybackChromeState & PlaybackAudioState;
 export type LoginModalState = Pick<Store, "loginOpen" | "setLoginOpen">;
-export type AccountScopeState = Pick<Store, "accountScope" | "accountGeneration">;
+export type AccountScopeState = Pick<Store, "accountScope" | "accountGeneration" | "sessionReady">;
 export type AccountState = Pick<
   Store,
   | "user" | "setUser" | "setLoginOpen" | "logout"
@@ -623,6 +627,7 @@ export type PreferencesState = Pick<
   | "skipOutroSecs" | "setSkipOutroSecs"
   | "autoplayMode" | "setAutoplayMode"
   | "hlsAdFilter" | "setHlsAdFilter"
+  | "playbackPrefsUpdatedAt" | "setPlaybackPrefsUpdatedAt"
   | "holdSlowEnabled" | "setHoldSlowEnabled"
   | "hiddenPlaybackButtons" | "setHiddenPlaybackButtons"
   | "oledGuard" | "setOledGuard"
@@ -884,6 +889,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [strictSecurityReady, setStrictSecurityReady] = useState(false);
   const [securityPending, setSecurityPending] = useState(false);
   const [sourceState, setSourceState] = useState<SourceStateSnapshot | null | "unsupported">(null);
+  const [sessionReady, setSessionReady] = useState(false);
+  const sessionReadyRef = useRef(sessionReady);
+  sessionReadyRef.current = sessionReady;
+  const bootInFlightRef = useRef(false);
+  const bootRequestRef = useRef(0);
   const sourceReqRef = useRef(0);
   const loadedSourceIdRef = useRef<string | null | undefined>(undefined);
   const loadedSourceRevRef = useRef<string | undefined>(undefined);
@@ -953,6 +963,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const sourceChanged = prevSourceId !== undefined && (prevSourceId !== nextSourceId || prevSourceRev !== nextSourceRev);
       const shouldBump = pendingEpochBumpRef.current || sourceChanged;
       pendingEpochBumpRef.current = false;
+      if (sourceChanged) {
+        bootRequestRef.current += 1;
+        bootInFlightRef.current = false;
+        const nextReady = !nextSource?.capabilities.account;
+        sessionReadyRef.current = nextReady;
+        setSessionReady(nextReady);
+      } else if (!nextSource?.capabilities.account) {
+        sessionReadyRef.current = true;
+        setSessionReady(true);
+      }
       accountRef.current.setGuestSource(nextSourceId);
       accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
       accountRef.current.setAccountFeatures(resolveAccountFeatures(nextSource));
@@ -968,6 +988,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     } else {
       pendingEpochBumpRef.current = false;
+      sessionReadyRef.current = true;
+      setSessionReady(true);
       accountRef.current.setGuestSource(null);
       accountRef.current.setAccountEnabled(true);
       accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
@@ -1156,10 +1178,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Run app_boot AFTER useLayoutEffect has updated guestSourceId & generation,
       // so setGuestSource cannot invalidate restoreSession when switching back to a logged-in source.
       readBootRef.current();
+    } else if (!sessionReady && !bootInFlightRef.current) {
+      if (!capabilities.account || sourceState === "unsupported") {
+        sessionReadyRef.current = true;
+        setSessionReady(true);
+      } else {
+        readBootRef.current();
+      }
     }
     prevSourceIdRef.current = nextId;
     prevSourceSigRef.current = activeSourceSig;
-  }, [sourceState, activeSource?.id, activeSourceSig]);
+  }, [sourceState, activeSource?.id, activeSourceSig, capabilities.account, sessionReady]);
 
   useEffect(() => claimSystemThemeOwner(), []);
 
@@ -1235,19 +1264,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [clearPersistTimer, writePersistNow]);
 
   useEffect(() => {
-    let request = 0;
+    let usedPreloaded = false;
     let active = true;
     const readBoot = () => {
-      const current = ++request;
+      const current = ++bootRequestRef.current;
+      bootInFlightRef.current = true;
       const generation = accountRef.current.generation();
-      const bootReq = current === 1
-        ? (takePreloadedBoot<Awaited<ReturnType<typeof api.boot>>>() ?? api.boot())
+      const bootReq = !usedPreloaded
+        ? ((usedPreloaded = true), takePreloadedBoot<Awaited<ReturnType<typeof api.boot>>>() ?? api.boot())
         : api.boot();
+      const finishBoot = () => {
+        if (!active || current !== bootRequestRef.current) return;
+        bootInFlightRef.current = false;
+        sessionReadyRef.current = true;
+        setSessionReady(true);
+      };
       void bootReq.then(async (r) => {
         while (resolveSourceReadyRef.current) {
           await sourceReadyPromiseRef.current;
         }
-        if (!active || current !== request) return;
+        if (!active || current !== bootRequestRef.current) return;
         if (accountRef.current.generation() === generation) {
           setSiteOrigin(r.base || "");
           accountRef.current.restoreSession(r.user && (r.user as User).id ? r.user as User : null, r.base || "", generation);
@@ -1258,7 +1294,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setStrictSecurityReady(true);
         }
         setCliRelaxed(!!r.cli_relaxed);
-      }).catch(() => { /* 离线也能用 */ });
+        finishBoot();
+      }).catch(() => {
+        /* 离线也能用 */
+        finishBoot();
+      });
     };
     readBootRef.current = readBoot;
     readBoot();
@@ -1270,6 +1310,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hg:proxy-changed", changed);
     return () => {
       active = false;
+      bootRequestRef.current += 1;
+      bootInFlightRef.current = false;
       readBootRef.current = () => {};
       window.removeEventListener("hg:line-changed", changed);
       window.removeEventListener("hg:proxy-changed", changed);
@@ -1551,8 +1593,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setSwipeEp = useCallback((on: boolean) => {
     setP((s) => ({ ...s, swipeEp: on }));
   }, []);
+  const nextPlaybackPrefsTs = (prev: Persist) => Math.max(Date.now(), (prev.playbackPrefsUpdatedAt ?? 0) + 1);
   const setPreferHevc = useCallback((on: boolean) => {
-    setP((s) => ({ ...s, preferHevc: on }));
+    setP((s) => s.preferHevc === on ? s : { ...s, preferHevc: on, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setBalanceVolume = useCallback((on: boolean) => {
     setP((s) => ({ ...s, balanceVolume: on }));
@@ -1576,18 +1619,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setP((s) => ({ ...s, enhanceStrength: normalizeEnhanceStrength(strength) ?? "standard" }));
   }, []);
   const setSkipIntroSecs = useCallback((secs: number) => {
-    setP((s) => ({ ...s, skipIntroSecs: clampSkipSecs(secs) }));
+    const next = clampSkipSecs(secs);
+    setP((s) => s.skipIntroSecs === next ? s : { ...s, skipIntroSecs: next, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setSkipOutroSecs = useCallback((secs: number) => {
-    setP((s) => ({ ...s, skipOutroSecs: clampSkipSecs(secs) }));
+    const next = clampSkipSecs(secs);
+    setP((s) => s.skipOutroSecs === next ? s : { ...s, skipOutroSecs: next, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setAutoplayMode = useCallback((autoplayMode: AutoplayMode) => {
-    setP((s) => s.autoplayMode === autoplayMode ? s : { ...s, autoplayMode });
+    setP((s) => s.autoplayMode === autoplayMode ? s : { ...s, autoplayMode, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setHlsAdFilter = useCallback((on: boolean) => {
-    setP((s) => ({ ...s, hlsAdFilter: on }));
+    setP((s) => s.hlsAdFilter === on ? s : { ...s, hlsAdFilter: on, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
     // Rust 侧不持久化该开关，默认关闭；把手势之外的每次变更都同步到媒体层。
     void api.hlsAdFilterSet(on).catch(() => { /* 浏览器预览无宿主时忽略 */ });
+  }, []);
+  const setPlaybackPrefsUpdatedAt = useCallback((ts: number) => {
+    if (!Number.isFinite(ts) || ts <= 0) return;
+    const clean = Math.floor(ts);
+    setP((s) => (s.playbackPrefsUpdatedAt ?? 0) >= clean ? s : { ...s, playbackPrefsUpdatedAt: clean });
   }, []);
   const setHoldSlowEnabled = useCallback((on: boolean) => {
     setP((s) => ({ ...s, holdSlowEnabled: on }));
@@ -1642,9 +1692,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loginOpen, setLoginOpen,
   }), [loginOpen, setLoginOpen]);
 
+  const effectiveSessionReady = sessionReady || !capabilities.account;
   const accountScopeValue = useMemo<AccountScopeState>(() => ({
-    accountScope: account.accountScope, accountGeneration: account.generation,
-  }), [account.accountScope, account.generation]);
+    accountScope: account.accountScope, accountGeneration: account.generation, sessionReady: effectiveSessionReady,
+  }), [account.accountScope, account.generation, effectiveSessionReady]);
 
   const accountValue = useMemo<AccountState>(() => ({
     user, setUser, setLoginOpen, logout,
@@ -1660,6 +1711,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addHistory: account.addHistory, clearHistory: account.clearHistory, removeHistory: account.removeHistory, mergePeerLibrary: account.mergePeerLibrary, mergePeerLibraries: account.mergePeerLibraries, exportSourceLibraries: account.exportSourceLibraries,
     sourceLibraryRevision: account.sourceLibraryRevision, readSourceLibrarySnapshot: account.readSourceLibrarySnapshot, removeOtherSourceFavorite: account.removeOtherSourceFavorite,
   }), [user, setUser, setLoginOpen, logout, account]);
+
+  const playbackPrefsUpdatedAt =
+    typeof p.playbackPrefsUpdatedAt === "number" && Number.isFinite(p.playbackPrefsUpdatedAt) && p.playbackPrefsUpdatedAt > 0
+      ? Math.floor(p.playbackPrefsUpdatedAt)
+      : (p.preferHevc !== DEFAULTS.preferHevc || p.skipIntroSecs > 0 || p.skipOutroSecs > 0 || p.hlsAdFilter || p.autoplayMode === "off" ? 1 : 0);
 
   const preferencesValue = useMemo<PreferencesState>(() => ({
     theme, themePreference, setTheme,
@@ -1678,6 +1734,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     skipOutroSecs: p.skipOutroSecs, setSkipOutroSecs,
     autoplayMode: p.autoplayMode, setAutoplayMode,
     hlsAdFilter: p.hlsAdFilter, setHlsAdFilter,
+    playbackPrefsUpdatedAt, setPlaybackPrefsUpdatedAt,
     holdSlowEnabled: p.holdSlowEnabled, setHoldSlowEnabled,
     hiddenPlaybackButtons: p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     oledGuard: p.oledGuard, setOledGuard,
@@ -1707,6 +1764,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     p.skipOutroSecs, setSkipOutroSecs,
     p.autoplayMode, setAutoplayMode,
     p.hlsAdFilter, setHlsAdFilter,
+    playbackPrefsUpdatedAt, setPlaybackPrefsUpdatedAt,
     p.holdSlowEnabled, setHoldSlowEnabled,
     p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     p.oledGuard, setOledGuard,
@@ -1727,13 +1785,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...navigationValue,
     activateSourceAndPush,
     ...accountValue,
+    sessionReady: effectiveSessionReady,
     ...loginModalValue,
     ...playbackChromeValue,
     ...playbackAudioValue,
     ...sourceStateValue,
     get history() { return getHistorySnapshot(); },
     get toasts() { return toastList; }, toast,
-  }), [preferencesValue, searchHistoryValue, navigationValue, activateSourceAndPush, accountValue, loginModalValue, playbackChromeValue, playbackAudioValue, sourceStateValue, toast]);
+  }), [preferencesValue, searchHistoryValue, navigationValue, activateSourceAndPush, accountValue, effectiveSessionReady, loginModalValue, playbackChromeValue, playbackAudioValue, sourceStateValue, toast]);
 
   return (
     <SourceStateCtx.Provider value={sourceStateValue}>

@@ -5,7 +5,7 @@ import {
 } from "../../shared/api/api";
 import { formatApiErrorReason, formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
 import { clearCredential } from "../../shared/model/accountData";
-import { useToast } from "../../shared/model/store";
+import { useSourceState, useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -181,8 +181,17 @@ export default function SourceManager({
     }),
     [locale],
   );
+  const { sourceState: providerSourceState } = useSourceState();
+  const providerSnapshot = providerSourceState === "unsupported" ? null : providerSourceState;
+  const providerSnapshotRef = useRef(providerSnapshot);
+  providerSnapshotRef.current = providerSnapshot;
   const toast = useToast();
-  const [state, setState] = useState<SourceStateSnapshot | null>(null);
+  const [state, setState] = useState<SourceStateSnapshot | null>(() => providerSnapshot);
+  useEffect(() => {
+    if (providerSnapshot) {
+      setState(prev => mergeSourceCatalogSnapshot(prev, providerSnapshot));
+    }
+  }, [providerSnapshot]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionId, setActionId] = useState("");
@@ -275,7 +284,7 @@ export default function SourceManager({
 
   useEffect(() => {
     if (open) {
-      void load();
+      if (!providerSnapshotRef.current) void load();
       void loadCookieOverview();
     } else {
       setScanOpen(false);
@@ -382,10 +391,6 @@ export default function SourceManager({
     || (sourceFilter === "multi" && organization.groups.length < 2) ? "all" : sourceFilter;
   const validFilterIds = useMemo(() => filterGroups.ids.filter(id => organization.groups.some(g => g.id === id)),
     [filterGroups, organization.groups]);
-
-  useEffect(() => {
-    if (open && state?.sources?.length) primeCachedSourceIcons(state.sources);
-  }, [open, state?.sources]);
   const importSelection = importGroups ?? (activeFilter.startsWith("group-")
     ? { ids: [activeFilter], name: "" } : EMPTY_GROUP_SELECTION);
   const assignImportedToGroup = (ids: readonly string[], selection: GroupSelection) => {
@@ -693,6 +698,9 @@ export default function SourceManager({
     () => (visibleSources.length > visibleLimit ? visibleSources.slice(0, visibleLimit) : visibleSources),
     [visibleSources, visibleLimit],
   );
+  useEffect(() => {
+    if (open && renderedSources.length) primeCachedSourceIcons(renderedSources);
+  }, [open, renderedSources]);
   const hasMoreSources = visibleSources.length > visibleLimit;
 
   useEffect(() => {
@@ -1300,7 +1308,7 @@ export default function SourceManager({
           {showFilterSelect && (
             <div className="flex items-center flex-wrap gap-2">
               <SourceSelect ref={sourceFilterRef} label={tr("source.filterVideoSources")}
-                value={activeFilter} onChange={setSourceFilter} className="flex-1" groups={[
+                value={activeFilter} onChange={setSourceFilter} className="flex-1 min-w-[168px]" groups={[
                   { options: [
                     { value: "all", label: tr("common.all") },
                     { value: "pinned", label: tr("source.pinned") },

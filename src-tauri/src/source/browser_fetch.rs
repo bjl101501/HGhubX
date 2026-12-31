@@ -323,6 +323,10 @@ const MAX_LIVE_BROWSER_SESSIONS: usize = 2;
 static LIVE_SESSIONS_LRU: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+/// Fast-path atomic guard so `clear_all_if_active` skips platform IPC/FFI/fs teardown when
+/// no browser-fetch session has been created since startup or the last `clear_all`.
+static ANY_SESSION_TOUCHED: AtomicBool = AtomicBool::new(false);
+
 #[cfg(any(target_os = "android", test))]
 struct AndroidPendingFetch {
     token: String,
@@ -1447,6 +1451,7 @@ pub(crate) fn finalize_response(
 }
 
 fn session_for_source(source_id: &str) -> Arc<SourceSession> {
+    ANY_SESSION_TOUCHED.store(true, Ordering::Release);
     let mut guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, weak| weak.strong_count() > 0);
     if let Some(existing) = guard.get(source_id).and_then(Weak::upgrade) {
@@ -1621,6 +1626,7 @@ fn is_live_session(source_id: &str) -> bool {
 }
 
 fn touch_live_session_and_evict(source_id: &str) {
+    ANY_SESSION_TOUCHED.store(true, Ordering::Release);
     let evict_ids: Vec<String> = {
         let mut lru = LIVE_SESSIONS_LRU.lock().unwrap_or_else(|e| e.into_inner());
         lru.insert(source_id.to_string(), Instant::now());
@@ -1674,6 +1680,13 @@ pub(crate) fn clear_if_touched(app: Option<&tauri::AppHandle>, source_id: &str) 
     }
 }
 
+pub(crate) fn clear_all_if_active(app: Option<&tauri::AppHandle>) {
+    if !ANY_SESSION_TOUCHED.load(Ordering::Acquire) {
+        return;
+    }
+    clear_all(app);
+}
+
 pub(crate) fn clear_for_source(app: Option<&tauri::AppHandle>, source_id: &str) {
     invalidate_session_state(source_id);
     #[cfg(any(all(desktop, not(target_env = "ohos")), target_os = "android"))]
@@ -1710,6 +1723,13 @@ pub(crate) fn clear_for_source(app: Option<&tauri::AppHandle>, source_id: &str) 
 }
 
 pub(crate) fn clear_all(app: Option<&tauri::AppHandle>) {
+    let has_in_flight = SOURCE_SESSIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter_map(Weak::upgrade)
+        .any(|s| s.in_flight.load(Ordering::Acquire) > 0);
+    ANY_SESSION_TOUCHED.store(has_in_flight, Ordering::Release);
     invalidate_all_session_states();
     #[cfg(any(all(desktop, not(target_env = "ohos")), target_os = "android"))]
     let handle = app.cloned().or_else(app_handle);
@@ -1977,6 +1997,7 @@ async fn driver_navigate(
     cancel_flag: &AtomicBool,
     cancel_notify: &tokio::sync::Notify,
 ) -> Result<DriverNavResult, String> {
+    ANY_SESSION_TOUCHED.store(true, Ordering::Release);
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
         run_cancellable(

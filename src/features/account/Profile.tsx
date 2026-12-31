@@ -2509,7 +2509,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               </div>
             )}
             {tab === "fav" && !favoriteStateUnknown && (hasActiveFavItems || favSourceSelect) && (
-              <div className="mt-2.5 shrink-0 flex items-center gap-2">
+              <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2">
                 {favSourceSelect}
                 {hasActiveFavItems && (
                   <LocalSearchInput
@@ -2519,7 +2519,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     placeholder={tr("account.filterLoadedItemsPending")}
                     ariaLabel={tr("account.filterLoadedItems")}
                     clearLabel={tr("common.clearFilter")}
-                    className={favSourceSelect ? "flex-1 min-w-0" : undefined}
+                    className="flex-1 min-w-[180px] max-w-full"
                     data-library-search=""
                   />
                 )}

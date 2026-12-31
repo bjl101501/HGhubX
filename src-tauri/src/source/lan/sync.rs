@@ -260,6 +260,8 @@ pub struct LanSourceOrgEntry {
 #[serde(rename_all = "camelCase", default)]
 pub struct LanPlaybackPrefsPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prefer_hevc: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_line: Option<bool>,
@@ -334,6 +336,8 @@ pub struct LanDanmakuConfigPayload {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LanNetworkProxyPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -623,7 +627,7 @@ pub(crate) fn sanitize_legacy_sync_data(data: TvSyncData, store: &SourceStore) -
         paused: p.paused,
         hide_untagged: p.hide_untagged,
     });
-    let active_id = store.snapshot().active_source_id;
+    let active_id = store.active_source_id();
     let line_base = data
         .line_base
         .as_deref()
@@ -686,7 +690,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    if apply_global_side_effects && store.snapshot().active_source_id.as_deref() == Some(source_id) {
+    if apply_global_side_effects && store.active_source_id().as_deref() == Some(source_id) {
         let current = crate::net::base();
         if !current.is_empty() {
             if let Ok(parsed) = crate::network_policy::parse_target(&current) {
@@ -890,6 +894,7 @@ pub(crate) fn sanitize_lan_sync_payload(
             valid
         });
         LanPlaybackPrefsPayload {
+            updated_at: p.updated_at,
             prefer_hevc: p.prefer_hevc,
             auto_line: p.auto_line,
             line_by_source,
@@ -956,11 +961,13 @@ pub(crate) fn sanitize_lan_sync_payload(
                 }
                 let normalized = crate::proxy::normalize_proxy(raw_url).ok()?;
                 Some(LanNetworkProxyPayload {
+                    updated_at: proxy.updated_at,
                     mode: mode.as_str().into(),
                     url: Some(normalized),
                 })
             }
             crate::proxy::Mode::System | crate::proxy::Mode::Off => Some(LanNetworkProxyPayload {
+                updated_at: proxy.updated_at,
                 mode: mode.as_str().into(),
                 url: None,
             }),
@@ -1068,10 +1075,10 @@ pub(crate) async fn import_source_package_local(
 
     let sig_info = verify_package(&pkg, store.allow_untrusted())?;
     invoke_source_init(store.clone(), Arc::clone(&pkg), true).await?;
-    let prev_active = store.snapshot().active_source_id;
+    let prev_active = store.active_source_id();
     let summary = store.install(pkg, sig_info, activate_if_none)?;
     if apply_runtime_side_effects {
-        crate::source::browser_fetch::clear_for_source(None, &summary.id);
+        crate::source::browser_fetch::clear_if_touched(None, &summary.id);
     }
     if apply_runtime_side_effects && (prev_active.is_none() && summary.active || prev_active.as_deref() == Some(summary.id.as_str())) {
         crate::source::runtime::cancel_active_source_calls();

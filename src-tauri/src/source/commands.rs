@@ -12,7 +12,7 @@ use super::runtime::{
     invoke_source_for_check_origin, invoke_source_init, is_non_retryable_origin_error,
 };
 use super::share_link::emit_transfer_progress;
-use super::store::{CatalogSourceRecord, InstalledSourceSummary, SourceStateSnapshot};
+use super::store::{CatalogSourceRecord, InstalledSourceSummary, SharedSourceStateSnapshot};
 use super::subscription::{
     build_maccms_package, parse_subscription, probe_maccms_channels, probe_maccms_site,
     SubscriptionPreview, SubscriptionProbeResult, SubscriptionSiteInput, MAX_SUBSCRIPTION_ITEMS,
@@ -318,8 +318,8 @@ pub(crate) async fn import_source_raw(
 }
 
 #[tauri::command]
-pub async fn source_state() -> Result<SourceStateSnapshot, String> {
-    Ok(store_arc().snapshot())
+pub async fn source_state() -> Result<SharedSourceStateSnapshot, String> {
+    Ok(store_arc().snapshot_shared())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -585,12 +585,12 @@ async fn import_arc_packages(
 
     if !imported.is_empty() {
         for summary in &imported {
-            super::browser_fetch::clear_for_source(Some(app), &summary.id);
+            super::browser_fetch::clear_if_touched(Some(app), &summary.id);
         }
         sync_active_source_side_effects(true).await;
     }
     emit_transfer_progress(app, "import", "installing", total, total, Some(100));
-    let active_source_id = store.snapshot().active_source_id;
+    let active_source_id = store.active_source_id();
     Ok(SourceResolveResult::BundleImported {
         imported,
         failed,
@@ -688,12 +688,7 @@ async fn resolve_import_raw(
     activate: bool,
 ) -> Result<SourceResolveResult, String> {
     emit_transfer_progress(app, "import", "parsing", 0, 0, None);
-    let installed_ids: HashSet<String> = store_arc()
-        .snapshot()
-        .sources
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
+    let installed_ids = store_arc().installed_ids();
     let parsed = tokio::task::spawn_blocking(move || -> Result<ParsedImportPayload, String> {
         let text = raw.as_str();
         if let Some(preview) = parse_subscription(text, &installed_ids)? {
@@ -736,7 +731,7 @@ async fn resolve_import_raw(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
-    super::browser_fetch::clear_for_source(Some(app), &summary.id);
+    super::browser_fetch::clear_if_touched(Some(app), &summary.id);
     sync_active_source_side_effects(true).await;
     Ok(SourceResolveResult::Imported { summary: Box::new(summary) })
 }
@@ -759,12 +754,7 @@ pub async fn source_preview_import(
     let source_host = extract_source_host(&input);
     let raw = Arc::new(resolve_raw_input_with_progress(&input, Some(&app)).await?);
     emit_transfer_progress(&app, "import", "parsing", 0, 0, None);
-    let installed_ids: HashSet<String> = store_arc()
-        .snapshot()
-        .sources
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
+    let installed_ids = store_arc().installed_ids();
     let parsed = tokio::task::spawn_blocking(move || -> Result<ParsedImportPayload, String> {
         let text = raw.as_str();
         if let Some(preview) = parse_subscription(text, &installed_ids)? {
@@ -1097,7 +1087,7 @@ pub async fn source_import_subscription(
     }
 
     sync_active_source_side_effects(true).await;
-    let active_source_id = store.snapshot().active_source_id;
+    let active_source_id = store.active_source_id();
     Ok(SubscriptionImportOutcome {
         imported,
         failed,
@@ -1113,27 +1103,25 @@ async fn sync_active_source_side_effects(clear_images: bool) {
         crate::media::clear_stream_caches();
     }
     let origin = active_default_origin();
-    let _ = tokio::task::spawn_blocking(move || {
-        crate::net::sync_base_for_source(&origin, false);
-    })
-    .await;
+    // `sync_base_for_source` reads the in-memory `line.json` cache (zero disk I/O).
+    crate::net::sync_base_for_source(&origin, false);
+    super::runtime::prewarm_active_source(store_arc());
 }
 
 #[tauri::command]
 pub async fn source_activate(
     app: tauri::AppHandle,
     id: Option<String>,
-) -> Result<SourceStateSnapshot, String> {
+) -> Result<SharedSourceStateSnapshot, String> {
     let started = Instant::now();
-    let prev_active = active_source_id();
     let store = store_arc();
-    let snap = tokio::task::spawn_blocking(move || store.activate(id))
+    let (snap, changed) = tokio::task::spawn_blocking(move || store.activate_shared_with_change(id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     let stored = Instant::now();
-    let changed = snap.active_source_id.as_deref().unwrap_or("") != prev_active.as_str();
     let browser_clear_returned = if changed {
-        super::browser_fetch::clear_all(Some(&app));
+        super::runtime::cancel_active_source_calls();
+        super::browser_fetch::clear_all_if_active(Some(&app));
         let ts = Instant::now();
         sync_active_source_side_effects(false).await;
         ts
@@ -1160,21 +1148,21 @@ pub async fn source_rollback(id: String) -> Result<InstalledSourceSummary, Strin
     let res = tokio::task::spawn_blocking(move || store.rollback(&id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
-    super::browser_fetch::clear_for_source(None, &res.id);
+    super::browser_fetch::clear_if_touched(None, &res.id);
     sync_active_source_side_effects(true).await;
     Ok(res)
 }
 
 #[tauri::command]
-pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceStateSnapshot, String> {
+pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SharedSourceStateSnapshot, String> {
     use tauri::Manager;
     let store = store_arc();
     let session = app
         .try_state::<Arc<crate::session::SessionStore>>()
         .map(|s| Arc::clone(&*s));
     let removed_id = id.clone();
-    let (snap, removed) = tokio::task::spawn_blocking(move || -> Result<(SourceStateSnapshot, bool), String> {
-        let snap = store.remove(&id)?;
+    let (snap, removed) = tokio::task::spawn_blocking(move || -> Result<(SharedSourceStateSnapshot, bool), String> {
+        let snap = store.remove_shared(&id)?;
         let removed = !snap.sources.iter().any(|s| s.id == id);
         if removed {
             if let Some(session) = session {
@@ -1186,7 +1174,7 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     if removed {
-        super::browser_fetch::clear_for_source(Some(&app), &removed_id);
+        super::browser_fetch::clear_if_touched(Some(&app), &removed_id);
         let _ = super::clearance::clear_all_for_source(&removed_id);
         emit_source_cookies_updated(&app, Some(&removed_id), false, 0, 0);
     }
@@ -1198,21 +1186,16 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
 pub async fn source_remove_many(
     app: tauri::AppHandle,
     ids: Vec<String>,
-) -> Result<SourceStateSnapshot, String> {
+) -> Result<SharedSourceStateSnapshot, String> {
     use tauri::Manager;
     let store = store_arc();
     let session = app
         .try_state::<Arc<crate::session::SessionStore>>()
         .map(|s| Arc::clone(&*s));
     let removed_ids = ids.clone();
-    let snap = tokio::task::spawn_blocking(move || -> Result<SourceStateSnapshot, String> {
-        let mut before_ids: HashSet<String> = store
-            .snapshot()
-            .sources
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        let (snap, _) = store.remove_many(&ids)?;
+    let snap = tokio::task::spawn_blocking(move || -> Result<SharedSourceStateSnapshot, String> {
+        let mut before_ids = store.installed_ids();
+        let (snap, _) = store.remove_many_shared(&ids)?;
         if let Some(session) = session {
             let remaining: HashSet<&str> = snap.sources.iter().map(|s| s.id.as_str()).collect();
             for id in &ids {
@@ -1226,7 +1209,7 @@ pub async fn source_remove_many(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     for removed_id in &removed_ids {
-        super::browser_fetch::clear_for_source(Some(&app), removed_id);
+        super::browser_fetch::clear_if_touched(Some(&app), removed_id);
         let _ = super::clearance::clear_all_for_source(removed_id);
     }
     if !removed_ids.is_empty() {
@@ -1237,9 +1220,9 @@ pub async fn source_remove_many(
 }
 
 #[tauri::command]
-pub async fn source_set_allow_untrusted(allow: bool) -> Result<SourceStateSnapshot, String> {
+pub async fn source_set_allow_untrusted(allow: bool) -> Result<SharedSourceStateSnapshot, String> {
     let store = store_arc();
-    tokio::task::spawn_blocking(move || store.set_allow_untrusted(allow))
+    tokio::task::spawn_blocking(move || store.set_allow_untrusted_shared(allow))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
 }
@@ -1332,11 +1315,12 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                     Err(e) => { last_err = e; continue; }
                 };
                 if !store.is_newer_than_installed(&id, &candidate.manifest.version) {
-                    let snap = store.snapshot();
+                    let snap = store.snapshot_shared();
                     let summary = snap
                         .sources
-                        .into_iter()
+                        .iter()
                         .find(|s| s.id == id)
+                        .cloned()
                         .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
                     return Ok(SourceUpdateOutcome {
                         updated: false,
@@ -1355,17 +1339,15 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                 let summary = tokio::task::spawn_blocking(move || install_store.install(candidate, sig_info, false))
                     .await
                     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
-                super::browser_fetch::clear_for_source(None, &id);
+                super::browser_fetch::clear_if_touched(None, &id);
                 if summary.active {
                     super::runtime::cancel_active_source_calls();
                     crate::media::clear_caches();
                     if origins_changed || crate::net::base().is_empty() {
                         let origin = active_default_origin();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            crate::net::sync_base_for_source(&origin, false);
-                        })
-                        .await;
+                        crate::net::sync_base_for_source(&origin, false);
                     }
+                    super::runtime::prewarm_active_source(store.clone());
                 }
                 return Ok(SourceUpdateOutcome {
                     updated: true,
@@ -1605,12 +1587,7 @@ pub async fn source_cookie_list_all(
 ) -> Result<Vec<super::clearance::SourceCookieOverviewItem>, String> {
     let store = store_arc();
     tokio::task::spawn_blocking(move || {
-        let sources: Vec<(String, String)> = store
-            .snapshot()
-            .sources
-            .into_iter()
-            .map(|s| (s.id, s.name))
-            .collect();
+        let sources = store.installed_id_names();
         Ok(super::clearance::list_all_source_cookie_statuses(&sources))
     })
     .await
@@ -1935,19 +1912,7 @@ pub(crate) fn active_origins() -> Vec<String> {
 }
 
 pub(crate) fn installed_source_origins() -> Vec<(String, Vec<String>)> {
-    store_arc()
-        .snapshot()
-        .sources
-        .into_iter()
-        .map(|s| {
-            let origins = s
-                .origins
-                .into_iter()
-                .filter(|o| !super::manifest::is_wildcard_origin(o))
-                .collect();
-            (s.id, origins)
-        })
-        .collect()
+    store_arc().installed_fixed_origins()
 }
 
 pub(crate) fn active_allowed_origins() -> Vec<String> {
@@ -2033,16 +1998,9 @@ pub(crate) fn accepts_persisted_line(
     let active_origins: Vec<String> = active.fixed_origins.iter().map(normalize).collect();
     let inactive_origins: Vec<String> = if boot && saved_source_id.is_none() {
         store_arc()
-            .snapshot()
-            .sources
-            .into_iter()
-            .filter(|s| s.id != *active_id)
-            .flat_map(|s| {
-                s.origins
-                    .into_iter()
-                    .filter(|o| !super::manifest::is_wildcard_origin(o))
-                    .map(|o| normalize(&o))
-            })
+            .inactive_fixed_origins(active_id)
+            .iter()
+            .map(normalize)
             .collect()
     } else {
         Vec::new()

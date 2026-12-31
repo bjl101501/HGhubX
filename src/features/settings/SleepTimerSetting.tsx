@@ -91,8 +91,8 @@ export default function SleepTimerSetting() {
   return (
     <div className="ios-settings-row flex-wrap sleep-timer-setting-row">
       <span className="ios-setting-icon" aria-hidden="true"><IMoon size={16} /></span>
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex-1 min-w-[140px]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
           <span className="text-[14px] text-on">{tr("sleepTimer.title")}</span>
           {sleep.mode !== "off" && (
             <span className="sleep-timer-live-pill">
@@ -107,7 +107,7 @@ export default function SleepTimerSetting() {
           type="button"
           variant="secondary"
           onClick={handleExtend}
-          className={isMobile ? "min-h-10 px-3 text-[12px] font-semibold shrink-0" : "min-h-8 px-2.5 text-[12px] font-semibold shrink-0"}
+          className={isMobile ? "min-h-11 px-3 text-[12px] font-semibold shrink-0" : "min-h-8 px-2.5 text-[12px] font-semibold shrink-0"}
         >
           {tr("sleepTimer.extend15")}
         </Button>

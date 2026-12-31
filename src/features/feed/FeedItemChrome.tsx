@@ -57,7 +57,7 @@ export function FeedTagGatePending({ active, error, recoveryKey, onRetry }: {
     {error ? <>
       <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
       <Button onClick={onRetry} className="min-h-11 bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
-      <ErrorRecoveryActions variant="overlay" siteAccessOnly error={error} onSiteAccessResolved={onRetry} recoveryKey={recoveryKey} />
+      <ErrorRecoveryActions variant="overlay" siteAccessOnly compact error={error} onSiteAccessResolved={onRetry} recoveryKey={recoveryKey} />
     </> : active && <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />}
   </div>;
 }

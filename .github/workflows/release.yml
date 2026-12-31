@@ -824,7 +824,7 @@ jobs:
       notify_tag: ${{ steps.announcement.outputs.tag }}
     name: Publish GitHub Release
     needs: [preflight, windows, android, macos, linux, ios, harmonyos, sign-desktop-update]
-    # [fork-ext] iOS/HarmonyOS 失败不阻断；手选 platforms=windows 发版时允许其余平台 skipped
+    # [fork-ext] iOS/HarmonyOS 失败、被调度取消或跳过不阻断；手选 platforms=windows 发版时允许其余平台 skipped
     if: >-
       always() &&
       !cancelled() &&
@@ -835,8 +835,8 @@ jobs:
       (needs.android.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.android.result == 'skipped')) &&
       (needs.macos.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.macos.result == 'skipped')) &&
       (needs.linux.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.linux.result == 'skipped')) &&
-      (needs.ios.result == 'success' || needs.ios.result == 'failure' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.ios.result == 'skipped')) &&
-      (needs.harmonyos.result == 'success' || needs.harmonyos.result == 'failure' || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && needs.harmonyos.result == 'skipped'))
+      contains(fromJSON('["success","failure","cancelled","skipped"]'), needs.ios.result) &&
+      contains(fromJSON('["success","failure","cancelled","skipped"]'), needs.harmonyos.result)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

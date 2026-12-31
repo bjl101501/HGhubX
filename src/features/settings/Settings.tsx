@@ -781,7 +781,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <span className="ios-setting-icon" aria-hidden="true"><IClock size={16} /></span>
               <span>{tr("settings.subhead.playbackCore")}</span>
             </div>
-            <div className="ios-settings-row">
+            <div className="ios-settings-row ios-select-row">
               <span className="ios-setting-icon"><IClock size={16} /></span>
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{tr("settings.fixedPlaybackSpeed")}</div>
@@ -790,6 +790,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <SourceSelect
                 inline
                 align="end"
+                className="ios-select-control"
                 label={tr("settings.fixedPlaybackSpeed")}
                 value={String(playbackRate)}
                 groups={FIXED_PLAYBACK_RATE_GROUPS}

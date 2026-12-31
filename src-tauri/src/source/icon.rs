@@ -122,33 +122,13 @@ fn read_disk_entry(dir: &Path, origin: &str, now: u64) -> Option<MemIconEntry> {
     entry.is_fresh(now).then_some(entry)
 }
 
-fn read_cached_entry(origin: &str, now: u64) -> Option<MemIconEntry> {
-    if let Ok(guard) = MEM_CACHE.read() {
-        if let Some(entry) = guard.get(origin) {
-            if entry.is_fresh(now) {
-                return Some(entry.clone());
-            }
-        }
-    }
-    let dir = ICON_DIR.read().ok()?.clone()?;
-    let entry = read_disk_entry(&dir, origin, now)?;
-    if let Ok(mut guard) = MEM_CACHE.write() {
-        guard.insert(origin.to_string(), entry.clone());
-    }
-    Some(entry)
+fn read_mem_entry(origin: &str, now: u64) -> Option<MemIconEntry> {
+    let guard = MEM_CACHE.read().ok()?;
+    let entry = guard.get(origin)?;
+    entry.is_fresh(now).then(|| entry.clone())
 }
 
-fn write_cached_entry(origin: &str, data_uri: Option<String>, now: u64) {
-    let entry = MemIconEntry {
-        data_uri: data_uri.clone(),
-        fetched_at_unix: now,
-    };
-    if let Ok(mut guard) = MEM_CACHE.write() {
-        guard.insert(origin.to_string(), entry);
-    }
-    let Some(path) = disk_path_for(origin) else {
-        return;
-    };
+fn write_disk_entry(path: &Path, data_uri: Option<String>, now: u64) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -162,9 +142,22 @@ fn write_cached_entry(origin: &str, data_uri: Option<String>, now: u64) {
     };
     let tmp = path.with_extension("json.tmp");
     if fs::write(&tmp, &bytes).is_ok() {
-        if fs::rename(&tmp, &path).is_err() {
+        if fs::rename(&tmp, path).is_err() {
             let _ = fs::remove_file(&tmp);
         }
+    }
+}
+
+fn store_mem_and_schedule_disk(origin: &str, data_uri: Option<String>, now: u64) {
+    let entry = MemIconEntry {
+        data_uri: data_uri.clone(),
+        fetched_at_unix: now,
+    };
+    if let Ok(mut guard) = MEM_CACHE.write() {
+        guard.insert(origin.to_string(), entry);
+    }
+    if let Some(path) = disk_path_for(origin) {
+        let _ = tokio::task::spawn_blocking(move || write_disk_entry(&path, data_uri, now));
     }
 }
 
@@ -452,8 +445,22 @@ async fn fetch_origin_icon(origin: &str) -> Option<String> {
 async fn resolve_origin_icon(origin: String, force: bool) -> Option<String> {
     let now = now_unix();
     if !force {
-        if let Some(hit) = read_cached_entry(&origin, now) {
+        if let Some(hit) = read_mem_entry(&origin, now) {
             return hit.data_uri;
+        }
+        if let Some(dir) = ICON_DIR.read().ok().and_then(|g| g.clone()) {
+            let origin_disk = origin.clone();
+            let disk_hit = tokio::task::spawn_blocking(move || read_disk_entry(&dir, &origin_disk, now))
+                .await
+                .ok()
+                .flatten();
+            if let Some(entry) = disk_hit {
+                let uri = entry.data_uri.clone();
+                if let Ok(mut guard) = MEM_CACHE.write() {
+                    guard.insert(origin, entry);
+                }
+                return uri;
+            }
         }
     }
     let cell = {
@@ -472,7 +479,7 @@ async fn resolve_origin_icon(origin: String, force: bool) -> Option<String> {
         .get_or_init(|| async move {
             let _permit = FETCH_GATE.acquire().await.ok()?;
             let fetched = fetch_origin_icon(&origin_for_task).await;
-            write_cached_entry(&origin_for_task, fetched.clone(), now_unix());
+            store_mem_and_schedule_disk(&origin_for_task, fetched.clone(), now_unix());
             fetched
         })
         .await

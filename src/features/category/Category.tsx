@@ -31,6 +31,12 @@ import {
   getFreshChannelSnapshot,
   writeChannelSnapshot,
 } from "./channelCache";
+import {
+  deleteCategoryOverviewSnapshot,
+  readCategoryOverviewSnapshot,
+  writeCategoryPreviewEntry,
+  writeCategoryRuntimeCategories,
+} from "./categoryOverviewCache";
 import { createPreviewVerificationGate, DIRECTORY } from "./previewVerificationGate";
 
 export const CHANNELS: readonly { cate: string; name: string; Icon: typeof IFilm }[] = [];
@@ -281,20 +287,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const { push } = useNavigationActions();
   const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
   const { lineEpoch, activeSource, capabilities } = useSourceState();
-  const { accountScope, accountGeneration } = useAccountScope();
-  const [previews, setPreviews] = useState<PreviewSnapshot>(() => ({ scope: "", byChannel: new Map() }));
-  const mounted = useRef(false);
-  const lastLoadedScope = useRef("");
-  const pending = useRef(new Set<string>());
-  const queuedPreviewsRef = useRef(new Set<string>());
-  const automaticPreviewScopesRef = useRef(new Set<string>());
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const loadedKeysRef = useRef(new Set<string>());
-  const shelfNodesRef = useRef(new Map<string, HTMLElement>());
-  const shelfChannelMapRef = useRef(new Map<string, ResolvedChannel | undefined>());
-  const observerRef = useRef<IntersectionObserver | null>(null);
-
+  const { accountScope, accountGeneration, sessionReady } = useAccountScope();
   const declaredShortcuts = useMemo(
     () => (capabilities.catalog.categories ? (activeSource?.catalog?.shortcuts ?? []) : []),
     [activeSource?.catalog?.shortcuts, capabilities.catalog.categories],
@@ -335,6 +328,47 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     activeSource?.id, activeSource?.version, activeSource?.installedAt,
     accountScope, accountRevision, lineEpoch, channelSignature, showDefaultPosts,
   ]);
+  const runtimeCategoriesScope = JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountRevision, lineEpoch,
+  ]);
+  const lastAccountColon = accountScope.lastIndexOf(":");
+  const rawUserKey = lastAccountColon > 0 ? accountScope.slice(0, lastAccountColon) : accountScope;
+  const userKey = rawUserKey === "guest" || rawUserKey.startsWith("guest:") ? "guest" : rawUserKey;
+  const overviewCacheKey = activeSource?.id
+    ? JSON.stringify([
+        activeSource.id, activeSource.version, activeSource.installedAt,
+        userKey, channelSignature, showDefaultPosts,
+      ])
+    : "";
+  const overviewCacheKeyRef = useRef(overviewCacheKey);
+  overviewCacheKeyRef.current = overviewCacheKey;
+  const mountLineEpochRef = useRef(lineEpoch);
+  useEffect(() => {
+    if (lineEpoch !== mountLineEpochRef.current && overviewCacheKeyRef.current) {
+      deleteCategoryOverviewSnapshot(overviewCacheKeyRef.current);
+    }
+  }, [lineEpoch]);
+
+  const [initialOverview] = useState(() =>
+    sessionReady && overviewCacheKey ? readCategoryOverviewSnapshot(overviewCacheKey) : null
+  );
+  const [previews, setPreviews] = useState<PreviewSnapshot>(() =>
+    initialOverview && initialOverview.byChannel.size > 0
+      ? { scope: previewScope, byChannel: new Map(initialOverview.byChannel) }
+      : { scope: "", byChannel: new Map() }
+  );
+  const mounted = useRef(false);
+  const lastLoadedScope = useRef(initialOverview && initialOverview.byChannel.size > 0 ? previewScope : "");
+  const pending = useRef(new Set<string>());
+  const queuedPreviewsRef = useRef(new Set<string>());
+  const automaticPreviewScopesRef = useRef(new Set<string>());
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const loadedKeysRef = useRef(new Set<string>(initialOverview ? initialOverview.byChannel.keys() : []));
+  const shelfNodesRef = useRef(new Map<string, HTMLElement>());
+  const shelfChannelMapRef = useRef(new Map<string, ResolvedChannel | undefined>());
+  const observerRef = useRef<IntersectionObserver | null>(null);
+
   const scopeRef = useRef(previewScope);
   scopeRef.current = previewScope;
   const gate = useMemo(createPreviewVerificationGate, [previewScope, serializePreviews]);
@@ -354,6 +388,13 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       || pending.current.has(inFlightKey) || (waiting && waiting.target !== key)) return;
     const publish = (entry: PreviewEntry) => {
       if (!mounted.current || scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return;
+      if (!entry.loading && !entry.error && overviewCacheKeyRef.current) {
+        writeCategoryPreviewEntry(overviewCacheKeyRef.current, key, {
+          loading: false,
+          ...(entry.videos !== undefined ? { videos: entry.videos } : {}),
+          ...(entry.posts !== undefined ? { posts: entry.posts } : {}),
+        });
+      }
       setPreviews(previous => {
         if (scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return previous;
         const byChannel = previous.scope === previewScope ? new Map(previous.byChannel) : new Map<string, PreviewEntry>();
@@ -433,11 +474,18 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   }, []);
 
   useEffect(() => {
-    if (!active || paused) return;
+    if (!active || !sessionReady || paused) return;
     const queue = queuedPreviewsRef.current;
     if (lastLoadedScope.current !== previewScope) {
       lastLoadedScope.current = previewScope;
       loadedKeysRef.current.clear();
+      if (overviewCacheKey && lineEpoch === mountLineEpochRef.current) {
+        const cached = readCategoryOverviewSnapshot(overviewCacheKey);
+        if (cached && cached.byChannel.size > 0) {
+          for (const k of cached.byChannel.keys()) loadedKeysRef.current.add(k);
+          setPreviews({ scope: previewScope, byChannel: new Map(cached.byChannel) });
+        }
+      }
     }
     const channelMap = new Map<string, ResolvedChannel | undefined>();
     channels.forEach((c) => { channelMap.set(c.id, c); });
@@ -480,15 +528,18 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       observer.disconnect();
       if (observerRef.current === observer) observerRef.current = null;
     };
-  }, [active, paused, previewScope, channels, showDefaultPosts, drainPreviews]);
+  }, [active, sessionReady, paused, previewScope, overviewCacheKey, lineEpoch, channels, showDefaultPosts, drainPreviews]);
 
-  const runtimeCategoriesScope = JSON.stringify([
-    activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountGeneration(), lineEpoch,
-  ]);
   const runtimeCategoriesScopeRef = useRef(runtimeCategoriesScope);
   runtimeCategoriesScopeRef.current = runtimeCategoriesScope;
-  const [runtimeCategoriesState, setRuntimeCategoriesState] = useState<{ scope: string; items: SourceCategory[] } | null>(null);
-  const runtimeCategoriesLoadedScope = useRef("");
+  const [runtimeCategoriesState, setRuntimeCategoriesState] = useState<{ scope: string; items: SourceCategory[] } | null>(() =>
+    initialOverview && initialOverview.runtimeCategories !== null
+      ? { scope: runtimeCategoriesScope, items: initialOverview.runtimeCategories }
+      : null
+  );
+  const runtimeCategoriesLoadedScope = useRef(
+    initialOverview && initialOverview.runtimeCategories !== null ? runtimeCategoriesScope : ""
+  );
   const runtimeCategoriesPendingScope = useRef("");
   const runtimeCategories =
     capabilities.catalog.categories && runtimeCategoriesState?.scope === runtimeCategoriesScope
@@ -508,10 +559,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
       gate.succeeded(DIRECTORY);
       runtimeCategoriesLoadedScope.current = scope;
-      setRuntimeCategoriesState({
-        scope,
-        items: result?.supported === false ? [] : sanitizeRuntimeCategories(result?.items),
-      });
+      const items = result?.supported === false ? [] : sanitizeRuntimeCategories(result?.items);
+      if (overviewCacheKeyRef.current) {
+        writeCategoryRuntimeCategories(overviewCacheKeyRef.current, items);
+      }
+      setRuntimeCategoriesState({ scope, items });
     }).catch((error) => {
       if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
       const message = (error as Error).message || tr("common.loadFailed");
@@ -525,8 +577,21 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     });
   }, [runtimeCategoriesScope, capabilities.catalog.categories, serializePreviews, gate]);
   useEffect(() => {
-    if (active && !paused && !categoriesVerification) loadRuntimeCategories();
-  }, [active, paused, categoriesVerification, loadRuntimeCategories]);
+    if (!active || !sessionReady || paused || categoriesVerification) return;
+    if (
+      runtimeCategoriesLoadedScope.current !== runtimeCategoriesScope &&
+      overviewCacheKey &&
+      lineEpoch === mountLineEpochRef.current
+    ) {
+      const cached = readCategoryOverviewSnapshot(overviewCacheKey);
+      if (cached && cached.runtimeCategories !== null) {
+        runtimeCategoriesLoadedScope.current = runtimeCategoriesScope;
+        setRuntimeCategoriesState({ scope: runtimeCategoriesScope, items: cached.runtimeCategories });
+        return;
+      }
+    }
+    loadRuntimeCategories();
+  }, [active, sessionReady, paused, categoriesVerification, runtimeCategoriesScope, overviewCacheKey, lineEpoch, loadRuntimeCategories]);
 
   const retryBlocked = () => {
     if (!block || block.busy || gate.first() !== block || !activeRef.current) return;

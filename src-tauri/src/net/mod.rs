@@ -50,8 +50,10 @@ impl Default for LineConfig {
 }
 
 static BASE: Lazy<RwLock<LineConfig>> = Lazy::new(|| RwLock::new(LineConfig::default()));
-/// 线路配置落盘位置（应用数据目录/line.json），由 [`bind_base`] 在启动时绑定。
-static BASE_FILE: Lazy<RwLock<Option<PathBuf>>> = Lazy::new(|| RwLock::new(None));
+#[derive(Default)]
+struct LineFileState { path: Option<PathBuf>, doc: Option<serde_json::Value> }
+/// 线路配置落盘位置与内存缓存（应用数据目录/line.json），由 [`bind_base`] 在启动时绑定。
+static BASE_FILE: Lazy<RwLock<LineFileState>> = Lazy::new(|| RwLock::new(LineFileState::default()));
 
 static CLIENT_GENERATION: AtomicU64 = AtomicU64::new(0);
 // Rebuilding HTTP clients for a probe does not change the media transport.
@@ -77,7 +79,7 @@ pub use edge::{fetch_bytes, fetch_bytes_with_url, fetch_image_bytes};
 pub(crate) use edge::edge_redirect_target;
 pub use line::{
     base, bind_base, is_custom_line, normalize_base, persisted_line_binding, set_base,
-    set_custom_base, sync_base_for_source, trusted_auth_origin,
+    set_base_for_source, set_custom_base_for_source, sync_base_for_source, trusted_auth_origin,
 };
 pub(crate) use proxy_env::{env_proxy_set, gnome_proxy, proxy_override, system_proxy_enabled};
 #[allow(unused_imports)]

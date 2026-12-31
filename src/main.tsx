@@ -11,13 +11,15 @@ import { preloadBootIpcs } from "./shared/api/bootPreload";
 import { initLocale, useLocale } from "./shared/i18n";
 import { initBoldText } from "./shared/lib/boldText";
 import { initSystemTheme } from "./shared/lib/systemTheme";
+import { initWindowsVisibility } from "./shared/lib/windowsVisibility";
 import ErrorBoundary from "./shared/ui/ErrorBoundary";
+
+const isExtPlayerWindow = typeof window !== "undefined" && (Boolean((window as { __HG_EXT_PLAYER_WINDOW__?: boolean }).__HG_EXT_PLAYER_WINDOW__) || (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "ext-player"); // [fork-ext]
 
 void initLocale();
 initSystemTheme();
+if (!isExtPlayerWindow) initWindowsVisibility(); // [fork-ext]
 initBoldText();
-
-const isExtPlayerWindow = typeof window !== "undefined" && (Boolean((window as { __HG_EXT_PLAYER_WINDOW__?: boolean }).__HG_EXT_PLAYER_WINDOW__) || (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "ext-player"); // [fork-ext]
 const ExtPlayerWindow = lazy(() => import("./ext/ExtPlayerWindow")); // [fork-ext]
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);
