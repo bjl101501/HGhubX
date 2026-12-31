@@ -2554,7 +2554,71 @@ html.theme-light :is([data-tab-enter],.ios-tab-pane-exiting,.ios-tab-pane-swipin
   .ios-settings-section.is-clustered + .ios-settings-section.is-clustered::before { background:var(--ios-edge)!important; }
   .ios-settings-search .ios-inline-search:focus-within { outline:2px solid var(--p-accent); }
 }
+.source-group-row {
+  position:relative;
+  transition:box-shadow .16s ease, border-color .16s ease;
+}
+.source-group-row[data-drag-sibling="true"] {
+  transition:transform .18s cubic-bezier(.22,1,.36,1);
+  will-change:transform;
+}
+.source-group-row[data-dragging="true"] {
+  z-index:2;
+  transition:none;
+  will-change:transform;
+  user-select:none;
+  -webkit-user-select:none;
+  border-color:var(--p-primary);
+  box-shadow:0 10px 26px rgba(0,0,0,.22), 0 0 0 1px var(--p-primary);
+}
+.source-group-handle.ios-button {
+  flex-shrink:0;
+  width:32px;
+  height:36px;
+  min-width:32px;
+  min-inline-size:32px;
+  min-height:36px;
+  min-block-size:36px;
+  padding:0;
+  border-radius:10px;
+  color:var(--p-mut);
+  touch-action:none;
+  user-select:none;
+  -webkit-user-select:none;
+  cursor:grab;
+}
+.source-group-row[data-dragging="true"] .source-group-handle.ios-button,
+.source-group-handle.ios-button:active {
+  cursor:grabbing;
+  color:var(--p-on);
+}
+.source-group-order-btn.ios-button {
+  flex-shrink:0;
+  width:36px;
+  height:38px;
+  min-width:36px;
+  min-inline-size:36px;
+  min-height:38px;
+  min-block-size:38px;
+  padding:0;
+}
+@media (pointer:coarse) {
+  .source-group-handle.ios-button,
+  .source-group-order-btn.ios-button {
+    width:44px;
+    height:44px;
+    min-width:44px;
+    min-inline-size:44px;
+    min-height:44px;
+    min-block-size:44px;
+  }
+}
+html.theme-light .source-group-row[data-dragging="true"] {
+  box-shadow:0 10px 24px rgba(15,23,42,.14), 0 0 0 1px var(--p-primary);
+}
 @media (prefers-reduced-motion:reduce) {
+  .source-group-row,
+  .source-group-row[data-drag-sibling="true"],
   .category-hero-card.ios-button,
   .category-hero-dot-pill,
   .ios-mobile-nav .hg-glass,
