@@ -132,6 +132,7 @@ impl LeaseResources {
 
 struct Lease {
     owner: String,
+    window_label: String,
     kind: LeaseKind,
     query: String,
     resources: LeaseResources,
@@ -413,8 +414,50 @@ pub async fn native_player_capabilities() -> Value {
     }
 }
 
+/// Release any active native decoder lease owned by the given window label
+/// (e.g. `"ext-player"` when the standalone window closes or hands back).
+pub(crate) async fn close_for_window(label: &str) {
+    let guard = SERIAL.lock().await;
+    let label = label.to_owned();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let owner = {
+            let Ok(mut active) = ACTIVE.lock() else {
+                return;
+            };
+            if active.as_ref().is_some_and(|l| l.window_label == label) {
+                active.take().map(|l| l.owner)
+            } else {
+                None
+            }
+        };
+        if let Some(owner) = owner {
+            let _ = dispatch(&owner, "close", None, 0.0);
+        }
+    })
+    .await;
+    drop(guard);
+}
+
+/// Best-effort synchronous release for shutdown paths.
+pub(crate) fn close_for_window_blocking(label: &str) {
+    let owner = {
+        let Ok(mut active) = ACTIVE.lock() else {
+            return;
+        };
+        if active.as_ref().is_some_and(|l| l.window_label == label) {
+            active.take().map(|l| l.owner)
+        } else {
+            None
+        }
+    };
+    if let Some(owner) = owner {
+        let _ = dispatch(&owner, "close", None, 0.0);
+    }
+}
+
 #[tauri::command]
 pub async fn native_player_command(
+    webview: tauri::Webview,
     session: String,
     action: String,
     route: Option<String>,
@@ -479,6 +522,7 @@ pub async fn native_player_command(
     } else {
         None
     };
+    let window_label = webview.label().to_owned();
     let result = tauri::async_runtime::spawn_blocking(move || {
         if let Some((kind, query, url)) = opening {
             let previous = ACTIVE.lock().map_err(|_| ())?.take();
@@ -487,6 +531,7 @@ pub async fn native_player_command(
             }
             *ACTIVE.lock().map_err(|_| ())? = Some(Lease {
                 owner: session.clone(),
+                window_label,
                 kind,
                 query,
                 resources: LeaseResources::default(),

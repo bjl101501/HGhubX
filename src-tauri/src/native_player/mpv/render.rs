@@ -47,6 +47,7 @@ impl Renderer {
             api,
             ptr,
             wake: None,
+            scratch: Vec::new(),
         };
         let slot = Arc::new(Mutex::new(Slot::default()));
         let output = Arc::clone(&slot);
@@ -98,6 +99,7 @@ struct Context {
     api: &'static Api,
     ptr: Ptr,
     wake: Option<Box<Thread>>,
+    scratch: Vec<u8>,
 }
 
 // SAFETY: 只转移一次独占的软件上下文，未启用 OpenGL 或高级控制；不并发调用。
@@ -156,6 +158,9 @@ impl Context {
             } else if fresh {
                 self.skip()?;
             }
+            if !active && !self.scratch.is_empty() {
+                self.scratch = Vec::new();
+            }
             if active && dirty && !delay.is_zero() {
                 thread::park_timeout(delay);
             } else {
@@ -183,13 +188,18 @@ impl Context {
         (code >= 0).then_some(()).ok_or(())
     }
 
-    fn rgba(&self, [w, h]: [u32; 2]) -> Result<Vec<u8>, ()> {
+    fn rgba(&mut self, [w, h]: [u32; 2]) -> Result<Vec<u8>, ()> {
         // 尺寸只来自 take。软渲染要求指针和步长至少按像素对齐；
-        // 额外预留至 64 字节对齐，包含最后一行的整段填充。
+        // 额外预留至 64 字节对齐，包含最后一行的整段填充。复用 scratch 避免 60fps 重复分配。
         let row = w as usize * 4;
         let mut stride = row.next_multiple_of(64);
-        let mut bytes = vec![0_u8; stride * h as usize + 63];
-        let offset = bytes.as_ptr().align_offset(64);
+        let needed = stride * h as usize + 63;
+        if self.scratch.len() < needed {
+            self.scratch.resize(needed, 0);
+        } else if self.scratch.capacity() > needed.saturating_mul(2).max(2 * 1024 * 1024) {
+            self.scratch = vec![0_u8; needed];
+        }
+        let offset = self.scratch.as_ptr().align_offset(64);
         if offset > 63 {
             return Err(());
         }
@@ -210,7 +220,7 @@ impl Context {
             },
             Param {
                 kind: 20,
-                data: bytes[offset..].as_mut_ptr().cast(),
+                data: self.scratch[offset..].as_mut_ptr().cast(),
             },
             Param {
                 kind: 12,
@@ -223,16 +233,15 @@ impl Context {
             return Err(());
         }
         // rgb0 的第四字节未定义，强制不透明并去掉行尾填充，输出紧排 RGBA。
+        let mut out = Vec::with_capacity(row * h as usize);
         for y in 0..h as usize {
             let start = offset + y * stride;
-            for alpha in bytes[start + 3..start + row].iter_mut().step_by(4) {
+            let row_slice = &mut self.scratch[start..start + row];
+            for alpha in row_slice[3..].iter_mut().step_by(4) {
                 *alpha = 255;
             }
-            if start != y * row {
-                bytes.copy_within(start..start + row, y * row);
-            }
+            out.extend_from_slice(row_slice);
         }
-        bytes.truncate(row * h as usize);
-        Ok(bytes)
+        Ok(out)
     }
 }

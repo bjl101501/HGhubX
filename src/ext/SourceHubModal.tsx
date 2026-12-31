@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../shared/api/api";
 import { tr } from "../shared/i18n";
 import { useSourceState } from "../shared/model/store";
@@ -10,19 +10,21 @@ import {
   buildDerivedInboxMessages,
   closeSourceHub,
   confirmUnlockAndInstall,
+  dismissImportPrompt,
   dismissUnlockPrompt,
   getEffectiveSavedEntries,
   hasSavedItemUpdate,
   inboxMessageKey,
-  installOrUpdateHubSource,
   loginSourceHub,
   logoutSourceHub,
   markInboxItemsRead,
   markSavedUpdatesSeen,
   matchHubItemsWithInstalled,
+  openHubSourceImport,
   refreshSourceHubAll,
   refreshSourceHubInbox,
   SOURCE_HUB_URL,
+  syncLocalSourcesState,
   toggleSavedHubItem,
   updateAllInstalledHubSources,
   useSourceHubState,
@@ -30,6 +32,8 @@ import {
   type SourceHubInboxItem,
   type SourceHubItem,
 } from "./sourceHubStore";
+
+const SourceImportPrompt = lazy(() => import("../app/SourceImportPrompt"));
 
 type ShelfTab = "all" | "updatable" | "installed" | "saved" | "unlocked";
 type SavedSubTab = "all" | "updates";
@@ -463,7 +467,7 @@ export function SourceHubModal() {
           className="ext-hub-action-btn is-update pressable"
           disabled={busy}
           onClick={() => {
-            void installOrUpdateHubSource(item, { activate: false, isUpdate: true });
+            void openHubSourceImport(item);
           }}
         >
           {busy ? tr("ext.sourceHubUpdating") : tr("ext.sourceHubUpdateOne")}
@@ -472,10 +476,19 @@ export function SourceHubModal() {
     }
     if (match?.installed) {
       return (
-        <span className="ext-hub-installed-pill">
+        <Button
+          type="button"
+          className="ext-hub-installed-pill is-interactive pressable"
+          title={tr("source.previewActionReimport")}
+          aria-label={`${tr("ext.sourceHubUpToDate")} · ${tr("source.previewActionReimport")}`}
+          disabled={busy}
+          onClick={() => {
+            void openHubSourceImport(item);
+          }}
+        >
           <ICheck size={13} />
-          <span>{tr("ext.sourceHubUpToDate")}</span>
-        </span>
+          <span>{busy ? tr("ext.sourceHubUpdating") : tr("ext.sourceHubUpToDate")}</span>
+        </Button>
       );
     }
     return (
@@ -484,7 +497,7 @@ export function SourceHubModal() {
         className="ext-hub-action-btn is-install pressable"
         disabled={busy}
         onClick={() => {
-          void installOrUpdateHubSource(item, { activate: false, isUpdate: false });
+          void openHubSourceImport(item);
         }}
       >
         {busy ? tr("ext.sourceHubInstalling") : tr("ext.sourceHubInstall")}
@@ -1283,6 +1296,19 @@ export function SourceHubModal() {
           </div>
         )}
       </Modal>
+      {hub.importPrompt && (
+        <Suspense fallback={null}>
+          <SourceImportPrompt
+            key={hub.importPrompt.key}
+            input={hub.importPrompt.payload}
+            onClose={dismissImportPrompt}
+            onImported={() => {
+              dismissImportPrompt();
+              void syncLocalSourcesState();
+            }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

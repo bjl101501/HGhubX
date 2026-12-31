@@ -83,7 +83,11 @@ const hookChecks = [
   },
   {
     file: "src/features/feed/Home.tsx",
-    needles: ["registerHomeFeedDeck", "[fork-ext]"],
+    needles: ["registerHomeFeedDeck", "useMiniSession", "PageCoveredContext", "[fork-ext]"],
+  },
+  {
+    file: "src/shared/model/store.tsx",
+    needles: ["popFromBucket", "restoreToBucket", "[fork-ext]"],
   },
   {
     file: "src/features/playback/Player.tsx",
@@ -97,10 +101,12 @@ const hookChecks = [
       "mod source_hub;",
       "downloads::bind(&dir);",
       "source_hub::bind(&dir);",
+      "ext_player::restore_and_track_main_window(app.handle());",
       "downloads::download_start,",
       "downloads::download_confirm_transcode,",
       "downloads::download_settings_set,",
       "ext_player::ext_player_open,",
+      "ext_player::ext_player_hydrate_media,",
       "ext_player::ext_player_handback,",
       "source_hub::source_hub_catalog,",
       "source_hub::source_hub_install,",
@@ -111,6 +117,10 @@ const hookChecks = [
       "ext_player::close_if_open(",
       "[fork-ext]",
     ],
+  },
+  {
+    file: "src-tauri/src/native_player/mod.rs",
+    needles: ["close_for_window", "close_for_window_blocking", "window_label"],
   },
   {
     file: "src/shared/i18n/backendKeys.ts",

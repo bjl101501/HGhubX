@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
-import { isMobile } from "../shared/api/api";
-import type { Episode, PlayQuality } from "../shared/api/types";
-import type { Page } from "../shared/model/store";
+import { api, isMobile } from "../shared/api/api";
+import type { Detail, Episode, PlayInfo, PlayQuality } from "../shared/api/types";
+import type { NavBucket, Page } from "../shared/model/store";
+import type { DownloadQualityOption } from "./downloadStore";
 import { tr } from "../shared/i18n";
 
 const AUTO_MINI_STORAGE_KEY = "hghubx_ext_auto_mini";
@@ -40,6 +41,8 @@ export type LiveFeedPlayback = {
   preferDirect?: boolean;
   preferFlv?: boolean;
   qualityLabel?: string;
+  downloadQualities?: DownloadQualityOption[];
+  activeQualityValue?: string;
   swipeEp: boolean;
   canLines: boolean;
   sourceId?: string;
@@ -89,6 +92,8 @@ export type MiniPlayerSession = {
   preferDirect?: boolean;
   preferFlv?: boolean;
   qualityLabel?: string;
+  downloadQualities?: DownloadQualityOption[];
+  activeQualityValue?: string;
   swipeEp: boolean;
   canLines: boolean;
   sourceId?: string;
@@ -114,11 +119,13 @@ export type MiniPlayerSession = {
   volume: number;
   enteredMode: "auto" | "manual";
   originTab: string;
+  originBucket: NavBucket;
   originStackLen: number;
   originKind: "home" | "detail";
   lineEpoch: number;
   feedVideoIds?: number[];
   deferReveal?: boolean;
+  hostHydrating?: boolean;
 };
 
 export type ExtPlayerSessionPayload = MiniPlayerSession & {
@@ -139,6 +146,7 @@ export type ExtPlayerLiveState = {
   muted: boolean;
   volume: number;
   originTab: string;
+  originBucket?: NavBucket;
   originStackLen: number;
   originKind: "home" | "detail";
   enteredMode: "auto" | "manual";
@@ -420,6 +428,7 @@ export function startMiniFromLive(
   originTab: string,
   originStackLen: number,
   originPage?: Page | null,
+  originBucket?: NavBucket,
 ): boolean {
   const recent = !livePlayback && recentlyUnmounted && Date.now() - recentlyUnmounted.at < 800
     ? recentlyUnmounted
@@ -439,6 +448,10 @@ export function startMiniFromLive(
   recentlyUnmounted = null;
   poppedOriginPage = originPage ?? null;
   miniLiveTime = curTime;
+  const resolvedOriginBucket: NavBucket = originBucket
+    ?? (originTab === "search" || originTab === "category" || originTab === "profile" || originTab === "ranks" || originTab === "settings"
+      ? originTab
+      : "home");
 
   const resolvedDeck = src.feedVideoIds && src.feedVideoIds.length > 0
     ? src.feedVideoIds
@@ -493,6 +506,7 @@ export function startMiniFromLive(
     volume: src.volume,
     enteredMode,
     originTab,
+    originBucket: resolvedOriginBucket,
     originStackLen,
     originKind: src.originKind,
     lineEpoch: src.lineEpoch,
@@ -812,6 +826,7 @@ export function startMiniDirectFromFeedPage(opts: {
   title: string;
   feedVideoIds: number[];
   originTab: string;
+  originBucket: NavBucket;
   originStackLen: number;
   originPage: Page;
   rate: number;
@@ -836,11 +851,12 @@ export function startMiniDirectFromFeedPage(opts: {
   miniLiveTime = Math.max(0, opts.startTime || 0);
 
   const deck = opts.feedVideoIds.length > 0 ? opts.feedVideoIds : [opts.videoId];
+  const initialEp = Math.max(1, opts.ep || 1);
   const nextSession: MiniPlayerSession = {
     videoId: opts.videoId,
     kind: "video",
     title: opts.title,
-    ep: Math.max(1, opts.ep || 1),
+    ep: initialEp,
     episodes: [],
     rawPlayUrl: "",
     playUrl: "",
@@ -870,11 +886,14 @@ export function startMiniDirectFromFeedPage(opts: {
     volume: opts.volume,
     enteredMode: "manual",
     originTab: opts.originTab,
+    originBucket: opts.originBucket,
     originStackLen: opts.originStackLen,
     originKind: "detail",
     lineEpoch: opts.lineEpoch,
     feedVideoIds: deck,
-    deferReveal: true,
+    // Show window immediately instead of waiting 2.4s for WebView2 boot + network + first video frame.
+    deferReveal: false,
+    hostHydrating: true,
   };
 
   miniSession = nextSession;
@@ -893,6 +912,107 @@ export function startMiniDirectFromFeedPage(opts: {
       return invoke("ext_player_open", { payload });
     })
     .catch(() => {});
+
+  // Kick off api.video + api.play IN PARALLEL from the already-warm main window while
+  // WebView2 cold-boots, then hydrate Rust's session so ExtPlayerWindow plays immediately.
+  void (async () => {
+    const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    const extract = (info: PlayInfo) => {
+      const mainUrl = str(info.streams?.main) || str(info.video_url);
+      const hevcUrl = str(info.streams?.hevc) || str(info.video_url_hevc);
+      const qualities = Array.isArray(info.qualities) ? info.qualities : [];
+      const firstQ = qualities.find((q) => typeof q?.url === "string" && q.url.trim())?.url?.trim() || "";
+      const fallback = mainUrl || hevcUrl || firstQ;
+      return { mainUrl: mainUrl || firstQ, hevcUrl, qualities, fallback, danmaku: info.danmaku };
+    };
+    try {
+      const [detailRes, playRes] = await Promise.allSettled([
+        api.video(opts.videoId),
+        api.play(opts.videoId, initialEp, true),
+      ]);
+      if (extWindowOpSeq !== mySeq || miniSession?.videoId !== opts.videoId) return;
+      const detail: Detail | undefined = detailRes.status === "fulfilled" ? detailRes.value : undefined;
+      const eps = Array.isArray(detail?.episodes) ? detail.episodes : [];
+      const targetEp = eps.length > 0
+        ? (eps.some((e) => e.ep_num === initialEp) ? initialEp : eps[0].ep_num)
+        : initialEp;
+      let streams = playRes.status === "fulfilled" ? extract(playRes.value) : null;
+      if (targetEp !== initialEp || !streams?.fallback) {
+        try {
+          const refreshed = await api.play(opts.videoId, targetEp, true);
+          if (extWindowOpSeq !== mySeq || miniSession?.videoId !== opts.videoId) return;
+          const nextStreams = extract(refreshed);
+          if (nextStreams.fallback) streams = nextStreams;
+        } catch {
+          // Fallback to direct detail video_url below if available.
+        }
+      }
+      if (!streams?.fallback && detail) {
+        const dm = str(detail.video_url);
+        const dh = str(detail.video_url_hevc);
+        if (dm || dh) {
+          streams = { mainUrl: dm || dh, hevcUrl: dh, qualities: [], fallback: dm || dh, danmaku: undefined };
+        }
+      }
+      if (extWindowOpSeq !== mySeq || miniSession?.videoId !== opts.videoId) return;
+      const finalTitle = detail?.title?.trim() || opts.title || String(opts.videoId);
+      const finalWinTitle = formatExtWindowTitle(finalTitle, targetEp, eps.length);
+      if (streams?.fallback) {
+        updateMiniSession({
+          title: finalTitle,
+          ep: targetEp,
+          episodes: eps,
+          rawPlayUrl: streams.fallback,
+          playUrl: streams.fallback,
+          mainUrl: streams.mainUrl,
+          hevcUrl: streams.hevcUrl || undefined,
+          qualities: streams.qualities.length ? streams.qualities : undefined,
+          hostHydrating: false,
+        });
+        await invoke("ext_player_hydrate_media", {
+          payload: {
+            videoId: opts.videoId,
+            ep: targetEp,
+            lineEpoch: opts.lineEpoch,
+            title: finalTitle,
+            windowTitle: finalWinTitle,
+            author: detail?.author?.name ?? null,
+            desc: detail?.description ?? null,
+            score: detail?.score ?? null,
+            coverUrl: detail?.cover ?? null,
+            episodes: eps,
+            rawPlayUrl: streams.fallback,
+            playUrl: streams.fallback,
+            mainUrl: streams.mainUrl,
+            hevcUrl: streams.hevcUrl || null,
+            qualities: streams.qualities,
+            danmaku: streams.danmaku ?? null,
+            liked: Boolean(detail?.interaction?.liked),
+            collected: Boolean(detail?.interaction?.collected),
+            likeCount: Math.max(0, Number(detail?.counts?.like) || 0),
+            collectCount: Math.max(0, Number(detail?.counts?.collect) || 0),
+            failedError: null,
+          },
+        }).catch(() => {});
+      } else {
+        const errMsg = playRes.status === "rejected" && playRes.reason instanceof Error
+          ? playRes.reason.message
+          : detailRes.status === "rejected" && detailRes.reason instanceof Error
+            ? detailRes.reason.message
+            : "";
+        await invoke("ext_player_hydrate_media", {
+          payload: {
+            videoId: opts.videoId,
+            ep: targetEp,
+            lineEpoch: opts.lineEpoch,
+            failedError: errMsg || "unavailable",
+          },
+        }).catch(() => {});
+      }
+    } catch {
+      // Standalone window fallback timer will fetch directly if hydration failed.
+    }
+  })();
   return true;
 }
 

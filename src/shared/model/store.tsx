@@ -438,6 +438,8 @@ type Store = {
   theme: Theme; themePreference: ThemePreference; setTheme: (t: ThemePreference) => void;
   tab: Tab; railBucket: RailBucket | null; activeBucket: NavBucket; setTab: (t: Tab, mode?: "root") => void;
   stack: Page[]; navStacks: Record<NavBucket, Page[]>; push: (p: PageInput) => void; openRootPage: (p: PageInput) => void; pop: () => void;
+  popFromBucket: (bucket: NavBucket, expectedKey?: string) => void; // [fork-ext]
+  restoreToBucket: (bucket: NavBucket, page?: PageInput | null) => void; // [fork-ext]
   activateSourceAndPush: (sourceId: string, page: PageInput) => Promise<void>;
   user: User | null; setUser: (u: User | null, origin?: string) => void;
   accountScope: string; accountSync: { busy: boolean; error: string; authError: boolean; lastSynced: number; favoritesKnown: boolean };
@@ -588,9 +590,9 @@ function readTestFaceMask(): SuperResolutionTestFaceMask {
   return raw === "1" ? 1 : raw === "0.5" ? 0.5 : 0;
 }
 
-export type NavigationActions = Pick<Store, "setTab" | "push" | "openRootPage" | "pop" | "activateSourceAndPush">;
+export type NavigationActions = Pick<Store, "setTab" | "push" | "openRootPage" | "pop" | "popFromBucket" | "restoreToBucket" | "activateSourceAndPush">;
 export type NavigationStackState = Pick<Store, "stack" | "navStacks" | "activeBucket" | "railBucket" | "push" | "openRootPage" | "pop">;
-export type NavigationState = Pick<Store, "tab" | "railBucket" | "activeBucket" | "stack" | "navStacks" | "setTab" | "push" | "openRootPage" | "pop">;
+export type NavigationState = Pick<Store, "tab" | "railBucket" | "activeBucket" | "stack" | "navStacks" | "setTab" | "push" | "openRootPage" | "pop" | "popFromBucket" | "restoreToBucket">;
 export type PlaybackChromeState = Pick<Store, "theater" | "setTheater" | "fs" | "setFs" | "clean" | "setClean" | "locked" | "setLocked">;
 export type PlaybackAudioState = Pick<Store, "muted" | "setMuted" | "volume" | "setVolume">;
 export type PlaybackUiState = PlaybackChromeState & PlaybackAudioState;
@@ -1512,6 +1514,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { ...prev, stacks: { ...prev.stacks, [bucket]: cur.slice(0, -1) } };
     });
   }, [exitNativeFs]);
+  // [fork-ext] Pop a stacked playback page from a specific bucket without touching the currently active bucket.
+  const popFromBucket = useCallback((bucket: NavBucket, expectedKey?: string) => {
+    setNav((prev) => {
+      const cur = prev.stacks[bucket];
+      if (!cur.length) return prev;
+      if (expectedKey && cur[cur.length - 1]?.key !== expectedKey) return prev;
+      if ((bucket === "ranks" || bucket === "settings") && cur.length <= 1) return prev;
+      return { ...prev, stacks: { ...prev.stacks, [bucket]: cur.slice(0, -1) } };
+    });
+  }, []);
+  // [fork-ext] Atomically switch back to the originating bucket and optionally restore/replace its playback page.
+  const restoreToBucket = useCallback((bucket: NavBucket, page?: PageInput | null) => {
+    exitNativeFs();
+    setFsState(false);
+    setCleanState(false);
+    setLockedState(false);
+    if (page && page.kind !== "feed") setTheaterState(false);
+    const nextPage = page ? ({ ...page, key: `p${++seq}` } as Page) : null;
+    setNav((prev) => {
+      const isRail = bucket === "ranks" || bucket === "settings";
+      const cur = prev.stacks[bucket];
+      let nextBucketStack = cur;
+      if (isRail && nextBucketStack.length === 0) {
+        nextBucketStack = [{ kind: bucket, key: `p${++seq}` } as Page];
+      }
+      if (nextPage) {
+        const replaced =
+          nextPage.kind === "feed" && nextBucketStack[nextBucketStack.length - 1]?.kind === "feed"
+            ? [...nextBucketStack.slice(0, -1), nextPage]
+            : [...nextBucketStack, nextPage];
+        nextBucketStack = limitNavStack(bucket, replaced);
+      } else if (!isRail && bucket === "home" && nextBucketStack.length > 0) {
+        nextBucketStack = [];
+      }
+      const nextStacks = nextBucketStack === cur ? prev.stacks : { ...prev.stacks, [bucket]: nextBucketStack };
+      if (isRail) {
+        return { ...prev, railBucket: bucket, stacks: nextStacks };
+      }
+      return { tab: bucket, railBucket: null, stacks: nextStacks };
+    });
+  }, [exitNativeFs]);
   const activateSourceAndPush = useCallback(async (sourceId: string, page: PageInput) => {
     const targetId = sourceId.trim();
     if (!targetId) return;
@@ -1669,16 +1712,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }), [lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, accountFeatures, refreshSourceState]);
 
   const navigationActionsValue = useMemo<NavigationActions>(() => ({
-    setTab, push, openRootPage, pop, activateSourceAndPush,
-  }), [setTab, push, openRootPage, pop, activateSourceAndPush]);
+    setTab, push, openRootPage, pop, popFromBucket, restoreToBucket, activateSourceAndPush,
+  }), [setTab, push, openRootPage, pop, popFromBucket, restoreToBucket, activateSourceAndPush]);
 
   const navigationStackValue = useMemo<NavigationStackState>(() => ({
     stack, navStacks, activeBucket, railBucket, push, openRootPage, pop,
   }), [stack, navStacks, activeBucket, railBucket, push, openRootPage, pop]);
 
   const navigationValue = useMemo<NavigationState>(() => ({
-    tab, railBucket, activeBucket, setTab, stack, navStacks, push, openRootPage, pop,
-  }), [tab, railBucket, activeBucket, setTab, stack, navStacks, push, openRootPage, pop]);
+    tab, railBucket, activeBucket, setTab, stack, navStacks, push, openRootPage, pop, popFromBucket, restoreToBucket,
+  }), [tab, railBucket, activeBucket, setTab, stack, navStacks, push, openRootPage, pop, popFromBucket, restoreToBucket]);
 
   const playbackChromeValue = useMemo<PlaybackChromeState>(() => ({
     theater, setTheater, fs, setFs, clean, setClean, locked, setLocked,

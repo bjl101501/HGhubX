@@ -253,7 +253,42 @@ struct AudioRendition {
     uri: String,
 }
 
-fn pick_best_master_uris(playlist_text: &str) -> Option<(String, Option<String>)> {
+fn parse_target_height(raw: &str) -> Option<u32> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "4k" || lower.contains("2160") {
+        return Some(2160);
+    }
+    if lower == "2k" || lower.contains("1440") {
+        return Some(1440);
+    }
+    let mut digits = String::new();
+    let mut best: Option<u32> = None;
+    for ch in lower.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if !digits.is_empty() {
+            if let Ok(v) = digits.parse::<u32>() {
+                if (144..=4320).contains(&v) {
+                    best = Some(v);
+                }
+            }
+            digits.clear();
+        }
+    }
+    if !digits.is_empty() {
+        if let Ok(v) = digits.parse::<u32>() {
+            if (144..=4320).contains(&v) {
+                best = Some(v);
+            }
+        }
+    }
+    best
+}
+
+fn pick_best_master_uris(
+    playlist_text: &str,
+    prefer_quality: Option<&str>,
+) -> Option<(String, Option<String>)> {
     let mut variants: Vec<VariantCandidate> = Vec::new();
     let mut audios: Vec<AudioRendition> = Vec::new();
     let mut pending_variant: Option<VariantCandidate> = None;
@@ -332,11 +367,44 @@ fn pick_best_master_uris(playlist_text: &str) -> Option<(String, Option<String>)
         return None;
     }
 
-    variants.sort_by(|a, b| {
-        b.height
-            .cmp(&a.height)
-            .then_with(|| b.bandwidth.cmp(&a.bandwidth))
-    });
+    let q_lower = prefer_quality
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    if q_lower.as_deref() == Some("lowest") {
+        variants.sort_by(|a, b| {
+            let ah = if a.height > 0 { a.height } else { u32::MAX };
+            let bh = if b.height > 0 { b.height } else { u32::MAX };
+            let ab = if a.bandwidth > 0 { a.bandwidth } else { u64::MAX };
+            let bb = if b.bandwidth > 0 { b.bandwidth } else { u64::MAX };
+            ah.cmp(&bh).then_with(|| ab.cmp(&bb))
+        });
+    } else if let Some(target_h) = q_lower.as_deref().and_then(parse_target_height) {
+        let has_heights = variants.iter().any(|v| v.height > 0);
+        if has_heights {
+            variants.sort_by(|a, b| {
+                let da = if a.height > 0 {
+                    (a.height as i64 - target_h as i64).abs()
+                } else {
+                    i64::MAX
+                };
+                let db = if b.height > 0 {
+                    (b.height as i64 - target_h as i64).abs()
+                } else {
+                    i64::MAX
+                };
+                da.cmp(&db).then_with(|| b.bandwidth.cmp(&a.bandwidth))
+            });
+        } else {
+            variants.sort_by(|a, b| b.bandwidth.cmp(&a.bandwidth));
+        }
+    } else {
+        variants.sort_by(|a, b| {
+            b.height
+                .cmp(&a.height)
+                .then_with(|| b.bandwidth.cmp(&a.bandwidth))
+        });
+    }
     let best = &variants[0];
     let audio_uri = best
         .audio_group
@@ -476,6 +544,7 @@ fn parse_media_track(playlist_text: &str) -> Result<ResolvedHlsTrack, String> {
 fn resolve_media_track_box<'a>(
     url: &'a str,
     hls_unwrap: Option<HlsUnwrapSpec>,
+    prefer_quality: Option<&'a str>,
     cancel: &'a AtomicBool,
     depth: usize,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ResolvedHlsTrack, String>> + Send + 'a>>
@@ -485,8 +554,8 @@ fn resolve_media_track_box<'a>(
             return Err(i18n_err::key("error.extDownloadPlaylistFailed"));
         }
         let normalized = fetch_normalized_playlist(url, hls_unwrap, cancel).await?;
-        if let Some((variant_uri, _)) = pick_best_master_uris(&normalized) {
-            return resolve_media_track_box(&variant_uri, hls_unwrap, cancel, depth + 1).await;
+        if let Some((variant_uri, _)) = pick_best_master_uris(&normalized, prefer_quality) {
+            return resolve_media_track_box(&variant_uri, hls_unwrap, prefer_quality, cancel, depth + 1).await;
         }
         parse_media_track(&normalized)
     })
@@ -495,6 +564,7 @@ fn resolve_media_track_box<'a>(
 pub(super) async fn resolve_hls_playlist(
     url: &str,
     hls_unwrap: Option<HlsUnwrapSpec>,
+    prefer_quality: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<ResolvedHlsPlan, String> {
     let mut current_url = url.to_string();
@@ -505,7 +575,7 @@ pub(super) async fn resolve_hls_playlist(
             return Err(i18n_err::key("error.extDownloadPlaylistFailed"));
         }
         let normalized = fetch_normalized_playlist(&current_url, hls_unwrap, cancel).await?;
-        if let Some((variant_uri, audio_uri)) = pick_best_master_uris(&normalized) {
+        if let Some((variant_uri, audio_uri)) = pick_best_master_uris(&normalized, prefer_quality) {
             current_url = variant_uri;
             if selected_audio_url.is_none() {
                 selected_audio_url = audio_uri;
@@ -514,7 +584,7 @@ pub(super) async fn resolve_hls_playlist(
         }
         let video = parse_media_track(&normalized)?;
         let audio = match selected_audio_url {
-            Some(ref audio_url) => resolve_media_track_box(audio_url, hls_unwrap, cancel, 0)
+            Some(ref audio_url) => resolve_media_track_box(audio_url, hls_unwrap, prefer_quality, cancel, 0)
                 .await
                 .ok(),
             None => None,

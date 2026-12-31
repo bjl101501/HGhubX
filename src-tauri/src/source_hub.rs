@@ -320,6 +320,9 @@ pub enum SourceHubInstallOutcome {
     Installed {
         summary: InstalledSourceSummary,
     },
+    Fetched {
+        payload: String,
+    },
     #[serde(rename_all = "camelCase")]
     UnlockRequired {
         cost: i64,
@@ -1055,8 +1058,10 @@ async fn fetch_package_following_redirects(
 
 #[tauri::command]
 pub async fn source_hub_install(
+    app: tauri::AppHandle,
     slug: String,
     activate: Option<bool>,
+    fetch_only: Option<bool>,
 ) -> Result<SourceHubInstallOutcome, String> {
     let slug = slug.trim().to_string();
     if !is_valid_slug(&slug) {
@@ -1161,9 +1166,42 @@ pub async fn source_hub_install(
         ));
     }
 
-    let summary =
-        crate::source::commands::source_import(pkg_text, Some(activate.unwrap_or(false))).await?;
-    Ok(SourceHubInstallOutcome::Installed { summary })
+    if fetch_only.unwrap_or(false) {
+        return Ok(SourceHubInstallOutcome::Fetched { payload: pkg_text });
+    }
+
+    // Reuse upstream's modern `source_resolve_import` pipeline (with AppHandle) so
+    // overwrite, rollback metadata, WebView2 session cleanup, and active side effects
+    // stay 100% aligned with upstream changes.
+    let resolved = crate::source::commands::source_resolve_import(
+        app,
+        pkg_text,
+        Some(activate.unwrap_or(false)),
+    )
+    .await?;
+    match resolved {
+        crate::source::commands::SourceResolveResult::Imported { summary } => {
+            Ok(SourceHubInstallOutcome::Installed { summary: *summary })
+        }
+        crate::source::commands::SourceResolveResult::BundleImported {
+            imported,
+            failed,
+            ..
+        } => {
+            if let Some(summary) = imported.into_iter().next() {
+                Ok(SourceHubInstallOutcome::Installed { summary })
+            } else {
+                Err(failed
+                    .into_iter()
+                    .next()
+                    .map(|f| f.error)
+                    .unwrap_or_else(|| i18n_err::key("error.extSourceHubInvalidResponse")))
+            }
+        }
+        crate::source::commands::SourceResolveResult::Subscription { .. } => {
+            Err(i18n_err::key("error.sourceSubscriptionNotSupportedDirect"))
+        }
+    }
 }
 
 #[cfg(test)]

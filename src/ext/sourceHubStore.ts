@@ -132,6 +132,7 @@ export type SourceHubInboxResponse = {
 
 export type SourceHubInstallOutcome =
   | { status: "installed"; summary: InstalledSourceSummary }
+  | { status: "fetched"; payload: string }
   | {
     status: "unlockRequired";
     cost: number;
@@ -141,6 +142,12 @@ export type SourceHubInstallOutcome =
   }
   | { status: "authRequired"; message: string };
 
+export type SourceHubImportPromptState = {
+  key: string;
+  item: SourceHubItem;
+  payload: string;
+};
+
 export type SourceHubUnlockPrompt = {
   item: SourceHubItem;
   cost: number;
@@ -148,6 +155,7 @@ export type SourceHubUnlockPrompt = {
   missingSlugs: string[];
   message: string;
   activate: boolean;
+  viaImportPrompt?: boolean;
 };
 
 export type SourceHubState = {
@@ -174,6 +182,7 @@ export type SourceHubState = {
   bulkProgress: { done: number; total: number; currentName: string } | null;
   unlockPrompt: SourceHubUnlockPrompt | null;
   unlockBusy: boolean;
+  importPrompt: SourceHubImportPromptState | null;
 };
 
 function readLocalSaved(): SourceHubSavedEntry[] {
@@ -267,6 +276,7 @@ let state: SourceHubState = {
   bulkProgress: null,
   unlockPrompt: null,
   unlockBusy: false,
+  importPrompt: null,
 };
 
 const listeners = new Set<() => void>();
@@ -440,11 +450,15 @@ export function openSourceHub(): void {
 }
 
 export function closeSourceHub(): void {
-  setState({ open: false, unlockPrompt: null, authError: null });
+  setState({ open: false, unlockPrompt: null, importPrompt: null, authError: null });
 }
 
 export function dismissUnlockPrompt(): void {
   setState({ unlockPrompt: null });
+}
+
+export function dismissImportPrompt(): void {
+  setState({ importPrompt: null });
 }
 
 export async function refreshSourceHubAll(force = false): Promise<void> {
@@ -726,12 +740,67 @@ export function markInboxItemsRead(itemsToMark: SourceHubInboxItem[]): void {
   setState({ readInboxKeys: arr });
 }
 
-async function syncLocalSourcesState(): Promise<void> {
+export async function syncLocalSourcesState(): Promise<void> {
   try {
     const next = await api.sourceState();
     notifySourceChanged(next);
   } catch {
     // Non-fatal: SourceProvider will refresh on next check.
+  }
+}
+
+/**
+ * Fetch a hub package (handling hub auth, 402 points unlock, and CF verify) and hand the
+ * downloaded payload directly to upstream's `SourceImportPrompt` so preview, overwrite/upgrade
+ * semantics, and multi-group assignment stay 100% unified with upstream.
+ */
+export async function openHubSourceImport(item: SourceHubItem): Promise<void> {
+  const slug = item.slug;
+  if (!slug || state.busySlugs[slug]) return;
+  setState({ busySlugs: { ...state.busySlugs, [slug]: true } });
+  try {
+    const outcome = await invoke<SourceHubInstallOutcome>("source_hub_install", {
+      slug,
+      activate: false,
+      fetchOnly: true,
+    });
+    if (outcome.status === "fetched") {
+      setState({
+        importPrompt: {
+          key: `${slug}:${Date.now()}`,
+          item,
+          payload: outcome.payload,
+        },
+      });
+      return;
+    }
+    if (outcome.status === "unlockRequired") {
+      setState({
+        unlockPrompt: {
+          item,
+          cost: outcome.cost,
+          balance: outcome.balance,
+          missingSlugs: outcome.missingSlugs,
+          message: outcome.message,
+          activate: false,
+          viaImportPrompt: true,
+        },
+      });
+      return;
+    }
+    if (outcome.status === "authRequired") {
+      setState({ authPromptNeeded: true });
+      showToast(tr("ext.sourceHubLoginRequired"), "info", ACTION_TOAST_SLOT);
+    }
+  } catch (err) {
+    if (isVerifyRequiredError(err)) {
+      setState({ verifyRequired: true });
+    }
+    showToast(formatUserError(err, N_("ext.sourceHubInstallFailed")), "info", ACTION_TOAST_SLOT);
+  } finally {
+    const nextBusy = { ...state.busySlugs };
+    delete nextBusy[slug];
+    setState({ busySlugs: nextBusy });
   }
 }
 
@@ -746,6 +815,7 @@ export async function installOrUpdateHubSource(
     const outcome = await invoke<SourceHubInstallOutcome>("source_hub_install", {
       slug,
       activate: Boolean(opts?.activate),
+      fetchOnly: false,
     });
     if (outcome.status === "installed") {
       await syncLocalSourcesState();
@@ -773,11 +843,14 @@ export async function installOrUpdateHubSource(
       }
       return "unlockRequired";
     }
-    setState({ authPromptNeeded: true });
-    if (!opts?.silentToast) {
-      showToast(tr("ext.sourceHubLoginRequired"), "info", ACTION_TOAST_SLOT);
+    if (outcome.status === "authRequired") {
+      setState({ authPromptNeeded: true });
+      if (!opts?.silentToast) {
+        showToast(tr("ext.sourceHubLoginRequired"), "info", ACTION_TOAST_SLOT);
+      }
+      return "authRequired";
     }
-    return "authRequired";
+    return "failed";
   } catch (err) {
     if (isVerifyRequiredError(err)) {
       setState({ verifyRequired: true });
@@ -802,7 +875,11 @@ export async function confirmUnlockAndInstall(): Promise<void> {
       slugs: prompt.missingSlugs,
     });
     setState({ status, unlockPrompt: null, unlockBusy: false });
-    await installOrUpdateHubSource(prompt.item, { activate: prompt.activate });
+    if (prompt.viaImportPrompt) {
+      await openHubSourceImport(prompt.item);
+    } else {
+      await installOrUpdateHubSource(prompt.item, { activate: prompt.activate });
+    }
   } catch (err) {
     setState({ unlockBusy: false });
     showToast(formatUserError(err, N_("ext.sourceHubUnlockFailedFallback")), "info", ACTION_TOAST_SLOT);

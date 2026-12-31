@@ -198,6 +198,11 @@ function createWebGlBlitter(canvas: HTMLCanvasElement): FrameBlitter | null {
       gl.deleteTexture(texture);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
+      try {
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      } catch { /* ignore unsupported extension */ }
+      canvas.width = 1;
+      canvas.height = 1;
     },
   };
 }
@@ -212,7 +217,10 @@ function create2dBlitter(canvas: HTMLCanvasElement): FrameBlitter | null {
       if (canvas.height !== height) canvas.height = height;
       context.putImageData(image, 0, 0);
     },
-    dispose() {},
+    dispose() {
+      canvas.width = 1;
+      canvas.height = 1;
+    },
   };
 }
 

@@ -849,6 +849,7 @@ pub fn run() {
                 i18n_packs::bind(&dir);
                 downloads::bind(&dir); // [fork-ext]
                 source_hub::bind(&dir); // [fork-ext]
+                ext_player::restore_and_track_main_window(app.handle()); // [fork-ext]
                 let state: tauri::State<Api> = app.state();
                 state.session.bind_with_lazy_migration(dir, || {
                     (
@@ -1209,6 +1210,7 @@ pub fn run() {
             // [fork-ext] standalone player window commands
             ext_player::ext_player_open,
             ext_player::ext_player_get_session,
+            ext_player::ext_player_hydrate_media,
             ext_player::ext_player_sync_state,
             ext_player::ext_player_handback,
             ext_player::ext_player_close,

@@ -12,7 +12,9 @@ import { Toggle } from "../shared/ui/ui";
 import { ICheck, IInfo, ILink } from "../shared/ui/icons";
 import type { PlaybackClock, VideoHandle } from "../features/playback";
 import type { ResolvedQualityOption, ResolvedQualityPlan } from "../features/playback/qualityPolicy";
-import { openDownloadPicker, openDownloadQueue, useActiveDownloadCount, useDownloadModalState } from "./downloadStore";
+import {
+  buildDownloadQualityOptions, openDownloadPicker, openDownloadQueue, useActiveDownloadCount, useDownloadModalState,
+} from "./downloadStore";
 import { IDownload, IForward5, IMiniPlayer, IRewind5, ISourceHub } from "./icons";
 import {
   clearPendingHomeRestore, closeMiniPlayerAsync, consumePoppedOriginPage, getHomeFeedDeck, getMiniSession,
@@ -170,6 +172,8 @@ export function DesktopSocialExtButtons({ hasVideo = true }: { hasVideo?: boolea
             episodes: live.episodes,
             preferHevc: live.preferHevc,
             preferQuality: live.qualityLabel,
+            qualities: live.downloadQualities,
+            selectedQualityValue: live.activeQualityValue,
           });
         }}
       >
@@ -254,7 +258,7 @@ export function useDesktopFeedExt({
   stageOverlay: ReactNode;
 } {
   const instanceId = useId();
-  const { tab, railBucket, stack, pop, push } = useNavigation();
+  const { tab, railBucket, activeBucket, stack, pop, restoreToBucket } = useNavigation();
   const { addHistory } = useAccount();
   const { setMuted: syncMuted, setVolume: syncVolume } = usePlaybackAudio();
   const { activeSource, capabilities, lineEpoch } = useSourceState();
@@ -449,6 +453,12 @@ export function useDesktopFeedExt({
     const legacyHevc = qualityPlan?.mode === "legacy"
       ? qualityPlan.options.find((o) => o.id === "hevc")?.url
       : undefined;
+    const downloadQualityInfo = buildDownloadQualityOptions({
+      qualityPlan,
+      qualities: declaredQualities,
+      mainUrl: legacyMain || qualityPlan?.url || playUrl,
+      hevcUrl: legacyHevc,
+    });
 
     const stackedDeck = topStackPage?.kind === "feed" && topStackPage.videoIds.length > 0
       ? topStackPage.videoIds
@@ -481,6 +491,8 @@ export function useDesktopFeedExt({
       preferDirect: Boolean(capabilities.playback.mp4 && !capabilities.playback.hls),
       preferFlv: Boolean(capabilities.playback.flv && !capabilities.playback.hls && !capabilities.playback.mp4),
       qualityLabel: activeQuality?.label,
+      downloadQualities: downloadQualityInfo.options,
+      activeQualityValue: downloadQualityInfo.activeValue,
       swipeEp,
       canLines,
       sourceId: activeSource?.id ?? "",
@@ -539,6 +551,7 @@ export function useDesktopFeedExt({
     const activeMini = miniSession;
     const needsPushFeed = Boolean(activeMini && activeMini.videoId !== curId);
     const originPage = needsPushFeed ? consumePoppedOriginPage() : null;
+    const targetBucket = activeMini?.originBucket ?? activeBucket;
     void closeMiniPlayerAsync({
       handBackToLive: true,
       onSaveHistory: (s: ExtPlayerLiveState) => {
@@ -561,7 +574,7 @@ export function useDesktopFeedExt({
             ? getHomeFeedDeck()
             : [];
       const foundIdx = deckFromOrigin.indexOf(res.videoId);
-      push({
+      restoreToBucket(activeMini?.originKind === "home" ? "home" : targetBucket, {
         kind: "feed",
         videoIds: foundIdx >= 0 ? deckFromOrigin : [res.videoId],
         index: foundIdx >= 0 ? foundIdx : 0,
@@ -585,12 +598,12 @@ export function useDesktopFeedExt({
     }
     if (stack.length > 0) {
       const currentPage = stack[stack.length - 1] ?? null;
-      const started = startMiniFromLive("manual", tab, stack.length, currentPage);
+      const started = startMiniFromLive("manual", tab, stack.length, currentPage, activeBucket);
       if (started) {
         pop();
       }
     } else {
-      startMiniFromLive("manual", tab, 0);
+      startMiniFromLive("manual", tab, 0, null, activeBucket);
     }
   };
 

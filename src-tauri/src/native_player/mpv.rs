@@ -205,11 +205,11 @@ impl Player {
             (c"vo", c"libmpv"),
             (c"hwdec", hwdec_value(self.decoder_mode)),
             (c"hwdec-codecs", c"all"),
-            // 大文件 / Emby / 302 直链环形缓存（参考 Kazumi / mpvKt / JMP）。
+            // 平衡缓存上限：兼顾流畅起播与回退，同时避免弹出播放窗叠加本地代理缓存导致内存暴涨。
             (c"cache", c"yes"),
-            (c"demuxer-max-bytes", c"134217728"),
-            (c"demuxer-max-back-bytes", c"33554432"),
-            (c"demuxer-readahead-secs", c"60"),
+            (c"demuxer-max-bytes", c"50331648"),
+            (c"demuxer-max-back-bytes", c"16777216"),
+            (c"demuxer-readahead-secs", c"30"),
             (c"audio-channels", c"auto-safe"),
             (c"osd-level", c"0"),
             (c"keep-open", c"yes"),

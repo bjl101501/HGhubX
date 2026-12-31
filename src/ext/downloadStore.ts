@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
-import type { Episode } from "../shared/api/types";
+import type { Episode, PlayQuality } from "../shared/api/types";
+import type { ResolvedQualityOption, ResolvedQualityPlan } from "../features/playback/qualityPolicy";
 import { tr } from "../shared/i18n";
 import { formatUserError } from "../shared/api/errorFormat";
 import { showToast } from "../shared/model/store";
@@ -79,6 +80,15 @@ export type DownloadEpisodeInput = {
   streamUrl?: string;
 };
 
+export type DownloadQualityOption = {
+  id: string;
+  label: string;
+  value: string;
+  height?: number;
+  width?: number;
+  bandwidth?: number;
+};
+
 export type DownloadPickerContext = {
   videoId: number;
   title: string;
@@ -87,7 +97,96 @@ export type DownloadPickerContext = {
   episodes: Episode[];
   preferHevc: boolean;
   preferQuality?: string;
+  qualities?: DownloadQualityOption[];
+  selectedQualityValue?: string;
 };
+
+export function buildDownloadQualityOptions(params: {
+  qualityPlan?: ResolvedQualityPlan;
+  qualities?: PlayQuality[];
+  mainUrl?: string;
+  hevcUrl?: string;
+}): { options: DownloadQualityOption[]; activeValue?: string } {
+  const options: DownloadQualityOption[] = [];
+  const seen = new Set<string>();
+  const pushOpt = (opt: DownloadQualityOption) => {
+    const key = opt.value.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    options.push(opt);
+  };
+
+  const plan = params.qualityPlan;
+  let activeValue: string | undefined;
+
+  if (plan?.mode === "declared") {
+    for (const o of plan.options) {
+      if (o.kind !== "stream" || o.isAuto || !o.label?.trim()) continue;
+      const val = o.height && o.height > 0 ? `${o.height}p` : o.label.trim();
+      pushOpt({
+        id: o.id,
+        label: o.badge && !o.label.includes(o.badge) ? `${o.label} · ${o.badge}` : o.label,
+        value: val,
+        height: o.height,
+        width: o.width,
+        bandwidth: o.bandwidth,
+      });
+    }
+    const act: ResolvedQualityOption | null | undefined = plan.active;
+    if (act && act.kind === "stream" && !act.isAuto) {
+      activeValue = act.height && act.height > 0 ? `${act.height}p` : act.label.trim();
+    }
+  } else if (plan?.mode === "hls") {
+    for (const o of plan.options) {
+      if (o.kind !== "hls-level" || o.isAuto || !o.height || o.height <= 0) continue;
+      pushOpt({
+        id: o.id,
+        label: o.label,
+        value: `${o.height}p`,
+        height: o.height,
+        width: o.width,
+        bandwidth: o.bandwidth,
+      });
+    }
+    const act = plan.active;
+    if (act && act.kind === "hls-level" && !act.isAuto && act.height && act.height > 0) {
+      activeValue = `${act.height}p`;
+    }
+  } else if (plan?.mode === "legacy") {
+    const hasHevc = plan.options.some((o) => o.id === "hevc" && o.url);
+    const hasMain = plan.options.some((o) => o.id === "main" && o.url);
+    if (hasHevc) {
+      pushOpt({ id: "hevc", label: tr("ext.downloadQualityHevc"), value: "hevc" });
+    }
+    if (hasMain) {
+      pushOpt({ id: "main", label: tr("ext.downloadQualityStandard"), value: "main" });
+    }
+    if (plan.active?.id === "hevc" && hasHevc) activeValue = "hevc";
+    else if (plan.active?.id === "main" && hasMain) activeValue = "main";
+  }
+
+  if (options.length === 0 && Array.isArray(params.qualities) && params.qualities.length > 0) {
+    for (const q of params.qualities) {
+      if (!q?.url?.trim() || q.isAuto || !q.label?.trim()) continue;
+      const val = q.height && q.height > 0 ? `${q.height}p` : q.label.trim();
+      pushOpt({
+        id: q.id || val,
+        label: q.badge && !q.label.includes(q.badge) ? `${q.label} · ${q.badge}` : q.label,
+        value: val,
+        height: q.height,
+        width: q.width,
+        bandwidth: q.bandwidth,
+      });
+    }
+  }
+
+  if (options.length === 0 && params.hevcUrl?.trim() && params.mainUrl?.trim()) {
+    pushOpt({ id: "hevc", label: tr("ext.downloadQualityHevc"), value: "hevc" });
+    pushOpt({ id: "main", label: tr("ext.downloadQualityStandard"), value: "main" });
+  }
+
+  return { options, activeValue };
+}
 
 export type DownloadModalTab = "picker" | "queue" | "settings";
 

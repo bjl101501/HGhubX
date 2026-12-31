@@ -4,6 +4,7 @@ import { formatUserError } from "../shared/api/errorFormat";
 import type { Episode } from "../shared/api/types";
 import { tr } from "../shared/i18n";
 import { Button, Input, SegmentedControl } from "../shared/ui/ios/controls";
+import { SourceSelect, type SourceChoice } from "../shared/ui/SourceSelect";
 import { DialogHeader, Empty, Modal, Toggle } from "../shared/ui/ui";
 import {
   cancelDownloadTask, closeDownloadModal, confirmDownloadTranscode, openDownloadCacheDir,
@@ -94,6 +95,7 @@ export function DownloadModal() {
   }, [ctx]);
 
   const [selectedEps, setSelectedEps] = useState<number[]>([]);
+  const [selectedQuality, setSelectedQuality] = useState<string>("highest");
   const [mergeEpisodes, setMergeEpisodes] = useState(true);
   const [epChunk, setEpChunk] = useState(0);
   const [starting, setStarting] = useState(false);
@@ -130,15 +132,40 @@ export function DownloadModal() {
     ) ?? null;
   }, [transcodePromptId, tasks, dismissedTranscodeIds]);
 
+  const qualityChoices = useMemo<SourceChoice[]>(() => {
+    const choices: SourceChoice[] = [
+      { value: "highest", label: tr("ext.downloadQualityHighest") },
+    ];
+    const seen = new Set<string>(["highest", "lowest"]);
+    for (const q of ctx?.qualities ?? []) {
+      const val = q.value?.trim();
+      if (!val || seen.has(val.toLowerCase())) continue;
+      seen.add(val.toLowerCase());
+      choices.push({ value: val, label: q.label });
+    }
+    choices.push({ value: "lowest", label: tr("ext.downloadQualityLowest") });
+    return choices;
+  }, [ctx?.qualities]);
+
+  const qualityGroups = useMemo(
+    () => [{ options: qualityChoices }],
+    [qualityChoices],
+  );
+
   useEffect(() => {
     if (!ctx) return;
     const defEp = ctx.currentEp || effectiveEpisodes[0]?.ep_num || 1;
     setSelectedEps([defEp]);
     lastClickedEpRef.current = defEp;
     setMergeEpisodes(true);
+    const preferred = ctx.selectedQualityValue?.trim();
+    const matched = preferred
+      ? qualityChoices.find((c) => c.value.toLowerCase() === preferred.toLowerCase())
+      : undefined;
+    setSelectedQuality(matched ? matched.value : "highest");
     const idx = effectiveEpisodes.findIndex((e) => e.ep_num === defEp);
     setEpChunk(idx >= 0 ? Math.floor(idx / CHUNK_SIZE) : 0);
-  }, [ctx, effectiveEpisodes]);
+  }, [ctx, effectiveEpisodes, qualityChoices]);
 
   useEffect(() => {
     if (settings?.downloadDir) {
@@ -181,12 +208,19 @@ export function DownloadModal() {
     if (!ctx || selectedEps.length === 0 || starting) return;
     setStarting(true);
     try {
+      const resolvedPreferHevc = selectedQuality === "hevc"
+        ? true
+        : selectedQuality === "main"
+          ? false
+          : ctx.preferHevc;
       const ordered = effectiveEpisodes
         .filter((e) => selectedSet.has(e.ep_num))
         .map((e) => ({
           ep: e.ep_num,
           title: e.title || undefined,
-          streamUrl: e.ep_num === ctx.currentEp ? ctx.currentStreamUrl : undefined,
+          // Always resolve via the unified backend quality policy when videoId > 0 so Episode 1
+          // and Episodes 2..N select the exact same stream tier instead of mixing player ABR hints.
+          streamUrl: ctx.videoId <= 0 && e.ep_num === ctx.currentEp ? ctx.currentStreamUrl : undefined,
         }));
       const episodeRangeLabel = formatEpisodeRangeLabel(
         ordered.map((e) => e.ep),
@@ -197,8 +231,8 @@ export function DownloadModal() {
         title: ctx.title || String(ctx.videoId),
         mergeEpisodes: ordered.length > 1 && mergeEpisodes,
         episodes: ordered,
-        preferHevc: ctx.preferHevc,
-        preferQuality: ctx.preferQuality,
+        preferHevc: resolvedPreferHevc,
+        preferQuality: selectedQuality,
         episodeRangeLabel,
       });
       if (id) {
@@ -421,6 +455,29 @@ export function DownloadModal() {
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              <div className="ext-dl-card">
+                <div className="ext-dl-quality-row">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-semibold">
+                      {tr("ext.downloadQualityLabel")}
+                    </div>
+                    <div className="text-[12px] text-mut mt-0.5 leading-snug">
+                      {tr("ext.downloadQualityHint")}
+                    </div>
+                  </div>
+                  <div className="ext-dl-quality-select">
+                    <SourceSelect
+                      label={tr("ext.downloadQualityLabel")}
+                      value={selectedQuality}
+                      groups={qualityGroups}
+                      onChange={setSelectedQuality}
+                      mode="menu"
+                      align="end"
+                    />
+                  </div>
                 </div>
               </div>
 

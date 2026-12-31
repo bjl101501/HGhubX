@@ -483,6 +483,48 @@ fn update_task_and_emit(
     emit_task_snapshot(app, &snap);
 }
 
+fn parse_target_height(raw: &str) -> Option<u32> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "4k" || lower.contains("2160") {
+        return Some(2160);
+    }
+    if lower == "2k" || lower.contains("1440") {
+        return Some(1440);
+    }
+    let mut digits = String::new();
+    let mut best: Option<u32> = None;
+    for ch in lower.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if !digits.is_empty() {
+            if let Ok(v) = digits.parse::<u32>() {
+                if (144..=4320).contains(&v) {
+                    best = Some(v);
+                }
+            }
+            digits.clear();
+        }
+    }
+    if !digits.is_empty() {
+        if let Ok(v) = digits.parse::<u32>() {
+            if (144..=4320).contains(&v) {
+                best = Some(v);
+            }
+        }
+    }
+    best
+}
+
+fn quality_cache_tag(prefer_quality: Option<&str>) -> Option<String> {
+    let q = prefer_quality.map(str::trim).filter(|s| !s.is_empty())?;
+    let lower = q.to_ascii_lowercase();
+    if matches!(lower.as_str(), "highest" | "auto" | "自动" | "自動") {
+        return None;
+    }
+    let tag = sanitize_filename_component(&lower, "");
+    (!tag.is_empty()).then_some(tag)
+}
+
 fn pick_url_from_play_info(info: &Value, prefer_hevc: bool, prefer_quality: Option<&str>) -> Option<String> {
     let non_empty = |v: &Value| {
         v.as_str()
@@ -490,34 +532,115 @@ fn pick_url_from_play_info(info: &Value, prefer_hevc: bool, prefer_quality: Opti
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    if let Some(q_label) = prefer_quality.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(arr) = info.get("qualities").and_then(|v| v.as_array()) {
-            if q_label.eq_ignore_ascii_case("highest") {
-                if let Some(best) = arr
-                    .iter()
-                    .filter(|item| non_empty(&item["url"]).is_some())
-                    .max_by_key(|item| {
-                        (
-                            item["height"].as_u64().unwrap_or(0),
-                            item["width"].as_u64().unwrap_or(0),
-                        )
-                    })
-                    .and_then(|item| non_empty(&item["url"]))
-                {
-                    return Some(best);
-                }
-            } else if let Some(exact) = arr
+    let raw_q = prefer_quality.map(str::trim).filter(|s| !s.is_empty());
+    let norm_q = raw_q.filter(|s| !matches!(s.to_ascii_lowercase().as_str(), "auto" | "自动" | "自動"));
+
+    let declared: Vec<&Value> = info
+        .get("qualities")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| non_empty(&item["url"]).is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    let explicit_declared: Vec<&Value> = {
+        let non_auto: Vec<&Value> = declared
+            .iter()
+            .copied()
+            .filter(|item| !item["isAuto"].as_bool().unwrap_or(false))
+            .collect();
+        if !non_auto.is_empty() {
+            non_auto
+        } else {
+            declared.clone()
+        }
+    };
+
+    if let Some(q) = norm_q {
+        let q_lower = q.to_ascii_lowercase();
+        if q_lower == "hevc" {
+            if let Some(u) = non_empty(&info["streams"]["hevc"])
+                .or_else(|| non_empty(&info["video_url_hevc"]))
+            {
+                return Some(u);
+            }
+            if let Some(u) = explicit_declared
                 .iter()
                 .find(|item| {
-                    item["label"]
-                        .as_str()
-                        .is_some_and(|l| l.eq_ignore_ascii_case(q_label))
+                    item["id"].as_str().is_some_and(|s| s.to_ascii_lowercase().contains("hevc"))
+                        || item["label"].as_str().is_some_and(|s| s.to_ascii_lowercase().contains("hevc"))
+                })
+                .and_then(|item| non_empty(&item["url"]))
+            {
+                return Some(u);
+            }
+        } else if q_lower == "main" {
+            if let Some(u) = non_empty(&info["streams"]["main"])
+                .or_else(|| non_empty(&info["video_url"]))
+            {
+                return Some(u);
+            }
+        } else if q_lower == "lowest" {
+            if let Some(low) = explicit_declared
+                .iter()
+                .min_by_key(|item| {
+                    let h = item["height"].as_u64().filter(|&v| v > 0).unwrap_or(u64::MAX);
+                    let bw = item["bandwidth"].as_u64().filter(|&v| v > 0).unwrap_or(u64::MAX);
+                    let w = item["width"].as_u64().filter(|&v| v > 0).unwrap_or(u64::MAX);
+                    (h, bw, w)
+                })
+                .and_then(|item| non_empty(&item["url"]))
+            {
+                return Some(low);
+            }
+            return non_empty(&info["streams"]["main"])
+                .or_else(|| non_empty(&info["video_url"]))
+                .or_else(|| non_empty(&info["streams"]["hevc"]))
+                .or_else(|| non_empty(&info["video_url_hevc"]));
+        } else if q_lower != "highest" {
+            if let Some(exact) = explicit_declared
+                .iter()
+                .find(|item| {
+                    item["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(q))
+                        || item["label"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(q))
                 })
                 .and_then(|item| non_empty(&item["url"]))
             {
                 return Some(exact);
             }
+            if let Some(target_h) = parse_target_height(q) {
+                if let Some(closest) = explicit_declared
+                    .iter()
+                    .filter(|item| item["height"].as_u64().is_some_and(|h| h > 0))
+                    .min_by_key(|item| {
+                        let h = item["height"].as_u64().unwrap_or(0) as i64;
+                        let diff = (h - target_h as i64).abs();
+                        let bw_inv = u64::MAX.saturating_sub(item["bandwidth"].as_u64().unwrap_or(0));
+                        (diff, bw_inv)
+                    })
+                    .and_then(|item| non_empty(&item["url"]))
+                {
+                    return Some(closest);
+                }
+            }
         }
+    }
+
+    // Unified "highest" (and deterministic fallback): prefer highest declared stream when present,
+    // otherwise pick HEVC (if enabled) or main stream consistently across every episode.
+    if let Some(best) = explicit_declared
+        .iter()
+        .max_by_key(|item| {
+            (
+                item["height"].as_u64().unwrap_or(0),
+                item["bandwidth"].as_u64().unwrap_or(0),
+                item["width"].as_u64().unwrap_or(0),
+            )
+        })
+        .and_then(|item| non_empty(&item["url"]))
+    {
+        return Some(best);
     }
 
     if prefer_hevc {
@@ -530,11 +653,6 @@ fn pick_url_from_play_info(info: &Value, prefer_hevc: bool, prefer_quality: Opti
         .or_else(|| non_empty(&info["video_url"]))
         .or_else(|| non_empty(&info["streams"]["hevc"]))
         .or_else(|| non_empty(&info["video_url_hevc"]))
-        .or_else(|| {
-            info.get("qualities")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.iter().find_map(|item| non_empty(&item["url"])))
-        })
 }
 
 fn url_looks_hls_by_syntax(url: &str) -> Option<bool> {
@@ -869,8 +987,13 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
         });
         return;
     }
-    // Stable per-video cache folder (without episode range suffix) so overlapping/repeated episode selections reuse cached files.
-    let work_dir = cache_root.join(&safe_title);
+    // Stable per-video cache folder (scoped by explicit non-default quality tier) so repeated episode
+    // selections reuse matching cached files without mixing different quality tiers during merge.
+    let cache_folder_name = match quality_cache_tag(job.request.prefer_quality.as_deref()) {
+        Some(tag) => format!("{safe_title} [{tag}]"),
+        None => safe_title.clone(),
+    };
+    let work_dir = cache_root.join(&cache_folder_name);
     if let Err(e) = fs::create_dir_all(&work_dir) {
         update_task_and_emit(app, task_id, true, |t| {
             t.status = DownloadTaskStatus::Failed;
@@ -964,7 +1087,13 @@ async fn execute_download_job(app: &AppHandle, task_id: &str, job: ActiveJob) {
             };
 
             let final_ep_path = if is_hls {
-                let plan = hls::resolve_hls_playlist(&play_url, hls_unwrap, &cancel).await?;
+                let plan = hls::resolve_hls_playlist(
+                    &play_url,
+                    hls_unwrap,
+                    job.request.prefer_quality.as_deref(),
+                    &cancel,
+                )
+                .await?;
                 let seg_total = plan.video.segments_count
                     + plan.audio.as_ref().map_or(0, |a| a.segments_count);
                 update_task_and_emit(app, task_id, false, |t| {

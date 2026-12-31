@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { isMobile } from "../shared/api/api";
 import { normalizePlaybackRate } from "../shared/lib/playbackRates";
 import {
-  useAccount, useNavigation, usePlaybackAudio, usePreferences, useSourceState, type Page,
+  useAccount, useNavigation, usePlaybackAudio, usePreferences, useSourceState, type NavBucket, type Page, type PageInput,
 } from "../shared/model/store";
 import { STORAGE_KEYS } from "../shared/storage/storage";
 import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../shared/model/desktopMiniPip";
@@ -34,6 +34,14 @@ function isPlaybackRoute(tab: string, railBucket: string | null, stack: Page[]):
     return top?.kind === "feed" || top?.kind === "post";
   }
   return railBucket === null && tab === "home";
+}
+
+function resolveNavBucket(rawBucket: string | undefined, fallbackTab: string | undefined): NavBucket {
+  const pick = (v?: string): NavBucket | null =>
+    v === "home" || v === "search" || v === "category" || v === "profile" || v === "ranks" || v === "settings"
+      ? v
+      : null;
+  return pick(rawBucket) ?? pick(fallbackTab) ?? "home";
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -70,11 +78,12 @@ type VideoChangedEventPayload = {
   ep: number;
   title?: string;
   originKind?: "home" | "detail";
+  originBucket?: NavBucket;
   feedVideoIds?: number[];
 };
 
 export function DesktopExtHost() {
-  const { tab, railBucket, stack, setTab, push, pop } = useNavigation();
+  const { tab, railBucket, activeBucket, stack, setTab, push, pop, popFromBucket, restoreToBucket } = useNavigation();
   const { activeSource, capabilities, lineEpoch } = useSourceState();
   const { accountScope, addHistory, isLiked, isFav, setLiked, setCollected } = useAccount();
   const { muted, volume, setMuted, setVolume } = usePlaybackAudio();
@@ -89,22 +98,32 @@ export function DesktopExtHost() {
   const nativeWindowMode = isNativeExtPlayerSupported();
   const sourceId = activeSource?.id ?? "";
   const sourceRev = `${sourceId}:${activeSource?.version ?? ""}`;
-  const activeBucket = railBucket ?? tab;
   const inPlayback = isPlaybackRoute(tab, railBucket, stack);
   const stackKeys = stack.map((p) => p.key);
-  const prevRouteRef = useRef({ tab, railBucket, activeBucket, stackLen: stack.length, stackKeys, inPlayback });
+  const topPage = stack.length > 0 ? stack[stack.length - 1] : null;
+  const prevRouteRef = useRef({
+    tab,
+    railBucket,
+    activeBucket,
+    stackLen: stack.length,
+    stackKeys,
+    topPage,
+    inPlayback,
+  });
   const prevScopeRef = useRef({ sourceId, accountScope, lineEpoch });
   const selfLineSwitchUntilRef = useRef(0);
   const handbackNavigatingRef = useRef(false);
   const redirectPoppingRef = useRef(false);
 
   const hostRef = useRef({
-    stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
+    tab, railBucket, activeBucket, stack, setTab, push, pop, popFromBucket, restoreToBucket,
+    addHistory, isLiked, isFav, setLiked, setCollected,
     muted, volume, swipeEp, preferHevc, playbackRate, capabilities, sourceId, sourceRev, lineEpoch,
     setMuted, setVolume, setSwipeEp, setPreferHevc, setPlaybackRate,
   });
   hostRef.current = {
-    stack, setTab, push, pop, addHistory, isLiked, isFav, setLiked, setCollected,
+    tab, railBucket, activeBucket, stack, setTab, push, pop, popFromBucket, restoreToBucket,
+    addHistory, isLiked, isFav, setLiked, setCollected,
     muted, volume, swipeEp, preferHevc, playbackRate, capabilities, sourceId, sourceRev, lineEpoch,
     setMuted, setVolume, setSwipeEp, setPreferHevc, setPlaybackRate,
   };
@@ -135,7 +154,7 @@ export function DesktopExtHost() {
 
     bind<ExtPlayerLiveState>("hg:ext-player-handback", (state) => {
       const {
-        stack: curStack, setTab: goTab, push: pushPage, pop: popPage,
+        restoreToBucket: restoreBucket,
         addHistory: saveHist, setMuted: syncMuted, setVolume: syncVolume,
         setPlaybackRate: syncPlaybackRate,
       } = hostRef.current;
@@ -153,8 +172,13 @@ export function DesktopExtHost() {
       if (syncedRate !== undefined) {
         syncPlaybackRate(syncedRate);
       }
+      const prevMini = getMiniSession();
       const originPage = consumePoppedOriginPage();
       const homeLive = getLivePlayback();
+      const targetBucket = resolveNavBucket(
+        state.originBucket ?? prevMini?.originBucket,
+        state.originTab || prevMini?.originTab,
+      );
       clearMiniSessionFromExternal();
       queuePendingRestore({
         videoId: state.videoId,
@@ -170,19 +194,22 @@ export function DesktopExtHost() {
       });
 
       if (state.kind === "post") {
-        pushPage({ kind: "post", id: state.videoId });
+        restoreBucket(targetBucket, { kind: "post", id: state.videoId });
         return;
       }
       if (state.originKind === "home") {
-        if (homeLive?.originKind === "home" && homeLive.videoId === state.videoId) {
-          goTab("home");
+        const homeDeck = getHomeFeedDeck();
+        const sameHomeItem =
+          (homeLive?.originKind === "home" && homeLive.videoId === state.videoId)
+          || (prevMini?.originKind === "home" && prevMini.videoId === state.videoId);
+        if (sameHomeItem) {
+          restoreBucket("home", null);
           return;
         }
-        const deck = getHomeFeedDeck();
-        const foundIdx = deck.indexOf(state.videoId);
-        pushPage({
+        const foundIdx = homeDeck.indexOf(state.videoId);
+        restoreBucket("home", {
           kind: "feed",
-          videoIds: foundIdx >= 0 ? deck : [state.videoId],
+          videoIds: foundIdx >= 0 ? homeDeck : [state.videoId],
           index: foundIdx >= 0 ? foundIdx : 0,
           title: state.title,
           startEp: state.ep,
@@ -190,41 +217,25 @@ export function DesktopExtHost() {
         });
         return;
       }
-      const targetIdx = Math.max(0, state.originStackLen - 1);
-      if (
-        state.originStackLen > 0
-        && curStack.length >= state.originStackLen
-        && curStack[targetIdx]?.kind === "feed"
-      ) {
-        const toPop = curStack.length - state.originStackLen;
-        for (let i = 0; i < toPop; i += 1) {
-          popPage();
-        }
-        return;
-      }
-      if (originPage?.kind === "feed" && originPage.videoIds.length > 0) {
-        const foundIdx = originPage.videoIds.indexOf(state.videoId);
-        pushPage({
-          kind: "feed",
-          videoIds: foundIdx >= 0 ? originPage.videoIds : [state.videoId],
-          index: foundIdx >= 0 ? foundIdx : 0,
-          title: originPage.title || state.title,
-          startEp: state.ep,
-          startTime: state.timeSec,
-        });
-        return;
-      }
-      pushPage({
+      const deck = originPage?.kind === "feed" && originPage.videoIds.length > 0
+        ? originPage.videoIds
+        : prevMini?.feedVideoIds && prevMini.feedVideoIds.length > 0
+          ? prevMini.feedVideoIds
+          : [state.videoId];
+      const foundIdx = deck.indexOf(state.videoId);
+      const feedPage: PageInput = {
         kind: "feed",
-        videoIds: [state.videoId],
-        index: 0,
-        title: state.title,
+        videoIds: foundIdx >= 0 ? deck : [state.videoId],
+        index: foundIdx >= 0 ? foundIdx : 0,
+        title: (originPage?.kind === "feed" ? originPage.title : "") || state.title,
         startEp: state.ep,
         startTime: state.timeSec,
-      });
+      };
+      restoreBucket(targetBucket, feedPage);
     });
 
     bind<ExtPlayerLiveState>("hg:ext-player-closed", (state) => {
+      const prevMini = getMiniSession();
       if (state.kind === "video" && state.videoId > 0 && state.duration > 0) {
         hostRef.current.addHistory(state.videoId, state.ep, state.timeSec, state.duration);
       }
@@ -232,8 +243,22 @@ export function DesktopExtHost() {
         hostRef.current.setVolume(state.volume);
       }
       hostRef.current.setMuted(Boolean(state.muted));
-      if (typeof state.rate === "number" && Number.isFinite(state.rate) && state.rate > 0) {
-        hostRef.current.setPlaybackRate(normalizePlaybackRate(state.rate));
+      const syncedRate = typeof state.rate === "number" && Number.isFinite(state.rate) && state.rate > 0
+        ? normalizePlaybackRate(state.rate)
+        : undefined;
+      if (syncedRate !== undefined) {
+        hostRef.current.setPlaybackRate(syncedRate);
+      }
+      // If Home was suspended while standalone played, keep Home paused at the latest closed timestamp
+      // so closing standalone never unexpectedly resumes stale audio on Home.
+      if ((state.originKind === "home" || prevMini?.originKind === "home") && state.videoId > 0) {
+        queuePendingRestore({
+          videoId: state.videoId,
+          ep: state.ep,
+          timeSec: state.timeSec,
+          autoplay: false,
+          ...(syncedRate !== undefined ? { rate: syncedRate } : undefined),
+        });
       }
       clearMiniSessionFromExternal();
     });
@@ -323,6 +348,7 @@ export function DesktopExtHost() {
         ep: ev.ep > 0 ? ev.ep : 1,
         ...(typeof ev.title === "string" && ev.title.trim() ? { title: ev.title } : undefined),
         ...(ev.originKind ? { originKind: ev.originKind } : undefined),
+        ...(ev.originBucket ? { originBucket: ev.originBucket } : undefined),
         ...(Array.isArray(ev.feedVideoIds) && ev.feedVideoIds.length > 0 ? { feedVideoIds: ev.feedVideoIds } : undefined),
       });
     });
@@ -396,6 +422,7 @@ export function DesktopExtHost() {
         e.stopImmediatePropagation();
         if (activeMini) {
           const originPage = consumePoppedOriginPage();
+          const targetBucket = resolveNavBucket(activeMini.originBucket, activeMini.originTab);
           void closeMiniPlayerAsync({
             handBackToLive: true,
             onSaveHistory: (s: ExtPlayerLiveState) => {
@@ -406,18 +433,25 @@ export function DesktopExtHost() {
                 hostRef.current.setVolume(s.volume);
               }
               hostRef.current.setMuted(Boolean(s.muted));
+              if (typeof s.rate === "number" && Number.isFinite(s.rate) && s.rate > 0) {
+                hostRef.current.setPlaybackRate(normalizePlaybackRate(s.rate));
+              }
             },
           }).then((res) => {
             if (!res) return;
-            const liveNow = getLivePlayback();
+            handbackNavigatingRef.current = true;
+            queueMicrotask(() => {
+              handbackNavigatingRef.current = false;
+            });
             if (activeMini.originKind === "home") {
+              const liveNow = getLivePlayback();
               if (liveNow?.originKind === "home" && liveNow.videoId === res.videoId) {
-                hostRef.current.setTab("home");
+                hostRef.current.restoreToBucket("home", null);
                 return;
               }
               const deck = getHomeFeedDeck();
               const foundIdx = deck.indexOf(res.videoId);
-              hostRef.current.push({
+              hostRef.current.restoreToBucket("home", {
                 kind: "feed",
                 videoIds: foundIdx >= 0 ? deck : [res.videoId],
                 index: foundIdx >= 0 ? foundIdx : 0,
@@ -427,14 +461,13 @@ export function DesktopExtHost() {
               });
               return;
             }
-            if (liveNow?.videoId === res.videoId) return;
             const deck = originPage?.kind === "feed" && originPage.videoIds.length > 0
               ? originPage.videoIds
               : activeMini.feedVideoIds && activeMini.feedVideoIds.length > 0
                 ? activeMini.feedVideoIds
                 : [res.videoId];
             const foundIdx = deck.indexOf(res.videoId);
-            hostRef.current.push({
+            hostRef.current.restoreToBucket(targetBucket, {
               kind: "feed",
               videoIds: foundIdx >= 0 ? deck : [res.videoId],
               index: foundIdx >= 0 ? foundIdx : 0,
@@ -452,12 +485,13 @@ export function DesktopExtHost() {
           if (getPortraitDockSnapshot().active) {
             void exitPortraitDock();
           }
+          const curBucket = hostRef.current.activeBucket;
           if (curStack.length > 0) {
             const currentPage = curStack[curStack.length - 1] ?? null;
-            const started = startMiniFromLive("manual", prevRouteRef.current.tab, curStack.length, currentPage);
+            const started = startMiniFromLive("manual", prevRouteRef.current.tab, curStack.length, currentPage, curBucket);
             if (started) hostRef.current.pop();
           } else {
-            startMiniFromLive("manual", prevRouteRef.current.tab, 0);
+            startMiniFromLive("manual", prevRouteRef.current.tab, 0, null, curBucket);
           }
         }
       }
@@ -493,7 +527,16 @@ export function DesktopExtHost() {
     if (isMobile || import.meta.env.VITE_APP_EDITION === "tv") return;
     const prev = prevRouteRef.current;
     const nextStackKeys = stack.map((p) => p.key);
-    prevRouteRef.current = { tab, railBucket, activeBucket, stackLen: stack.length, stackKeys: nextStackKeys, inPlayback };
+    const curTopPage = stack.length > 0 ? stack[stack.length - 1] : null;
+    prevRouteRef.current = {
+      tab,
+      railBucket,
+      activeBucket,
+      stackLen: stack.length,
+      stackKeys: nextStackKeys,
+      topPage: curTopPage,
+      inPlayback,
+    };
 
     if (redirectPoppingRef.current) {
       redirectPoppingRef.current = false;
@@ -510,7 +553,18 @@ export function DesktopExtHost() {
       if (isBackExit) return;
 
       if (!getMiniSession() && getAutoMiniEnabled() && canAutoPromoteLiveToMini()) {
-        startMiniFromLive("auto", prev.tab, prev.stackLen);
+        const started = startMiniFromLive(
+          "auto",
+          prev.tab,
+          prev.stackLen,
+          prev.topPage,
+          prev.activeBucket,
+        );
+        // Unmount the background stacked Feed from the previous bucket so switching back never
+        // resurrects a stale player at the old timestamp alongside the standalone window.
+        if (started && prev.topPage && (prev.topPage.kind === "feed" || prev.topPage.kind === "post")) {
+          popFromBucket(prev.activeBucket, prev.topPage.key);
+        }
       }
       return;
     }
@@ -519,6 +573,71 @@ export function DesktopExtHost() {
     const isFreshPushInBucket = activeBucket === prev.activeBucket
       && stack.length > prev.stackLen
       && !handbackNavigatingRef.current;
+
+    // Returning to the originating bucket after an auto-popout hands playback back seamlessly.
+    if (
+      activeMini
+      && activeMini.enteredMode === "auto"
+      && activeBucket !== prev.activeBucket
+      && activeBucket === resolveNavBucket(activeMini.originBucket, activeMini.originTab)
+    ) {
+      const expectedStackLenAfterPop = activeMini.originKind === "home"
+        ? 0
+        : Math.max(0, activeMini.originStackLen - 1);
+      if (stack.length === expectedStackLenAfterPop) {
+        const originPage = consumePoppedOriginPage();
+        const saveLive = (s: ExtPlayerLiveState) => {
+          if (s.kind === "video" && s.videoId > 0 && s.duration > 0) {
+            hostRef.current.addHistory(s.videoId, s.ep, s.timeSec, s.duration);
+          }
+          if (Number.isFinite(s.volume) && s.volume >= 0 && s.volume <= 1) {
+            hostRef.current.setVolume(s.volume);
+          }
+          hostRef.current.setMuted(Boolean(s.muted));
+          if (typeof s.rate === "number" && Number.isFinite(s.rate) && s.rate > 0) {
+            hostRef.current.setPlaybackRate(normalizePlaybackRate(s.rate));
+          }
+        };
+        const homeLive = getLivePlayback();
+        void closeMiniPlayerAsync({ handBackToLive: true, onSaveHistory: saveLive }).then((res) => {
+          if (!res) return;
+          handbackNavigatingRef.current = true;
+          queueMicrotask(() => {
+            handbackNavigatingRef.current = false;
+          });
+          if (activeMini.originKind === "home") {
+            if (homeLive?.originKind === "home" && res.videoId !== homeLive.videoId) {
+              const deck = getHomeFeedDeck();
+              const foundIdx = deck.indexOf(res.videoId);
+              hostRef.current.restoreToBucket("home", {
+                kind: "feed",
+                videoIds: foundIdx >= 0 ? deck : [res.videoId],
+                index: foundIdx >= 0 ? foundIdx : 0,
+                title: activeMini.title || "",
+                startEp: res.ep,
+                startTime: res.timeSec,
+              });
+            }
+            return;
+          }
+          const deck = originPage?.kind === "feed" && originPage.videoIds.length > 0
+            ? originPage.videoIds
+            : activeMini.feedVideoIds && activeMini.feedVideoIds.length > 0
+              ? activeMini.feedVideoIds
+              : [res.videoId];
+          const foundIdx = deck.indexOf(res.videoId);
+          hostRef.current.restoreToBucket(activeBucket, {
+            kind: "feed",
+            videoIds: foundIdx >= 0 ? deck : [res.videoId],
+            index: foundIdx >= 0 ? foundIdx : 0,
+            title: (originPage?.kind === "feed" ? originPage.title : "") || activeMini.title || "",
+            startEp: res.ep,
+            startTime: res.timeSec,
+          });
+        });
+        return;
+      }
+    }
 
     if (inPlayback && activeMini) {
       const saveLive = (s: ExtPlayerLiveState) => {
@@ -531,34 +650,6 @@ export function DesktopExtHost() {
         }
         hostRef.current.setMuted(Boolean(s.muted));
       };
-      if (
-        activeMini.enteredMode === "auto"
-        && railBucket === null
-        && tab === activeMini.originTab
-        && stack.length === activeMini.originStackLen
-      ) {
-        const homeLive = getLivePlayback();
-        void closeMiniPlayerAsync({ handBackToLive: true, onSaveHistory: saveLive }).then((res) => {
-          if (
-            res
-            && activeMini.originKind === "home"
-            && homeLive?.originKind === "home"
-            && res.videoId !== homeLive.videoId
-          ) {
-            const deck = getHomeFeedDeck();
-            const foundIdx = deck.indexOf(res.videoId);
-            hostRef.current.push({
-              kind: "feed",
-              videoIds: foundIdx >= 0 ? deck : [res.videoId],
-              index: foundIdx >= 0 ? foundIdx : 0,
-              title: activeMini.title || "",
-              startEp: res.ep,
-              startTime: res.timeSec,
-            });
-          }
-        });
-        return;
-      }
 
       if (isFreshPushInBucket) {
         const top = stack[stack.length - 1];
@@ -576,6 +667,7 @@ export function DesktopExtHost() {
                 originKind: "detail",
                 enteredMode: "manual",
                 originTab: tab,
+                originBucket: activeBucket,
                 originStackLen: stack.length,
                 feedVideoIds: top.videoIds,
               });
@@ -587,6 +679,7 @@ export function DesktopExtHost() {
                 title: top.title || "",
                 feedVideoIds: top.videoIds,
                 originKind: "detail",
+                originBucket: activeBucket,
               }).catch(() => {});
               return;
             }
@@ -614,6 +707,7 @@ export function DesktopExtHost() {
             title: top.title || "",
             feedVideoIds: top.videoIds,
             originTab: tab,
+            originBucket: activeBucket,
             originStackLen: stack.length,
             originPage: top,
             rate: h.playbackRate,
@@ -639,7 +733,7 @@ export function DesktopExtHost() {
         }
       }
     }
-  }, [tab, railBucket, activeBucket, stack, inPlayback, nativeWindowMode, pop]);
+  }, [tab, railBucket, activeBucket, stack, inPlayback, nativeWindowMode, pop, popFromBucket]);
 
   // Keep the main window floating volume card open across slight pointer slips and slider dragging.
   useEffect(() => {

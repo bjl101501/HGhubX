@@ -77,6 +77,8 @@ pub struct ExtPlayerSessionPayload {
     pub volume: f64,
     pub entered_mode: String,
     pub origin_tab: String,
+    #[serde(default)]
+    pub origin_bucket: String,
     pub origin_stack_len: usize,
     pub origin_kind: String,
     pub line_epoch: u64,
@@ -87,6 +89,52 @@ pub struct ExtPlayerSessionPayload {
     pub feed_video_ids: Vec<i64>,
     #[serde(default)]
     pub defer_reveal: bool,
+    #[serde(default)]
+    pub host_hydrating: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtPlayerHydrateMediaPayload {
+    pub video_id: i64,
+    pub ep: u32,
+    pub line_epoch: u64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub window_title: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub desc: Option<String>,
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub episodes: Option<Vec<Value>>,
+    #[serde(default)]
+    pub raw_play_url: Option<String>,
+    #[serde(default)]
+    pub play_url: Option<String>,
+    #[serde(default)]
+    pub main_url: Option<String>,
+    #[serde(default)]
+    pub hevc_url: Option<String>,
+    #[serde(default)]
+    pub qualities: Option<Vec<Value>>,
+    #[serde(default)]
+    pub danmaku: Option<Value>,
+    #[serde(default)]
+    pub liked: Option<bool>,
+    #[serde(default)]
+    pub collected: Option<bool>,
+    #[serde(default)]
+    pub like_count: Option<i64>,
+    #[serde(default)]
+    pub collect_count: Option<i64>,
+    #[serde(default)]
+    pub failed_error: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -107,6 +155,8 @@ pub struct ExtPlayerLiveState {
     pub muted: bool,
     pub volume: f64,
     pub origin_tab: String,
+    #[serde(default)]
+    pub origin_bucket: String,
     pub origin_stack_len: usize,
     pub origin_kind: String,
     pub entered_mode: String,
@@ -129,13 +179,16 @@ pub struct ExtPlayerStateSync {
     #[serde(default)]
     pub origin_kind: Option<String>,
     #[serde(default)]
+    pub origin_bucket: Option<String>,
+    #[serde(default)]
     pub reveal: bool,
 }
 
 #[cfg(all(desktop, not(target_env = "ohos")))]
 mod imp {
     use super::{
-        ExtPlayerLiveState, ExtPlayerSessionPayload, ExtPlayerStateSync, EXT_PLAYER_LABEL,
+        ExtPlayerHydrateMediaPayload, ExtPlayerLiveState, ExtPlayerSessionPayload,
+        ExtPlayerStateSync, EXT_PLAYER_LABEL,
     };
     use once_cell::sync::Lazy;
     use serde::{Deserialize, Serialize};
@@ -150,8 +203,222 @@ mod imp {
     };
 
     const GEOMETRY_FILE_NAME: &str = "ext_player_state.json";
+    const MAIN_GEOMETRY_FILE_NAME: &str = "ext_main_window_state.json";
+    const MAIN_MIN_LOGICAL_W: f64 = 900.0;
+    const MAIN_MIN_LOGICAL_H: f64 = 620.0;
     const PROGRAMMATIC_SETTLE_MS: u64 = 380;
-    const DEFERRED_REVEAL_FALLBACK_MS: u64 = 2400;
+    const DEFERRED_REVEAL_FALLBACK_MS: u64 = 650;
+
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MainWindowGeometry {
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        maximized: bool,
+    }
+
+    #[derive(Default)]
+    struct MainWindowGeoRuntime {
+        geo: Option<MainWindowGeometry>,
+        dirty: bool,
+        save_seq: u64,
+        grace_until: Option<std::time::Instant>,
+    }
+
+    static MAIN_GEO_RUNTIME: Lazy<Mutex<MainWindowGeoRuntime>> =
+        Lazy::new(|| Mutex::new(MainWindowGeoRuntime::default()));
+
+    fn main_geometry_file_path(app: &AppHandle) -> Option<PathBuf> {
+        app.path()
+            .app_data_dir()
+            .ok()
+            .map(|dir| dir.join(MAIN_GEOMETRY_FILE_NAME))
+    }
+
+    fn write_main_geometry_sync(path: &PathBuf, geo: &MainWindowGeometry) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(geo) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, &json).is_ok() {
+                if std::fs::rename(&tmp, path).is_err() {
+                    let _ = std::fs::write(path, &json);
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+    }
+
+    fn flush_main_geometry_sync(app: &AppHandle) {
+        let Some(path) = main_geometry_file_path(app) else {
+            return;
+        };
+        let to_save = {
+            let mut st = MAIN_GEO_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.dirty {
+                None
+            } else {
+                st.dirty = false;
+                st.geo.clone()
+            }
+        };
+        if let Some(geo) = to_save {
+            write_main_geometry_sync(&path, &geo);
+        }
+    }
+
+    fn schedule_main_geometry_save(app: AppHandle, seq: u64) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+            let to_save = {
+                let mut st = MAIN_GEO_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+                if st.save_seq != seq || !st.dirty {
+                    None
+                } else {
+                    st.dirty = false;
+                    st.geo.clone()
+                }
+            };
+            if let (Some(path), Some(geo)) = (main_geometry_file_path(&app), to_save) {
+                let _ = tokio::task::spawn_blocking(move || {
+                    write_main_geometry_sync(&path, &geo);
+                })
+                .await;
+            }
+        });
+    }
+
+    fn capture_main_window_geometry(app: &AppHandle) {
+        let Some(win) = app.get_window("main") else {
+            return;
+        };
+        if win.is_minimized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
+            return;
+        }
+        let is_max = win.is_maximized().unwrap_or(false);
+        let save_seq = {
+            let mut st = MAIN_GEO_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+            if st
+                .grace_until
+                .is_some_and(|until| std::time::Instant::now() < until)
+            {
+                return;
+            }
+            if is_max {
+                let entry = st.geo.get_or_insert_with(|| MainWindowGeometry {
+                    width: 1200.0,
+                    height: 780.0,
+                    maximized: true,
+                });
+                if !entry.maximized {
+                    entry.maximized = true;
+                    st.dirty = true;
+                    st.save_seq = st.save_seq.wrapping_add(1);
+                    Some(st.save_seq)
+                } else {
+                    None
+                }
+            } else {
+                let Ok(inner) = win.inner_size() else {
+                    return;
+                };
+                let scale = win
+                    .scale_factor()
+                    .ok()
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .unwrap_or(1.0);
+                let lw = ((inner.width as f64) / scale).round();
+                let lh = ((inner.height as f64) / scale).round();
+                // Ignore Portrait Dock / Mini PiP / degenerate sizes below normal main window min bounds.
+                if !lw.is_finite()
+                    || !lh.is_finite()
+                    || lw < MAIN_MIN_LOGICAL_W - 20.0
+                    || lh < MAIN_MIN_LOGICAL_H - 20.0
+                {
+                    return;
+                }
+                let next = MainWindowGeometry {
+                    width: lw.max(MAIN_MIN_LOGICAL_W),
+                    height: lh.max(MAIN_MIN_LOGICAL_H),
+                    maximized: false,
+                };
+                let changed = st.geo.as_ref().is_none_or(|cur| {
+                    (cur.width - next.width).abs() >= 1.0
+                        || (cur.height - next.height).abs() >= 1.0
+                        || cur.maximized != next.maximized
+                });
+                if changed {
+                    st.geo = Some(next);
+                    st.dirty = true;
+                    st.save_seq = st.save_seq.wrapping_add(1);
+                    Some(st.save_seq)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(seq) = save_seq {
+            schedule_main_geometry_save(app.clone(), seq);
+        }
+    }
+
+    pub fn restore_and_track_main_window(app: &AppHandle) {
+        let Some(win) = app.get_window("main") else {
+            return;
+        };
+        let loaded = main_geometry_file_path(app)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<MainWindowGeometry>(&raw).ok())
+            .filter(|g| {
+                g.width.is_finite()
+                    && g.height.is_finite()
+                    && g.width >= MAIN_MIN_LOGICAL_W
+                    && g.height >= MAIN_MIN_LOGICAL_H
+            });
+
+        if let Some(saved) = loaded {
+            let area = main_work_area(app);
+            let w = saved
+                .width
+                .clamp(MAIN_MIN_LOGICAL_W, area.width.max(MAIN_MIN_LOGICAL_W))
+                .round();
+            let h = saved
+                .height
+                .clamp(MAIN_MIN_LOGICAL_H, area.height.max(MAIN_MIN_LOGICAL_H))
+                .round();
+            {
+                let mut st = MAIN_GEO_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+                st.geo = Some(MainWindowGeometry {
+                    width: w,
+                    height: h,
+                    maximized: saved.maximized,
+                });
+                st.dirty = false;
+                st.grace_until = Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(650),
+                );
+            }
+            let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
+            let _ = win.center();
+            if saved.maximized {
+                let _ = win.maximize();
+            }
+        }
+
+        let app_ev = app.clone();
+        win.on_window_event(move |event| match event {
+            WindowEvent::Resized(_) => {
+                capture_main_window_geometry(&app_ev);
+            }
+            WindowEvent::CloseRequested { .. } => {
+                capture_main_window_geometry(&app_ev);
+                flush_main_geometry_sync(&app_ev);
+            }
+            _ => {}
+        });
+    }
 
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -505,7 +772,11 @@ mod imp {
         use std::cell::Cell;
         use std::sync::atomic::{AtomicU64, Ordering};
         use tauri::{AppHandle, PhysicalPosition, WebviewWindow};
-        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Controller, ICoreWebView2_19,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        };
+        use windows_core::{w, Interface};
         use windows::Win32::{
             Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
             Graphics::Gdi::{
@@ -938,6 +1209,44 @@ mod imp {
                 }
             });
         }
+
+        pub fn release_webview_memory(win: &WebviewWindow) {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+            let dispatched = win
+                .with_webview(move |platform| unsafe {
+                    let controller = platform.controller();
+                    let _ = controller.SetIsVisible(false);
+                    if let Ok(core) = controller.CoreWebView2() {
+                        let _ = core.Stop();
+                        if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                            let _ = core19.SetMemoryUsageTargetLevel(
+                                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                            );
+                        }
+                        let _ = core.Navigate(w!("about:blank"));
+                    }
+                    let _ = tx.send(());
+                })
+                .is_ok();
+            if dispatched {
+                let _ = rx.recv_timeout(std::time::Duration::from_millis(200));
+            }
+        }
+
+        pub fn trim_process_working_set() {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetCurrentProcess() -> *mut core::ffi::c_void;
+                fn SetProcessWorkingSetSize(
+                    hprocess: *mut core::ffi::c_void,
+                    dwminimumworkingsetsize: usize,
+                    dwmaximumworkingsetsize: usize,
+                ) -> i32;
+            }
+            unsafe {
+                let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+            }
+        }
     }
 
     fn work_area_from_monitor(monitor: &Monitor) -> Option<WorkArea> {
@@ -1269,6 +1578,17 @@ mod imp {
         }
     }
 
+    fn resolved_origin_bucket(bucket: &str, tab: &str) -> String {
+        let trimmed = bucket.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else if !tab.trim().is_empty() {
+            tab.trim().to_string()
+        } else {
+            "home".to_string()
+        }
+    }
+
     fn live_from_session(s: &ExtPlayerSessionPayload) -> ExtPlayerLiveState {
         ExtPlayerLiveState {
             video_id: s.video_id,
@@ -1298,6 +1618,7 @@ mod imp {
                 1.0
             },
             origin_tab: s.origin_tab.clone(),
+            origin_bucket: resolved_origin_bucket(&s.origin_bucket, &s.origin_tab),
             origin_stack_len: s.origin_stack_len,
             origin_kind: s.origin_kind.clone(),
             entered_mode: s.entered_mode.clone(),
@@ -1320,6 +1641,34 @@ mod imp {
             .as_deref()
             .filter(|s| *s == "home" || *s == "detail")
             .map(str::to_string);
+        let synced_origin_bucket = sync
+            .origin_bucket
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "home" | "search" | "category" | "profile" | "ranks" | "settings"
+                )
+            })
+            .map(str::to_string);
+        let origin_tab = live
+            .map(|l| l.origin_tab.clone())
+            .or_else(|| session.map(|s| s.origin_tab.clone()))
+            .unwrap_or_else(|| "home".to_string());
+        let origin_bucket = synced_origin_bucket
+            .or_else(|| {
+                live.map(|l| l.origin_bucket.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                session
+                    .map(|s| s.origin_bucket.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| resolved_origin_bucket("", &origin_tab));
         ExtPlayerLiveState {
             video_id: sync.video_id,
             kind: live
@@ -1353,10 +1702,8 @@ mod imp {
             } else {
                 1.0
             },
-            origin_tab: live
-                .map(|l| l.origin_tab.clone())
-                .or_else(|| session.map(|s| s.origin_tab.clone()))
-                .unwrap_or_else(|| "home".to_string()),
+            origin_tab,
+            origin_bucket,
             origin_stack_len: live
                 .map(|l| l.origin_stack_len)
                 .or_else(|| session.map(|s| s.origin_stack_len))
@@ -1698,9 +2045,22 @@ mod imp {
                         st.live.take()
                     }
                 };
+                let was_unexpected_close = closed_live.is_some();
                 if let Some(live_state) = closed_live {
                     let _ = app_for_ev.emit("hg:ext-player-closed", &live_state);
                 }
+                // Always guarantee any libmpv session leased by ext-player is terminated on HWND destruction
+                // (e.g. Alt+F4 or taskbar close where React unmount never runs).
+                tauri::async_runtime::spawn(async move {
+                    crate::native_player::close_for_window(EXT_PLAYER_LABEL).await;
+                    if was_unexpected_close {
+                        crate::media::clear_stream_caches();
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = tokio::task::spawn_blocking(win_aspect::trim_process_working_set).await;
+                    }
+                });
             }
             _ => {}
         });
@@ -1720,6 +2080,104 @@ mod imp {
         Ok(st.session.clone())
     }
 
+    pub async fn hydrate_media(
+        app: AppHandle,
+        payload: ExtPlayerHydrateMediaPayload,
+    ) -> Result<(), String> {
+        let updated_title = {
+            let mut st = lock_runtime();
+            let Some(ref mut s) = st.session else {
+                return Ok(());
+            };
+            if s.video_id != payload.video_id || s.line_epoch != payload.line_epoch {
+                return Ok(());
+            }
+            s.host_hydrating = false;
+            s.ep = payload.ep.max(1);
+            if let Some(ref t) = payload.title {
+                if !t.trim().is_empty() {
+                    s.title = t.clone();
+                }
+            }
+            if let Some(ref author) = payload.author {
+                s.author = Some(author.clone());
+            }
+            if let Some(ref desc) = payload.desc {
+                s.desc = Some(desc.clone());
+            }
+            if payload.score.is_some() {
+                s.score = payload.score;
+            }
+            if let Some(ref cover) = payload.cover_url {
+                s.cover_url = Some(cover.clone());
+            }
+            if let Some(ref eps) = payload.episodes {
+                s.episodes = eps.clone();
+            }
+            if let Some(ref url) = payload.play_url {
+                if !url.trim().is_empty() {
+                    s.play_url = url.clone();
+                }
+            }
+            if let Some(ref url) = payload.raw_play_url {
+                if !url.trim().is_empty() {
+                    s.raw_play_url = url.clone();
+                }
+            }
+            if let Some(ref url) = payload.main_url {
+                if !url.trim().is_empty() {
+                    s.main_url = Some(url.clone());
+                }
+            }
+            if let Some(ref url) = payload.hevc_url {
+                if !url.trim().is_empty() {
+                    s.hevc_url = Some(url.clone());
+                }
+            }
+            if let Some(ref quals) = payload.qualities {
+                s.qualities = quals.clone();
+            }
+            if let Some(liked) = payload.liked {
+                s.liked = liked;
+            }
+            if let Some(collected) = payload.collected {
+                s.collected = collected;
+            }
+            if let Some(lc) = payload.like_count {
+                s.like_count = lc;
+            }
+            if let Some(cc) = payload.collect_count {
+                s.collect_count = cc;
+            }
+            let next_wt = payload
+                .window_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
+            if let Some(ref wt) = next_wt {
+                s.window_title = wt.clone();
+            }
+            let updated_ep = s.ep;
+            let updated_title_str = s.title.clone();
+            if let Some(ref mut live) = st.live {
+                live.ep = updated_ep;
+                live.title = updated_title_str;
+            }
+            next_wt
+        };
+        let _ = app.emit("hg:ext-player-hydrated", &payload);
+        if let Some(wt) = updated_title {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
+                    let _ = win.set_title(&wt);
+                }
+            })
+            .await;
+        }
+        Ok(())
+    }
+
     pub async fn sync_state(app: AppHandle, state: ExtPlayerStateSync) -> Result<(), String> {
         let should_reveal = state.reveal;
         let new_title = state
@@ -1735,6 +2193,7 @@ mod imp {
                 s.video_id = merged.video_id;
                 s.title = merged.title.clone();
                 s.origin_kind = merged.origin_kind.clone();
+                s.origin_bucket = merged.origin_bucket.clone();
                 s.ep = merged.ep;
                 s.start_time = merged.time_sec;
                 s.duration = merged.duration;
@@ -1788,9 +2247,9 @@ mod imp {
         Ok(())
     }
 
-    fn schedule_deferred_destroy(app: AppHandle, closed_gen: u64) {
+    fn schedule_deferred_destroy(app: AppHandle, closed_gen: u64, clear_caches: bool) {
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             let _op = WINDOW_OP_LOCK.lock().await;
             let should_destroy = {
                 let st = lock_runtime();
@@ -1799,10 +2258,35 @@ mod imp {
             if !should_destroy {
                 return;
             }
+            // Guarantee libmpv lease is released even if a late open raced with close.
+            crate::native_player::close_for_window(EXT_PLAYER_LABEL).await;
+            if clear_caches {
+                crate::media::clear_stream_caches();
+            }
+            let app_blank = app.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(win) = app_blank.get_webview_window(EXT_PLAYER_LABEL) {
+                    #[cfg(target_os = "windows")]
+                    win_aspect::release_webview_memory(&win);
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = win;
+                }
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let still_should_destroy = {
+                let st = lock_runtime();
+                st.active_gen == closed_gen && st.session.is_none()
+            };
+            if !still_should_destroy {
+                return;
+            }
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
                     let _ = win.destroy();
                 }
+                #[cfg(target_os = "windows")]
+                win_aspect::trim_process_working_set();
             })
             .await;
         });
@@ -1813,6 +2297,8 @@ mod imp {
         state: ExtPlayerStateSync,
     ) -> Result<ExtPlayerLiveState, String> {
         let _op = WINDOW_OP_LOCK.lock().await;
+        // Close the standalone window's native libmpv lease BEFORE main window starts playback.
+        crate::native_player::close_for_window(EXT_PLAYER_LABEL).await;
         let (handback_state, closed_gen) = {
             let mut st = lock_runtime();
             let merged = merge_sync_state(&state, st.session.as_ref(), st.live.as_ref());
@@ -1823,6 +2309,7 @@ mod imp {
             st.live = None;
             (merged, gen)
         };
+        let _ = app.emit("hg:ext-player-stop", ());
         let _ = app.emit("hg:ext-player-handback", &handback_state);
         let app_for_win = app.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -1832,12 +2319,17 @@ mod imp {
             focus_main(&app_for_win);
         })
         .await;
-        schedule_deferred_destroy(app, closed_gen);
+        schedule_deferred_destroy(app, closed_gen, false);
         Ok(handback_state)
     }
 
-    pub async fn close(app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
+    pub async fn close(
+        app: AppHandle,
+        handback: bool,
+        notify_main: bool,
+    ) -> Result<Option<ExtPlayerLiveState>, String> {
         let _op = WINDOW_OP_LOCK.lock().await;
+        crate::native_player::close_for_window(EXT_PLAYER_LABEL).await;
         let (live_state, closed_gen) = {
             let mut st = lock_runtime();
             let gen = st.active_gen;
@@ -1847,6 +2339,14 @@ mod imp {
             (st.live.take(), gen)
         };
         let _ = app.emit("hg:ext-player-stop", ());
+        if notify_main {
+            if let Some(ref live) = live_state {
+                let _ = app.emit("hg:ext-player-closed", live);
+            }
+        }
+        if !handback {
+            crate::media::clear_stream_caches();
+        }
         let app_for_win = app.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Some(win) = app_for_win.get_webview_window(EXT_PLAYER_LABEL) {
@@ -1854,7 +2354,7 @@ mod imp {
             }
         })
         .await;
-        schedule_deferred_destroy(app, closed_gen);
+        schedule_deferred_destroy(app, closed_gen, !handback);
         Ok(live_state)
     }
 
@@ -1954,12 +2454,14 @@ mod imp {
     }
 
     pub fn close_if_open(app: &AppHandle) {
+        flush_main_geometry_sync(app);
         {
             let mut st = lock_runtime();
             st.suppressed_destroy_gen = st.active_gen;
             st.session = None;
             st.live = None;
         }
+        crate::native_player::close_for_window_blocking(EXT_PLAYER_LABEL);
         if let Some(win) = app.get_webview_window(EXT_PLAYER_LABEL) {
             let _ = win.destroy();
         }
@@ -1968,9 +2470,14 @@ mod imp {
 
 #[cfg(not(all(desktop, not(target_env = "ohos"))))]
 mod imp {
-    use super::{ExtPlayerLiveState, ExtPlayerSessionPayload, ExtPlayerStateSync};
+    use super::{
+        ExtPlayerHydrateMediaPayload, ExtPlayerLiveState, ExtPlayerSessionPayload,
+        ExtPlayerStateSync,
+    };
     use serde_json::Value;
     use tauri::AppHandle;
+
+    pub fn restore_and_track_main_window(_app: &AppHandle) {}
 
     pub async fn open(_app: AppHandle, _payload: ExtPlayerSessionPayload) -> Result<(), String> {
         Err(crate::i18n_err::key("error.extPlayerUnavailable"))
@@ -1978,6 +2485,13 @@ mod imp {
 
     pub async fn get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
         Ok(None)
+    }
+
+    pub async fn hydrate_media(
+        _app: AppHandle,
+        _payload: ExtPlayerHydrateMediaPayload,
+    ) -> Result<(), String> {
+        Ok(())
     }
 
     pub async fn sync_state(_app: AppHandle, _state: ExtPlayerStateSync) -> Result<(), String> {
@@ -1991,7 +2505,11 @@ mod imp {
         Err(crate::i18n_err::key("error.extPlayerUnavailable"))
     }
 
-    pub async fn close(_app: AppHandle) -> Result<Option<ExtPlayerLiveState>, String> {
+    pub async fn close(
+        _app: AppHandle,
+        _handback: bool,
+        _notify_main: bool,
+    ) -> Result<Option<ExtPlayerLiveState>, String> {
         Ok(None)
     }
 
@@ -2014,6 +2532,10 @@ pub fn close_if_open(app: &AppHandle) {
     imp::close_if_open(app);
 }
 
+pub fn restore_and_track_main_window(app: &AppHandle) {
+    imp::restore_and_track_main_window(app);
+}
+
 #[tauri::command]
 pub async fn ext_player_open(
     app: AppHandle,
@@ -2025,6 +2547,14 @@ pub async fn ext_player_open(
 #[tauri::command]
 pub async fn ext_player_get_session() -> Result<Option<ExtPlayerSessionPayload>, String> {
     imp::get_session().await
+}
+
+#[tauri::command]
+pub async fn ext_player_hydrate_media(
+    app: AppHandle,
+    payload: ExtPlayerHydrateMediaPayload,
+) -> Result<(), String> {
+    imp::hydrate_media(app, payload).await
 }
 
 #[tauri::command]
@@ -2046,10 +2576,11 @@ pub async fn ext_player_handback(
 #[tauri::command]
 pub async fn ext_player_close(
     app: AppHandle,
+    webview: tauri::Webview,
     handback: bool,
 ) -> Result<Option<ExtPlayerLiveState>, String> {
-    let _ = handback;
-    imp::close(app).await
+    let notify_main = !handback && webview.label() == EXT_PLAYER_LABEL;
+    imp::close(app, handback, notify_main).await
 }
 
 #[tauri::command]

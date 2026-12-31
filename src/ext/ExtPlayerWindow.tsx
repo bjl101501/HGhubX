@@ -20,8 +20,12 @@ import {
 } from "../shared/model/sleepTimer";
 import { readStorage, STORAGE_KEYS } from "../shared/storage/storage";
 import {
-  ACTION_TOAST_SLOT, showToast as publishAppToast, type EnhanceStrength, type Toast,
+  ACTION_TOAST_SLOT, showToast as publishAppToast, type EnhanceStrength, type NavBucket, type Toast,
 } from "../shared/model/store";
+import { getNativeEngineSnapshot, probeNativeCapabilities } from "../features/playback/native/engine";
+
+// Kick off native capability probe at module evaluation time so it settles before React finishes mounting.
+const EAGER_NATIVE_PROBE = typeof window !== "undefined" ? probeNativeCapabilities() : null;
 import { Button } from "../shared/ui/ios/controls";
 import {
   IBack, ICheck, IChevronDown, IChevronUp, IClose, IHeart, IHeartF, IInfo, ILink, IMinus, IPin, IPinF, IPlayF, IStar, IStarF,
@@ -37,6 +41,7 @@ import { useDanmakuSession } from "../features/danmaku/useDanmakuSession";
 import { getDanmakuConfig, updateDanmakuConfig, type DanmakuConfig } from "../features/danmaku/danmakuStore";
 import { useFsIdle } from "../features/feed/fsIdle";
 import { DesktopSeekStepButtons } from "./DesktopPlayerExtControls";
+import { buildDownloadQualityOptions } from "./downloadStore";
 import { IDownload, IMiniPlayer } from "./icons";
 import {
   formatExtWindowTitle,
@@ -53,6 +58,18 @@ const DanmakuQuickPanel = lazy(() => import("../features/danmaku/DanmakuQuickPan
 
 const KEY_SEEK_STEP_SECS = 5;
 const VOLUME_KEY_STEP = 0.1;
+const MAX_PLAY_CACHE_ENTRIES = 16;
+const MAX_DETAIL_CACHE_ENTRIES = 16;
+
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 type PopoutPrefs = {
   ambientGlow: boolean;
@@ -82,11 +99,36 @@ type LoadVideoEventPayload = {
   title?: string;
   feedVideoIds?: number[];
   originKind?: "home" | "detail";
+  originBucket?: NavBucket;
 };
 
 type DeckSyncPayload = {
   originKind: "home" | "detail";
   videoIds: number[];
+};
+
+type HydratedMediaPayload = {
+  videoId: number;
+  ep: number;
+  lineEpoch: number;
+  title?: string | null;
+  windowTitle?: string | null;
+  author?: string | null;
+  desc?: string | null;
+  score?: number | null;
+  coverUrl?: string | null;
+  episodes?: Episode[] | null;
+  rawPlayUrl?: string | null;
+  playUrl?: string | null;
+  mainUrl?: string | null;
+  hevcUrl?: string | null;
+  qualities?: PlayQuality[] | null;
+  danmaku?: PlayDanmakuSource | null;
+  liked?: boolean | null;
+  collected?: boolean | null;
+  likeCount?: number | null;
+  collectCount?: number | null;
+  failedError?: string | null;
 };
 
 type ExtractedStreams = {
@@ -169,6 +211,7 @@ export default function ExtPlayerWindow() {
   const infoVisible = useVideoInfoVisible();
 
   const [prefs, setPrefs] = useState<PopoutPrefs>(readPopoutPrefs);
+  const [nativeProbed, setNativeProbed] = useState<boolean>(() => getNativeEngineSnapshot().probed);
   const [session, setSession] = useState<ExtPlayerSessionPayload | null>(null);
   const [paused, setPaused] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -266,6 +309,30 @@ export default function ExtPlayerWindow() {
 
   const toastAdapter = useCallback((msg: string, icon?: Toast["icon"], tag?: string) => {
     publishAppToast(msg, icon ?? "info", tag ?? ACTION_TOAST_SLOT);
+  }, []);
+
+  // Probe native libmpv capability before mounting VideoSurface so the standalone window
+  // never boots hls.js + Web Worker + MSE only to tear it down 20ms later for NativeSurface.
+  useEffect(() => {
+    if (getNativeEngineSnapshot().probed) {
+      setNativeProbed(true);
+      return undefined;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      setNativeProbed(true);
+    };
+    const timer = window.setTimeout(finish, 180);
+    void (EAGER_NATIVE_PROBE ?? probeNativeCapabilities()).finally(() => {
+      window.clearTimeout(timer);
+      finish();
+    });
+    return () => {
+      settled = true;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -494,12 +561,12 @@ export default function ExtPlayerWindow() {
     videoReqSeqRef.current += 1;
     liveTimeRef.current = Math.max(0, next.startTime || 0);
     if (next.playUrl) {
-      playCacheRef.current.set(`${next.lineEpoch}:${next.videoId}:${next.ep}`, {
+      setBoundedCache(playCacheRef.current, `${next.lineEpoch}:${next.videoId}:${next.ep}`, {
         mainUrl: next.mainUrl || next.playUrl,
         hevcUrl: next.hevcUrl || "",
         qualities: next.qualities || [],
         fallbackUrl: next.playUrl,
-      });
+      }, MAX_PLAY_CACHE_ENTRIES);
     }
     const nextDeck = Array.isArray(next.feedVideoIds) && next.feedVideoIds.length > 0
       ? next.feedVideoIds.filter((id) => Number.isFinite(id) && id > 0)
@@ -548,18 +615,38 @@ export default function ExtPlayerWindow() {
     requestMoreHomeDeckIfNeeded(next.originKind, nextDeck, next.videoId);
     wakeFromUserActivity();
     if (next.videoId > 0 && !next.playUrl && next.kind === "video") {
-      queueMicrotask(() => {
-        const cur = sessionRef.current;
-        if (!cur || cur.videoId !== next.videoId || cur.playUrl) return;
-        loadVideoByIdRef.current(next.videoId, next.ep || 1, {
-          startTime: next.startTime || 0,
-          title: next.title,
-          feedVideoIds: nextDeck,
-          originKind: next.originKind,
-          reveal: false,
-          showToast: false,
+      setWaiting(true);
+      if (next.hostHydrating) {
+        // Main window already kicked off parallel api.video + api.play during WebView2 boot;
+        // only fall back to fetching locally if hydration hasn't landed shortly.
+        window.setTimeout(() => {
+          const cur = sessionRef.current;
+          if (!cur || cur.videoId !== next.videoId || cur.playUrl) return;
+          loadVideoByIdRef.current(next.videoId, next.ep || 1, {
+            startTime: next.startTime || 0,
+            title: next.title,
+            feedVideoIds: nextDeck,
+            originKind: next.originKind,
+            originBucket: next.originBucket,
+            reveal: false,
+            showToast: false,
+          });
+        }, 700);
+      } else {
+        queueMicrotask(() => {
+          const cur = sessionRef.current;
+          if (!cur || cur.videoId !== next.videoId || cur.playUrl) return;
+          loadVideoByIdRef.current(next.videoId, next.ep || 1, {
+            startTime: next.startTime || 0,
+            title: next.title,
+            feedVideoIds: nextDeck,
+            originKind: next.originKind,
+            originBucket: next.originBucket,
+            reveal: false,
+            showToast: false,
+          });
         });
-      });
+      }
     }
   }, [clock, requestMoreHomeDeckIfNeeded, wakeFromUserActivity]);
 
@@ -569,6 +656,7 @@ export default function ExtPlayerWindow() {
       title?: string;
       feedVideoIds?: number[];
       originKind?: "home" | "detail";
+      originBucket?: NavBucket;
       reveal?: boolean;
       showToast?: boolean;
       forceFetch?: boolean;
@@ -581,6 +669,7 @@ export default function ExtPlayerWindow() {
     let unlistenResize: UnlistenFn | null = null;
     let unlistenInteract: UnlistenFn | null = null;
     let unlistenLoadVideo: UnlistenFn | null = null;
+    let unlistenHydrated: UnlistenFn | null = null;
     let unlistenDeck: UnlistenFn | null = null;
 
     void invoke<ExtPlayerSessionPayload | null>("ext_player_get_session")
@@ -606,6 +695,7 @@ export default function ExtPlayerWindow() {
         title: p.title,
         feedVideoIds: p.feedVideoIds,
         originKind: p.originKind ?? "detail",
+        originBucket: p.originBucket,
         reveal: true,
         showToast: true,
       });
@@ -613,6 +703,81 @@ export default function ExtPlayerWindow() {
     })
       .then((fn) => {
         if (alive) unlistenLoadVideo = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    void listen<HydratedMediaPayload>("hg:ext-player-hydrated", (ev) => {
+      const p = ev.payload;
+      const cur = sessionRef.current;
+      if (!alive || !p || !cur || p.videoId !== cur.videoId || p.lineEpoch !== cur.lineEpoch) return;
+      if (p.playUrl) {
+        const streams: ExtractedStreams = {
+          mainUrl: p.mainUrl || p.playUrl,
+          hevcUrl: p.hevcUrl || "",
+          qualities: Array.isArray(p.qualities) ? p.qualities : [],
+          fallbackUrl: p.playUrl,
+          danmaku: p.danmaku ?? undefined,
+        };
+        setBoundedCache(playCacheRef.current, `${cur.lineEpoch}:${p.videoId}:${p.ep}`, streams, MAX_PLAY_CACHE_ENTRIES);
+        if (typeof p.liked === "boolean") {
+          likedRef.current = p.liked;
+          setLiked(p.liked);
+        }
+        if (typeof p.collected === "boolean") {
+          collectedRef.current = p.collected;
+          setCollected(p.collected);
+        }
+        if (typeof p.likeCount === "number") setLikeCount(Math.max(0, p.likeCount));
+        if (typeof p.collectCount === "number") setCollectCount(Math.max(0, p.collectCount));
+        setActivePlayDanmaku(streams.danmaku);
+        setErr("");
+        setSession((prev) => {
+          if (!prev || prev.videoId !== p.videoId) return prev;
+          const updated: ExtPlayerSessionPayload = {
+            ...prev,
+            hostHydrating: false,
+            ep: p.ep || prev.ep,
+            title: p.title?.trim() || prev.title,
+            windowTitle: p.windowTitle?.trim() || prev.windowTitle,
+            author: p.author ?? prev.author,
+            desc: p.desc ?? prev.desc,
+            score: p.score ?? prev.score,
+            coverUrl: p.coverUrl ?? prev.coverUrl,
+            episodes: Array.isArray(p.episodes) ? p.episodes : prev.episodes,
+            rawPlayUrl: p.rawPlayUrl || p.playUrl!,
+            playUrl: p.playUrl!,
+            mainUrl: streams.mainUrl,
+            hevcUrl: streams.hevcUrl || undefined,
+            qualities: streams.qualities.length ? streams.qualities : undefined,
+            liked: typeof p.liked === "boolean" ? p.liked : prev.liked,
+            collected: typeof p.collected === "boolean" ? p.collected : prev.collected,
+            likeCount: typeof p.likeCount === "number" ? Math.max(0, p.likeCount) : prev.likeCount,
+            collectCount: typeof p.collectCount === "number" ? Math.max(0, p.collectCount) : prev.collectCount,
+          };
+          sessionRef.current = updated;
+          return updated;
+        });
+        void emit("hg:ext-player-interact", {
+          action: "query",
+          kind: "video",
+          videoId: p.videoId,
+          ep: p.ep || cur.ep,
+        }).catch(() => {});
+      } else if (p.failedError && !cur.playUrl) {
+        loadVideoByIdRef.current(cur.videoId, cur.ep || 1, {
+          startTime: cur.startTime || 0,
+          title: cur.title,
+          feedVideoIds: feedVideoIdsRef.current,
+          originKind: cur.originKind,
+          originBucket: cur.originBucket,
+          reveal: false,
+          showToast: false,
+        });
+      }
+    })
+      .then((fn) => {
+        if (alive) unlistenHydrated = fn;
         else fn();
       })
       .catch(() => {});
@@ -676,6 +841,10 @@ export default function ExtPlayerWindow() {
         el.muted = true;
         el.pause();
       }
+      playCacheRef.current.clear();
+      detailCacheRef.current.clear();
+      sessionRef.current = null;
+      setSession(null);
       setPaused(true);
     })
       .then((fn) => {
@@ -701,6 +870,7 @@ export default function ExtPlayerWindow() {
       unlistenResize?.();
       unlistenInteract?.();
       unlistenLoadVideo?.();
+      unlistenHydrated?.();
       unlistenDeck?.();
       unlistenStop?.();
     };
@@ -720,6 +890,7 @@ export default function ExtPlayerWindow() {
       windowTitle: string;
       title: string;
       originKind: "home" | "detail";
+      originBucket: NavBucket;
       reveal: boolean;
     }>,
   ) => {
@@ -741,6 +912,7 @@ export default function ExtPlayerWindow() {
         windowTitle: overrides?.windowTitle ?? null,
         title: overrides?.title ?? null,
         originKind: overrides?.originKind ?? null,
+        originBucket: overrides?.originBucket ?? s.originBucket ?? null,
         reveal: Boolean(overrides?.reveal),
       },
     }).catch(() => {});
@@ -819,7 +991,7 @@ export default function ExtPlayerWindow() {
       const streams = extractStreamsFromPlayInfo(info);
       if (streams.fallbackUrl) {
         const nextEpoch = s.lineEpoch + 1;
-        playCacheRef.current.set(`${nextEpoch}:${s.videoId}:${s.ep}`, streams);
+        setBoundedCache(playCacheRef.current, `${nextEpoch}:${s.videoId}:${s.ep}`, streams, MAX_PLAY_CACHE_ENTRIES);
         seekedInitialKeyRef.current = "";
         setActivePlayDanmaku(streams.danmaku);
         setSession((prev) => (prev ? {
@@ -885,7 +1057,7 @@ export default function ExtPlayerWindow() {
             .then((info) => {
               const streams = extractStreamsFromPlayInfo(info);
               if (streams.fallbackUrl) {
-                playCacheRef.current.set(cacheKey, streams);
+                setBoundedCache(playCacheRef.current, cacheKey, streams, MAX_PLAY_CACHE_ENTRIES);
               }
             })
             .catch(() => {});
@@ -907,7 +1079,7 @@ export default function ExtPlayerWindow() {
             .then((info) => {
               const streams = extractStreamsFromPlayInfo(info);
               if (streams.fallbackUrl) {
-                playCacheRef.current.set(pKey, streams);
+                setBoundedCache(playCacheRef.current, pKey, streams, MAX_PLAY_CACHE_ENTRIES);
               }
             })
             .catch(() => {});
@@ -917,7 +1089,7 @@ export default function ExtPlayerWindow() {
         } else {
           void api.video(nextVid)
             .then((d) => {
-              detailCacheRef.current.set(dKey, d);
+              setBoundedCache(detailCacheRef.current, dKey, d, MAX_DETAIL_CACHE_ENTRIES);
               prefetchPlay(d);
             })
             .catch(() => {});
@@ -978,6 +1150,7 @@ export default function ExtPlayerWindow() {
       title?: string;
       feedVideoIds?: number[];
       originKind?: "home" | "detail";
+      originBucket?: NavBucket;
       reveal?: boolean;
       showToast?: boolean;
       forceFetch?: boolean;
@@ -991,6 +1164,7 @@ export default function ExtPlayerWindow() {
     epReqSeqRef.current += 1;
 
     const nextOriginKind = opts?.originKind ?? s.originKind;
+    const nextOriginBucket = opts?.originBucket ?? s.originBucket;
     const nextDeck = opts?.feedVideoIds && opts.feedVideoIds.length > 0
       ? opts.feedVideoIds.filter((id) => Number.isFinite(id) && id > 0)
       : (feedVideoIdsRef.current.includes(videoId) ? feedVideoIdsRef.current : [videoId]);
@@ -1065,6 +1239,7 @@ export default function ExtPlayerWindow() {
       paused: false,
       duration: 0,
       originKind: nextOriginKind,
+      originBucket: nextOriginBucket,
       feedVideoIds: nextDeck,
       windowTitle: immediateWinTitle,
     };
@@ -1081,6 +1256,7 @@ export default function ExtPlayerWindow() {
       paused: false,
       title: immediateTitle || undefined,
       originKind: nextOriginKind,
+      originBucket: nextOriginBucket,
       windowTitle: immediateWinTitle,
       reveal: opts?.reveal,
     });
@@ -1089,6 +1265,7 @@ export default function ExtPlayerWindow() {
       ep: resolvedEp,
       title: immediateTitle || undefined,
       originKind: nextOriginKind,
+      originBucket: nextOriginBucket,
       feedVideoIds: nextDeck,
     }).catch(() => {});
     requestMoreHomeDeckIfNeeded(nextOriginKind, nextDeck, videoId);
@@ -1144,6 +1321,7 @@ export default function ExtPlayerWindow() {
         paused: false,
         title: finalTitle,
         originKind: nextOriginKind,
+        originBucket: nextOriginBucket,
         windowTitle: finalWinTitle,
       });
       void emit("hg:ext-player-video-changed", {
@@ -1151,6 +1329,7 @@ export default function ExtPlayerWindow() {
         ep: targetEp,
         title: finalTitle,
         originKind: nextOriginKind,
+        originBucket: nextOriginBucket,
         feedVideoIds: nextDeck,
       }).catch(() => {});
       void emit("hg:ext-player-interact", {
@@ -1178,18 +1357,51 @@ export default function ExtPlayerWindow() {
     }
 
     void (async () => {
-      let detail = cachedDetail;
-      if (!detail) {
-        detail = await api.video(videoId);
-        if (videoReqSeqRef.current !== reqSeq) return;
-        detailCacheRef.current.set(detailKey, detail);
+      const initialTargetEp = Math.max(1, requestedEp || 1);
+      const initialPlayKey = `${s.lineEpoch}:${videoId}:${initialTargetEp}`;
+      const cachedInitialStreams = opts?.forceFetch ? undefined : playCacheRef.current.get(initialPlayKey);
+
+      // Run api.video and api.play IN PARALLEL so switching videos saves a full network round-trip.
+      const detailPromise = cachedDetail
+        ? Promise.resolve(cachedDetail)
+        : api.video(videoId);
+      const playPromise = cachedInitialStreams
+        ? Promise.resolve(null as PlayInfo | null)
+        : api.play(videoId, initialTargetEp, true).catch((err) => ({ __playErr: err }));
+
+      const [detailSettled, playSettled] = await Promise.allSettled([detailPromise, playPromise]);
+      if (videoReqSeqRef.current !== reqSeq) return;
+
+      let detail: Detail | undefined = cachedDetail;
+      if (detailSettled.status === "fulfilled" && detailSettled.value) {
+        detail = detailSettled.value;
+        if (!cachedDetail) {
+          setBoundedCache(detailCacheRef.current, detailKey, detail, MAX_DETAIL_CACHE_ENTRIES);
+        }
+      } else if (!cachedDetail) {
+        throw detailSettled.status === "rejected"
+          ? detailSettled.reason
+          : new Error(tr("feed.videoTemporarilyUnavailable"));
       }
-      const eps = Array.isArray(detail.episodes) ? detail.episodes : [];
+
+      const eps = Array.isArray(detail?.episodes) ? detail.episodes : [];
       const targetEp = eps.length > 0
-        ? (eps.some((e) => e.ep_num === requestedEp) ? requestedEp : eps[0].ep_num)
-        : Math.max(1, requestedEp || 1);
+        ? (eps.some((e) => e.ep_num === initialTargetEp) ? initialTargetEp : eps[0].ep_num)
+        : initialTargetEp;
       const targetPlayKey = `${s.lineEpoch}:${videoId}:${targetEp}`;
-      let streams = opts?.forceFetch ? undefined : playCacheRef.current.get(targetPlayKey);
+      let streams: ExtractedStreams | undefined = opts?.forceFetch ? undefined : playCacheRef.current.get(targetPlayKey);
+
+      if (!streams && targetEp === initialTargetEp && playSettled.status === "fulfilled" && playSettled.value) {
+        const val = playSettled.value as PlayInfo | { __playErr: unknown };
+        if (!("__playErr" in val)) {
+          const extracted = extractStreamsFromPlayInfo(val);
+          if (extracted.fallbackUrl) {
+            streams = extracted;
+            setBoundedCache(playCacheRef.current, targetPlayKey, extracted, MAX_PLAY_CACHE_ENTRIES);
+          }
+        }
+      }
+
       if (!streams) {
         try {
           const info = await api.play(videoId, targetEp, true);
@@ -1197,12 +1409,12 @@ export default function ExtPlayerWindow() {
           const extracted = extractStreamsFromPlayInfo(info);
           if (extracted.fallbackUrl) {
             streams = extracted;
-            playCacheRef.current.set(targetPlayKey, extracted);
+            setBoundedCache(playCacheRef.current, targetPlayKey, extracted, MAX_PLAY_CACHE_ENTRIES);
           }
         } catch (playErr) {
           if (videoReqSeqRef.current !== reqSeq) return;
-          const directMain = typeof detail.video_url === "string" ? detail.video_url.trim() : "";
-          const directHevc = typeof detail.video_url_hevc === "string" ? detail.video_url_hevc.trim() : "";
+          const directMain = typeof detail?.video_url === "string" ? detail.video_url.trim() : "";
+          const directHevc = typeof detail?.video_url_hevc === "string" ? detail.video_url_hevc.trim() : "";
           if (directMain || directHevc) {
             streams = {
               mainUrl: directMain || directHevc,
@@ -1215,7 +1427,7 @@ export default function ExtPlayerWindow() {
           }
         }
       }
-      if (!streams && (detail.video_url || detail.video_url_hevc)) {
+      if (!streams && detail && (detail.video_url || detail.video_url_hevc)) {
         const directMain = (detail.video_url || "").trim();
         const directHevc = (detail.video_url_hevc || "").trim();
         if (directMain || directHevc) {
@@ -1352,7 +1564,7 @@ export default function ExtPlayerWindow() {
         if (epReqSeqRef.current !== reqSeq) return;
         const streams = extractStreamsFromPlayInfo(info);
         if (streams.fallbackUrl) {
-          playCacheRef.current.set(cacheKey, streams);
+          setBoundedCache(playCacheRef.current, cacheKey, streams, MAX_PLAY_CACHE_ENTRIES);
           setActivePlayDanmaku(streams.danmaku);
           setSession((prev) => (prev && prev.videoId === s.videoId && prev.ep === nextEp ? {
             ...prev,
@@ -1502,9 +1714,13 @@ export default function ExtPlayerWindow() {
       : liveTimeRef.current;
     const wasPaused = pausedRef.current;
     const curDur = durationRef.current || s.duration || 0;
-    // Silence and pause immediately before handback so zero double audio occurs during window switch.
+    // Silence, pause, and immediately unmount media tree before handback so zero double audio or lingering buffers occur.
     if (mediaEl) mediaEl.muted = true;
     videoRef.current?.pause("ext_handback");
+    playCacheRef.current.clear();
+    detailCacheRef.current.clear();
+    sessionRef.current = null;
+    setSession(null);
     void invoke("ext_player_handback", {
       state: {
         videoId: s.videoId,
@@ -1518,6 +1734,7 @@ export default function ExtPlayerWindow() {
         windowTitle: null,
         title: s.title,
         originKind: s.originKind,
+        originBucket: s.originBucket,
         reveal: false,
       },
     }).catch(() => {
@@ -1526,13 +1743,21 @@ export default function ExtPlayerWindow() {
   }, []);
 
   const handleCloseWindow = useCallback(async () => {
+    if (handbackSentRef.current) return;
+    handbackSentRef.current = true;
     const s = sessionRef.current;
+    const mediaEl = videoRef.current?.el();
+    if (mediaEl) mediaEl.muted = true;
+    videoRef.current?.pause("ext_close");
     if (s) {
-      const elTime = videoRef.current?.el()?.currentTime;
+      const elTime = mediaEl?.currentTime;
       const curTime = elTime !== undefined && Number.isFinite(elTime) && elTime >= 0
         ? elTime
         : liveTimeRef.current;
-      videoRef.current?.pause("ext_close");
+      playCacheRef.current.clear();
+      detailCacheRef.current.clear();
+      sessionRef.current = null;
+      setSession(null);
       await invoke("ext_player_sync_state", {
         state: {
           videoId: s.videoId,
@@ -1546,11 +1771,14 @@ export default function ExtPlayerWindow() {
           windowTitle: null,
           title: s.title,
           originKind: s.originKind,
+          originBucket: s.originBucket,
           reveal: false,
         },
       }).catch(() => {});
     }
-    await getCurrentWindow().close().catch(() => {});
+    await invoke("ext_player_close", { handback: false }).catch(async () => {
+      await getCurrentWindow().close().catch(() => {});
+    });
   }, []);
 
   const handleTogglePin = useCallback(async () => {
@@ -1587,6 +1815,12 @@ export default function ExtPlayerWindow() {
   const handleOpenDownload = useCallback(() => {
     const s = sessionRef.current;
     if (!s) return;
+    const qualityInfo = buildDownloadQualityOptions({
+      qualityPlan: quality.plan,
+      qualities: s.qualities,
+      mainUrl: s.mainUrl || s.playUrl,
+      hevcUrl: s.hevcUrl,
+    });
     void invoke("ext_player_open_download", {
       payload: {
         videoId: s.videoId,
@@ -1596,9 +1830,11 @@ export default function ExtPlayerWindow() {
         episodes: s.episodes,
         preferHevc,
         preferQuality: quality.plan.active?.label ?? s.qualityLabel,
+        qualities: qualityInfo.options,
+        selectedQualityValue: qualityInfo.activeValue,
       },
     }).catch(() => {});
-  }, [effectivePlayUrl, preferHevc, quality.plan.active?.label]);
+  }, [effectivePlayUrl, preferHevc, quality.plan]);
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current;
@@ -1909,6 +2145,7 @@ export default function ExtPlayerWindow() {
           onPointerCancel={handleStagePointerEnd}
           onDoubleClick={() => { void handleToggleFullscreen(); }}
         >
+          {nativeProbed && (
           <VideoSurface
             ref={videoRef}
             src={effectivePlayUrl}
@@ -2005,6 +2242,7 @@ export default function ExtPlayerWindow() {
               else if (canNextVideo) switchVideo(1);
             }}
           />
+          )}
         </div>
 
         {/* 顶部覆盖层：复刻原版 .desktop-context-header，无系统标题栏，随闲置自动隐藏 */}

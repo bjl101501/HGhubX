@@ -51,22 +51,22 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| [`src/ext/DesktopExtHost.tsx`](src/ext/DesktopExtHost.tsx) | 随桌面壳懒挂载的全局协调器：兼容 `railBucket` 的路由与独立窗切出/归还、`useLayoutEffect` 拦截新开视频重定向进已开独立窗或按「非首页默认独立播放」直启独立窗（归还主窗一次性旁路防循环）、跨窗偏好/互动/音量静音双向同步（先 `setVolume` 再 `setMuted`）、主窗音量悬停缓冲与拖拽保活、全局 `I`/`P` 快捷键、下载事件桥与挂载 `<SourceHubModal />` |
-| [`src/ext/ExtPlayerWindow.tsx`](src/ext/ExtPlayerWindow.tsx) | 无系统标题栏独立播放窗（`label = "ext-player"`）：完整复用原版播放/弹幕/线路/画质/画面比例/快捷键/提示组件、按 `streamKey` 过滤与 `onPlaying` 复核尺寸的横竖屏转换、有界等比缩放 `--ext-ui-scale`、`{ passive: false }` 统一滚轮切集与跨剧换片引擎、首页续载预取 |
-| [`src/ext/DesktopPlayerExtControls.tsx`](src/ext/DesktopPlayerExtControls.tsx) | 主窗播控扩展插槽：快退/快进 5 秒按钮、右侧栏「复制地址」「下载」图标、信息显隐与小窗切出按钮、首页独立窗开启期 `z-index: 60` 占位层与底层 `<video>` 同步暂停+静音硬锁、侧栏「源广场」「下载管理」入口与设置页「播放」扩展开关 |
-| [`src/ext/miniPlayerStore.ts`](src/ext/miniPlayerStore.ts) | 独立播放窗会话快照、非首页默认独立播放设置（`hghubx_ext_default_standalone_player`）、归还旁路标记、跨窗同步协议与首页 `feedVideoIds` / 翻页回调注册表 |
+| [`src/ext/DesktopExtHost.tsx`](src/ext/DesktopExtHost.tsx) | 随桌面壳懒挂载的全局协调器：兼容 `railBucket` / `originBucket` 的多桶路由与独立窗切出/归还（`popFromBucket` 清除原桶残留播放页、`restoreToBucket` 归还原桶）、`useLayoutEffect` 拦截新开视频重定向进已开独立窗或按「非首页默认独立播放」直启独立窗（归还主窗一次性旁路防循环）、跨窗偏好/互动/音量静音双向同步（先 `setVolume` 再 `setMuted`）、主窗音量悬停缓冲与拖拽保活、全局 `I`/`P` 快捷键、下载事件桥与挂载 `<SourceHubModal />` |
+| [`src/ext/ExtPlayerWindow.tsx`](src/ext/ExtPlayerWindow.tsx) | 无系统标题栏独立播放窗（`label = "ext-player"`）：完整复用原版播放/弹幕/线路/画质/画面比例/快捷键/提示组件、模块级预探测原生播放能力与 `hg:ext-player-hydrated` 瞬时注水、有界 LRU 缓存与关闭即时卸载媒体树、按 `streamKey` 过滤与 `onPlaying` 复核尺寸的横竖屏转换、有界等比缩放 `--ext-ui-scale`、`{ passive: false }` 统一滚轮切集与跨剧换片引擎、首页续载预取 |
+| [`src/ext/DesktopPlayerExtControls.tsx`](src/ext/DesktopPlayerExtControls.tsx) | 主窗播控扩展插槽：快退/快进 5 秒按钮、右侧栏「复制地址」「下载」图标（透传可选画质）、信息显隐与小窗切出按钮、首页独立窗开启期 `z-index: 60` 占位层与底层 `<video>` 同步暂停+静音硬锁、侧栏「源广场」「下载管理」入口与设置页「播放」扩展开关 |
+| [`src/ext/miniPlayerStore.ts`](src/ext/miniPlayerStore.ts) | 独立播放窗会话快照、非首页默认独立播放设置（`hghubx_ext_default_standalone_player`）、直启并行的主窗 `api.video`+`api.play` 预取注水、归还旁路标记、跨窗同步协议与首页 `feedVideoIds` / 翻页回调注册表 |
 | [`src/ext/MiniPlayerOverlay.tsx`](src/ext/MiniPlayerOverlay.tsx) | 仅用于非 Tauri 浏览器环境的页内浮窗回退 |
 | [`src/ext/desktopExt.css`](src/ext/desktopExt.css) | 桌面扩展全量样式：主窗 `container-type: inline-size` 强制单行播控、主/独双窗统一透明背景垂直音量条、独立窗有界缩放与分级隐藏规则、双主题（`--p-*` / `--ios-edge`）下载/移除确认/源广场弹窗样式、隐藏桌面端原版画中画按钮 |
 | [`src/ext/videoInfoStore.ts`](src/ext/videoInfoStore.ts) | 控制条与视频文字信息层（`.desktop-video-meta`）解耦状态及跨窗同步 |
 | [`src/ext/videoUrl.ts`](src/ext/videoUrl.ts) | 还原本地媒体路由包裹的原始播放地址，统一走单槽 `ACTION_TOAST_SLOT` 复制提示 |
-| [`src/ext/DownloadModal.tsx`](src/ext/DownloadModal.tsx)、[`src/ext/downloadStore.ts`](src/ext/downloadStore.ts) | 多集选择（支持 `Shift` 区间）、合并开关、状态分色进度条、目录/FFmpeg 设置与队列移除二次确认弹窗（可选移入系统回收站） |
-| [`src/ext/SourceHubModal.tsx`](src/ext/SourceHubModal.tsx)、[`src/ext/sourceHubStore.ts`](src/ext/sourceHubStore.ts) | 桌面侧栏「源广场」弹窗与状态库：目录搜索/分类/排序、密钥登录、积分解锁确认、本地源语义版本比对与一键全部更新 |
+| [`src/ext/DownloadModal.tsx`](src/ext/DownloadModal.tsx)、[`src/ext/downloadStore.ts`](src/ext/downloadStore.ts) | 多集选择（支持 `Shift` 区间）、`SourceSelect` 下载画质选择器、合并开关、状态分色进度条、目录/FFmpeg 设置、参数不一致转码确认与队列移除二次确认弹窗（可选移入系统回收站） |
+| [`src/ext/SourceHubModal.tsx`](src/ext/SourceHubModal.tsx)、[`src/ext/sourceHubStore.ts`](src/ext/sourceHubStore.ts) | 桌面侧栏「源广场」弹窗与状态库：目录搜索/筛选/排序、密钥登录、积分解锁确认、本地源语义版本比对、单个安装/更新直接复用上游 `<SourceImportPrompt />`（覆盖原脚本与分组选择）及一键全部更新 |
 | [`src/ext/icons.tsx`](src/ext/icons.tsx)、[`src/ext/index.ts`](src/ext/index.ts) | 扩展图标（双三角快进/快退、下载、小窗、源广场等）与统一导出入口 |
-| [`src-tauri/src/ext_player.rs`](src-tauri/src/ext_player.rs)、[`src-tauri/capabilities/ext-player.json`](src-tauri/capabilities/ext-player.json) | 独立播放窗 Rust 生命周期：全 `async` 命令 + `WINDOW_OP_LOCK`、Windows `WM_SIZING` 锁比例缩放、横/竖/方屏尺寸分桶防串桶与中心锚点持久化（`ext_player_state.json`）、核对实时 `inner_size()` 的同步确认原子 `SetWindowPos` + WebView2 `SetBounds` 重排、延迟异步销毁消除卡顿 |
-| [`src-tauri/src/downloads/`](src-tauri/src/downloads/mod.rs) | 单队列下载调度与稳定 `cache/{safe_title}` 分集缓存复用/回收站删除（`mod.rs`，Windows 走 `SHFileOperationW` `FOF_ALLOWUNDO` 绝不彻底删除）、安全网络/Range/CENC 流下载（`stream.rs`）、HLS 并发拉取与 AES-128 解密（`hls.rs`）、HEVC/MP4 签名探测与无损归一化重基合并及总时长区间校验（`merge.rs`） |
-| [`src-tauri/src/source_hub.rs`](src-tauri/src/source_hub.rs) | 源广场代理与会话持久化（`ext_source_hub.json`，复用应用代理配置并透传 `Origin`/`Referer`/`Cookie`），提供目录、状态、登录/登出、积分解锁与经上游 `source_import` 热更新的 6 个 command |
+| [`src-tauri/src/ext_player.rs`](src-tauri/src/ext_player.rs)、[`src-tauri/capabilities/ext-player.json`](src-tauri/capabilities/ext-player.json) | 独立播放窗与主窗尺寸持久化：全 `async` 命令 + `WINDOW_OP_LOCK`、Windows `WM_SIZING` 锁比例缩放、横/竖/方屏尺寸分桶与中心锚点持久化（`ext_player_state.json`）、同步确认原子 `SetWindowPos` + WebView2 `SetBounds` 重排、主窗预取注水 `ext_player_hydrate_media`、关闭回收 `libmpv`/WebView2/流缓存内存，以及主窗尺寸与最大化状态记忆（`ext_main_window_state.json`，启动居中不记坐标） |
+| [`src-tauri/src/downloads/`](src-tauri/src/downloads/mod.rs) | 单队列下载调度与按画质隔离的 `cache/{safe_title}` 分集缓存复用/回收站删除（`mod.rs`，Windows 走 `SHFileOperationW` `FOF_ALLOWUNDO` 绝不彻底删除）、安全网络/Range/CENC 流下载（`stream.rs`）、HLS 变体画质匹配并发拉取与 AES-128 解密（`hls.rs`）、HEVC/MP4 签名探测与无损归一化重基合并、转码至最高规格与总时长区间校验（`merge.rs`） |
+| [`src-tauri/src/source_hub.rs`](src-tauri/src/source_hub.rs) | 源广场代理与会话持久化（`ext_source_hub.json`，复用应用代理配置并支持安全重定向），提供 9 个 command（单源支持 `fetch_only` 交由上游 `<SourceImportPrompt />` 导入，批量更新直走上游 `source_resolve_import`） |
 
-### 2.3 上游 12 处 `[fork-ext]` 最小接线点
+### 2.3 上游 14 处 `[fork-ext]` 最小接线点
 
 全部由 [`scripts/check-fork-ext.mjs`](scripts/check-fork-ext.mjs) 自动校验，合并上游产生冲突时只需保留这些带 `[fork-ext]` 标记的接线片段：
 
@@ -77,11 +77,13 @@
 5. [`src/features/playback/PlayerControls.tsx`](src/features/playback/PlayerControls.tsx)：暴露 `leftExtraControls`、`infoExtraControls`、`extraControls` 三个可选插槽。
 6. [`src/features/feed/FeedItemChrome.tsx`](src/features/feed/FeedItemChrome.tsx)：右侧操作栏「点赞」上方挂载 `<DesktopSocialExtButtons />`。
 7. [`src/features/feed/FeedPlayerShellChrome.tsx`](src/features/feed/FeedPlayerShellChrome.tsx)：调用 `useDesktopFeedExt`，渲染 `{desktopExtControls.stageOverlay}` 与三组控件插槽（**高频冲突点**，合入上游新按钮时务必双方并存）。
-8. [`src/features/feed/Home.tsx`](src/features/feed/Home.tsx)：注册 `registerHomeFeedDeck`，向独立窗提供首页列表与续载回调。
-9. [`src/features/playback/Player.tsx`](src/features/playback/Player.tsx)：帖子播放器挂入快退/快进与复制地址按钮，并标记 `.player-pip-btn`。
-10. [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs)：引入 `downloads`、`ext_player` 与 `source_hub` 模块、初始化持久化目录、注册 command 及退出清理。
-11. [`src/shared/i18n/backendKeys.ts`](src/shared/i18n/backendKeys.ts)（及 `i18n/packs/*.json`）：登记后端与扩展语义键。
-12. [`.github/workflows/release.yml`](.github/workflows/release.yml)：Windows 便携版命名为 `HGhubX-extensions.exe` / `HGhubX-extensions_${v}_x64_portable.zip`，支持 `tag=ext-v*` 单独发 Windows 扩展版 Release。
+8. [`src/features/feed/Home.tsx`](src/features/feed/Home.tsx)：注册 `registerHomeFeedDeck` 并在独立窗开启期经 `PageCoveredContext` 挂起首页后台播放器。
+9. [`src/shared/model/store.tsx`](src/shared/model/store.tsx)：暴露 `popFromBucket` 与 `restoreToBucket` 多桶原子路由操作。
+10. [`src/features/playback/Player.tsx`](src/features/playback/Player.tsx)：帖子播放器挂入快退/快进与复制地址按钮，并标记 `.player-pip-btn`。
+11. [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs)：引入 `downloads`、`ext_player` 与 `source_hub` 模块、初始化持久化目录与主窗尺寸恢复追踪、注册 command 及退出清理。
+12. [`src-tauri/src/native_player/mod.rs`](src-tauri/src/native_player/mod.rs)：按 `window_label` 追踪租约并暴露 `close_for_window`/`close_for_window_blocking` 释放独立窗原生解码器。
+13. [`src/shared/i18n/backendKeys.ts`](src/shared/i18n/backendKeys.ts)（及 `i18n/packs/*.json`）：登记后端与扩展语义键。
+14. [`.github/workflows/release.yml`](.github/workflows/release.yml)：Windows 便携版命名为 `HGhubX-extensions.exe` / `HGhubX-extensions_${v}_x64_portable.zip`，支持 `tag=ext-v*` 单独发 Windows 扩展版 Release。
 
 ---
 

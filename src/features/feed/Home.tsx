@@ -1,5 +1,5 @@
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, isMobile } from "../../shared/api/api";
 import { isPostCard } from "../../shared/api/cardKind";
 import { isSiteAccessError, isSiteVerificationRequired } from "../../shared/api/errorFormat";
@@ -27,7 +27,8 @@ import {
   writeKnownPages,
 } from "./homeRandom";
 import { deleteHomeSnapshot, readHomeSnapshot, writeHomeSnapshot } from "./homeSnapshotCache";
-import { registerHomeFeedDeck } from "../../ext/miniPlayerStore"; // [fork-ext]
+import { PageCoveredContext } from "../../shared/model/pageVisibility"; // [fork-ext]
+import { registerHomeFeedDeck, useMiniSession } from "../../ext/miniPlayerStore"; // [fork-ext]
 
 const loadFeed = () => import("./Feed");
 const Feed = lazy(loadFeed);
@@ -508,6 +509,10 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     }
   };
 
+  const miniSession = useMiniSession(); // [fork-ext]
+  const outerCovered = useContext(PageCoveredContext); // [fork-ext]
+  const feedCoveredByMini = outerCovered || Boolean(!isMobile && import.meta.env.VITE_APP_EDITION !== "tv" && miniSession); // [fork-ext]
+
   return (
     <div className="absolute inset-0 bg-black flex flex-col">
       {storageError && <div className="shrink-0 bg-bg px-3 pb-2" style={{ paddingTop: "var(--sat, 8px)" }}>
@@ -524,10 +529,12 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             </div>
           )}
           <ErrorBoundary name="home-feed" edition="standard" resetKeys={[refreshCycle, feedScope]} onReset={() => setRefreshCycle((cycle) => cycle + 1)}>
-            <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
-              <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
-                onNearEnd={handleNearEnd} />
-            </Suspense>
+            <PageCoveredContext.Provider value={feedCoveredByMini}> {/* [fork-ext] */}
+              <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
+                <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
+                  onNearEnd={handleNearEnd} />
+              </Suspense>
+            </PageCoveredContext.Provider>
           </ErrorBoundary>
         </>
       ) : hiddenCount > 0 ? (

@@ -1391,11 +1391,13 @@ pub(super) fn merge_episode_files(
     let same_audio = match (
         probes.first().and_then(|p| p.audio_codec.as_deref()),
         probes.first().and_then(|p| p.audio_rate),
+        probes.first().and_then(|p| p.audio_channels),
     ) {
-        (Some(ac0), Some(ar0)) => probes.iter().all(|p| {
-            p.audio_codec.as_deref().is_none_or(|c| c == ac0) && p.audio_rate.is_none_or(|r| r == ar0)
+        (Some(ac0), ar0, ch0) => probes.iter().all(|p| {
+            p.audio_codec.as_deref().is_none_or(|c| c == ac0)
+                && ar0.is_none_or(|r0| p.audio_rate.is_none_or(|r| r == r0))
+                && ch0.is_none_or(|c0| p.audio_channels.is_none_or(|c| c == c0))
         }),
-        (Some(ac0), None) => probes.iter().all(|p| p.audio_codec.as_deref().is_none_or(|c| c == ac0)),
         _ => true,
     };
     let streams_compatible = same_vcodec && same_dimensions && same_audio;
@@ -1858,6 +1860,9 @@ fn build_transcode_plan(
 
     let mut seen_res: Vec<String> = Vec::new();
     let mut seen_codecs: Vec<String> = Vec::new();
+    let mut seen_audio_codecs: Vec<String> = Vec::new();
+    let mut seen_audio_rates: Vec<String> = Vec::new();
+    let mut seen_audio_channels: Vec<String> = Vec::new();
 
     for p in probes {
         if let (Some(w), Some(h)) = (p.width, p.height) {
@@ -1884,14 +1889,28 @@ fn build_transcode_plan(
                 seen_codecs.push(upper);
             }
         }
+        if let Some(ref ac) = p.audio_codec {
+            let upper = ac.to_ascii_uppercase();
+            if !seen_audio_codecs.contains(&upper) {
+                seen_audio_codecs.push(upper);
+            }
+        }
         if let Some(ar) = p.audio_rate {
             if ar > best_audio_rate {
                 best_audio_rate = ar;
+            }
+            let tag = format!("{ar}Hz");
+            if !seen_audio_rates.contains(&tag) {
+                seen_audio_rates.push(tag);
             }
         }
         if let Some(ch) = p.audio_channels {
             if ch > best_audio_ch {
                 best_audio_ch = ch;
+            }
+            let tag = format!("{ch}ch");
+            if !seen_audio_channels.contains(&tag) {
+                seen_audio_channels.push(tag);
             }
         }
     }
@@ -1926,6 +1945,15 @@ fn build_transcode_plan(
     }
     if seen_codecs.len() > 1 {
         diff_parts.push(seen_codecs.join(" / "));
+    }
+    if seen_audio_codecs.len() > 1 {
+        diff_parts.push(seen_audio_codecs.join(" / "));
+    }
+    if seen_audio_rates.len() > 1 {
+        diff_parts.push(seen_audio_rates.join(" / "));
+    }
+    if seen_audio_channels.len() > 1 {
+        diff_parts.push(seen_audio_channels.join(" / "));
     }
     let reason_detail = if !diff_parts.is_empty() {
         diff_parts.join(" · ")
