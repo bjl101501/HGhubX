@@ -53,9 +53,6 @@ const WV_BG_SUBCLASS_ID: usize = 0x4847_5745;
 const SETTLE_TIMER_ID: usize = 0x4847_5743;
 const SETTLE_FIRST_MS: u32 = 60;
 const SETTLE_SECOND_MS: u32 = 180;
-/// 最小化驻留延迟内存回收定时器（保留 `SetIsVisible(true)` 与 DWM 缓存帧，仅降 WebView2 内存目标）。
-const MINIMIZE_MEMORY_TIMER_ID: usize = 0x4847_5744;
-const MINIMIZE_MEMORY_DELAY_MS: u32 = 1_500;
 /// 判定最大化窗口是否被外部残留 `HRGN` 裁切的容差像素（避开正常 8–16px 不可见边框）。
 const MAXIMIZED_RGN_CLIP_THRESHOLD_PX: i32 = 24;
 
@@ -98,8 +95,7 @@ unsafe fn set_memory_usage_target(controller: &ICoreWebView2Controller, low: boo
     core19.SetMemoryUsageTargetLevel(level).is_ok()
 }
 
-unsafe fn restore_normal_memory_target(hwnd: HWND, state: &MainWindowSyncState) {
-    let _ = KillTimer(Some(hwnd), MINIMIZE_MEMORY_TIMER_ID);
+unsafe fn restore_normal_memory_target(state: &MainWindowSyncState) {
     if state.low_memory.get() && set_memory_usage_target(&state.controller, false) {
         state.low_memory.set(false);
     }
@@ -330,7 +326,6 @@ unsafe extern "system" fn main_window_subclass_proc(
     match msg {
         WM_NCDESTROY => {
             let _ = KillTimer(Some(hwnd), SETTLE_TIMER_ID);
-            let _ = KillTimer(Some(hwnd), MINIMIZE_MEMORY_TIMER_ID);
             let _ = RemoveWindowSubclass(
                 hwnd,
                 Some(main_window_subclass_proc),
@@ -370,16 +365,13 @@ unsafe extern "system" fn main_window_subclass_proc(
             if wparam.0 == SIZE_MINIMIZED as usize {
                 let state = &*(dwrefdata as *const MainWindowSyncState);
                 state.was_minimized.set(true);
-                let _ = SetTimer(
-                    Some(hwnd),
-                    MINIMIZE_MEMORY_TIMER_ID,
-                    MINIMIZE_MEMORY_DELAY_MS,
-                    None,
-                );
+                if !state.low_memory.get() && set_memory_usage_target(&state.controller, true) {
+                    state.low_memory.set(true);
+                }
                 return DefSubclassProc(hwnd, msg, wparam, lparam);
             }
             let state = &*(dwrefdata as *const MainWindowSyncState);
-            restore_normal_memory_target(hwnd, state);
+            restore_normal_memory_target(state);
             // 先于 `tao` 同步 `WRY_WEBVIEW` 容器，避免 `DefSubclassProc` 内 `wry::set_bounds_inner`
             // 在容器仍停留在旧分屏尺寸时提前调用 `controller.SetBounds()`。
             resize_container_with_guard(hwnd, state);
@@ -436,7 +428,7 @@ unsafe extern "system" fn main_window_subclass_proc(
             let from_minimized = cmd == SC_RESTORE && IsIconic(hwnd).as_bool();
             if from_minimized {
                 let state = &*(dwrefdata as *const MainWindowSyncState);
-                restore_normal_memory_target(hwnd, state);
+                restore_normal_memory_target(state);
             }
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             if cmd == SC_MAXIMIZE || cmd == SC_RESTORE {
@@ -450,7 +442,7 @@ unsafe extern "system" fn main_window_subclass_proc(
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) != WA_INACTIVE as usize && !IsIconic(hwnd).as_bool() {
                 let state = &*(dwrefdata as *const MainWindowSyncState);
-                restore_normal_memory_target(hwnd, state);
+                restore_normal_memory_target(state);
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
@@ -460,18 +452,6 @@ unsafe extern "system" fn main_window_subclass_proc(
             let state = &*(dwrefdata as *const MainWindowSyncState);
             let _ = state.controller.NotifyParentWindowPositionChanged();
             res
-        }
-
-        WM_TIMER if wparam.0 == MINIMIZE_MEMORY_TIMER_ID => {
-            let _ = KillTimer(Some(hwnd), MINIMIZE_MEMORY_TIMER_ID);
-            let state = &*(dwrefdata as *const MainWindowSyncState);
-            if IsIconic(hwnd).as_bool()
-                && !state.low_memory.get()
-                && set_memory_usage_target(&state.controller, true)
-            {
-                state.low_memory.set(true);
-            }
-            LRESULT(0)
         }
 
         WM_TIMER if wparam.0 == SETTLE_TIMER_ID => {
