@@ -141,6 +141,7 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
   const [error, setError] = useState("");
   const [dragVisual, setDragVisual] = useState<DragVisual | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const handleRefs = useRef(new Map<string, HTMLButtonElement>());
   const dragRef = useRef<DragSession | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
   const deleting = organization.groups.find(group => group.id === deleteId);
@@ -187,16 +188,18 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
       triggerHaptic("tick");
     }
     const clampedOffsetY = Math.max(session.minOffsetY, Math.min(session.maxOffsetY, rawDelta));
-    const draggedMidY = session.metrics[session.startIndex].midY + clampedOffsetY;
+    const draggedMetric = session.metrics[session.startIndex];
     let nextIndex = session.startIndex;
     if (clampedOffsetY < 0) {
+      const draggedTop = draggedMetric.top + clampedOffsetY;
       for (let i = session.startIndex - 1; i >= 0; i -= 1) {
-        if (draggedMidY < session.metrics[i].midY) nextIndex = i;
+        if (draggedTop < session.metrics[i].midY) nextIndex = i;
         else break;
       }
     } else if (clampedOffsetY > 0) {
+      const draggedBottom = draggedMetric.bottom + clampedOffsetY;
       for (let i = session.startIndex + 1; i < session.metrics.length; i += 1) {
-        if (draggedMidY > session.metrics[i].midY) nextIndex = i;
+        if (draggedBottom > session.metrics[i].midY) nextIndex = i;
         else break;
       }
     }
@@ -245,17 +248,18 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
     setError(result);
   };
 
-  const handleHandleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string) => {
+  const handleHandleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string, index: number) => {
     if (!canReorder) return;
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      triggerHaptic("tick");
-      handleMoveButton(id, -1);
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      triggerHaptic("tick");
-      handleMoveButton(id, 1);
-    }
+    let delta: -1 | 1 | 0 = 0;
+    if (event.key === "ArrowUp" && index > 0) delta = -1;
+    else if (event.key === "ArrowDown" && index < organization.groups.length - 1) delta = 1;
+    if (!delta) return;
+    event.preventDefault();
+    triggerHaptic("tick");
+    handleMoveButton(id, delta);
+    window.requestAnimationFrame(() => {
+      handleRefs.current.get(id)?.focus();
+    });
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLButtonElement>, id: string, index: number) => {
@@ -400,14 +404,19 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
                   <div className="flex items-center gap-1.5 flex-1 min-w-[140px]">
                     {canReorder && (
                       <Button
+                        ref={el => {
+                          if (el) handleRefs.current.set(group.id, el);
+                          else handleRefs.current.delete(group.id);
+                        }}
                         type="button"
                         variant="ghost"
                         className="source-group-handle"
+                        data-no-edge-back=""
                         data-tab-swipe-ignore="true"
                         data-no-haptic=""
                         aria-label={tr("settings.dragGroupHandle", group.name)}
                         title={tr("settings.dragGroupHandle", group.name)}
-                        onKeyDown={event => handleHandleKeyDown(event, group.id)}
+                        onKeyDown={event => handleHandleKeyDown(event, group.id, index)}
                         onPointerDown={event => handlePointerDown(event, group.id, index)}
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
