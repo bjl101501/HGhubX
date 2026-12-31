@@ -15,7 +15,10 @@
 
 use std::{
     cell::Cell,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc,
+    },
 };
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -113,7 +116,7 @@ unsafe extern "system" fn webview_container_subclass_proc(
     match msg {
         WM_ERASEBKGND => {
             let mut rc = RECT::default();
-            if GetClientRect(hwnd, &mut rc).is_ok() {
+            if wparam.0 != 0 && GetClientRect(hwnd, &mut rc).is_ok() {
                 let color = COLORREF(MAIN_BG_COLORREF.load(Ordering::Relaxed));
                 let brush = CreateSolidBrush(color);
                 let _ = FillRect(HDC(wparam.0 as *mut _), &rc, brush);
@@ -498,7 +501,8 @@ pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
     {
         return;
     }
-    let wv_for_auto_resize = webview.clone();
+    let installed = Arc::new(AtomicBool::new(false));
+    let installed_in_cb = installed.clone();
     if webview
         .with_webview(move |platform| unsafe {
             let controller = platform.controller();
@@ -542,14 +546,19 @@ pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
                 WV_BG_SUBCLASS_ID,
                 0,
             );
-            // 父窗口子类已全程按物理像素同步 `WRY_WEBVIEW` 与 `controller.SetBounds`，关闭
-            // `tauri-runtime-wry` 的 `auto_resize` 可阻止其在最小化 `Resized(0, 0)` 时将
-            // WebView2 压成 `0×0`（销毁合成帧导致还原闪黑），并避免与同步缩放竞态。
-            let _ = wv_for_auto_resize.set_auto_resize(false);
+            installed_in_cb.store(true, Ordering::Release);
             sync_webview_to_parent(parent_hwnd, wv_hwnd, &controller, false);
         })
         .is_err()
     {
         SUBCLASS_INSTALLED.store(false, Ordering::Release);
+        return;
+    }
+    // 必须在 `with_webview` 返回、释放 `tauri-runtime-wry` 传参期持有的 `window_id` 临时
+    // `MutexGuard` 后再调用 `set_auto_resize(false)`，避免主线程同步重入 `send_user_message` 自死锁。
+    // 父窗口子类已全程按物理像素同步 `WRY_WEBVIEW` 与 `controller.SetBounds`，关闭 `auto_resize`
+    // 可阻止最小化 `Resized(0, 0)` 把 WebView2 压成 `0×0`（销毁合成帧导致还原闪黑）并与同步缩放竞态。
+    if installed.load(Ordering::Acquire) {
+        let _ = webview.set_auto_resize(false);
     }
 }
